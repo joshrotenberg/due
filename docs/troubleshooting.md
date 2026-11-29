@@ -234,9 +234,9 @@ different from the historical binary hash. This is a dated caller observation
 (2026-10-21), not a required hash for other builds. Approved-host redacted status
 checks also succeeded for Codex 0.163.0 and Claude Code 2.1.305; no authentication
 files were read or changed. The outer-host symlink-root failure described above
-was separate from those results. Those maintenance changes did not replace that frozen installation. Current
-source adds resident RPC and JavaScript supervision; updating to it is a separate
-operator choice from repairing the historical binary.
+was separate from those results. Those maintenance changes did not replace that
+frozen installation. Current source adds resident RPC; updating to it is a
+separate operator choice from repairing the historical binary.
 
 The caller also rechecked the unchanged eight-setting Codex profile through that
 restored executable on 2026-10-21 with Codex 0.163.0. Fresh and explicit resumed

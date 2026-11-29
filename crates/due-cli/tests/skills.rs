@@ -37,8 +37,6 @@ const SKILLS: &[&str] = &[
     "session",
     #[cfg(feature = "rpc")]
     "rpc",
-    #[cfg(feature = "harness")]
-    "supervise",
 ];
 
 struct Standalone {
@@ -215,8 +213,8 @@ fn show_returns_complete_canonical_documents_in_text_and_json() {
 
 /// Every `due skills show NAME` route in the shipped guides and the plugin
 /// skills must name a guide in the catalog. Reduced builds intentionally mention
-/// feature-gated guides conditionally, so the check runs on the full build.
-#[cfg(all(feature = "rpc", feature = "harness"))]
+/// the RPC guide conditionally, so the check runs on builds that include it.
+#[cfg(feature = "rpc")]
 #[test]
 fn guide_routes_name_catalog_entries() {
     let mut documents: Vec<(String, String)> = SKILLS
@@ -377,9 +375,6 @@ fn short_and_long_help_are_distinct_offline_for_each_command() {
     ];
     if cfg!(feature = "rpc") {
         commands.push(vec!["rpc"]);
-    }
-    if cfg!(feature = "harness") {
-        commands.push(vec!["script"]);
     }
     if cfg!(feature = "mcp-stdio") {
         commands.push(vec!["mcp"]);

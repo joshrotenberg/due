@@ -58,9 +58,6 @@ fn expected_features() -> Vec<&'static str> {
     if cfg!(feature = "core") {
         features.push("core");
     }
-    if cfg!(feature = "harness") {
-        features.push("harness");
-    }
     if cfg!(feature = "mcp-stdio") {
         features.push("mcp-stdio");
     }

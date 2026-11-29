@@ -3,7 +3,8 @@
 The installed reference is available offline with `due skills show rpc`.
 Use `due -h` for available commands and `due COMMAND --help` for detailed examples.
 
-Normal Due builds include the resident RPC interface. Launch it as a child process:
+Build with `--features rpc` to enable the resident RPC interface. Add
+`--no-default-features` for a build without MCP. Launch RPC as a child process:
 
 ```sh
 due rpc
@@ -15,14 +16,9 @@ settings and permissions remain inherited. The RPC server owns sessions and
 transport, not an assignment/verification loop. Existing JSON profiles supply
 configuration; there is no new configuration format.
 
-The supported [JavaScript harness](harness.md), `due script`, composes workflows
-above this wire contract with the same Rust process ownership used in the
-[language comparison](rpc-languages.md). External clients can implement the same
-operations without embedding JavaScript or using the bundled client. `due run`
-keeps its one-shot behavior. `due rpc` is an opt-in feature: build with
-`--features rpc`, and add `--no-default-features` for a reduced build without
-MCP. For an MCP client that needs multiple workers on
-one stdio connection, see the [MCP adapter guide](../crates/due-cli/embedded-skills/mcp/SKILL.md).
+`due run` keeps its one-shot behavior. For an MCP client that needs multiple
+workers on one stdio connection, see the
+[MCP adapter guide](../crates/due-cli/embedded-skills/mcp/SKILL.md).
 
 For simultaneous RPC workers, start one child per worker and drain each child's
 stdout independently. Keep session handles, request IDs, and cursors with their
@@ -93,8 +89,7 @@ alone does not establish whether a retry is useful.
 Expiry of a resident profile `timeout` also fails the session: the `timed_out`
 turn result is followed by `session_failed`, and another turn on the handle is
 rejected. Close it before opening another. Resume requires native history that
-persisted from a non-ephemeral session; otherwise start fresh. In `due script`,
-the session failure fails the workflow even if the timed-out result was observed.
+persisted from a non-ephemeral session; otherwise start fresh.
 
 ## Reusing JSON profiles
 
@@ -147,7 +142,6 @@ Successful open and its `session_opened` item include `resolved_options`, the
 merged Due options including canonical cwd and the complete native-argument
 list. Retain this in receipts. It records requested configuration, not an audit
 of every inherited native setting or the provider's effective permissions.
-The Node, Lua and JavaScript clients all use this same raw RPC operation.
 
 ## A conversation
 
@@ -215,27 +209,6 @@ completion, subject to the connection's request/output limits. After close
 settles, the handle is removed even if cleanup failed; new reads reject it.
 Reads already admitted may finish using their retained view. Save required
 items and identifiers before closing.
-
-The runnable [JavaScript example](../examples/session-harness/rpc-example.mjs)
-does two turns, independently checks both answers and writes all observed
-session items to stdout:
-
-```sh
-node examples/session-harness/rpc-example.mjs \
-  --due ./target/release/due --provider codex --model gpt-6-astra \
-  --cwd /path/to/disposable-workspace --artifacts /path/to/fresh-artifacts \
-  > /path/to/session-items.jsonl
-```
-
-Use `--provider claude --model sonnet` for Claude. The shared
-[harness](../examples/session-harness/README.md) selects this transport with
-`withSession({backend: 'rpc', ...}, callback)`. Its compact example rejects
-unexpected permission requests and cleans up; it does not silently approve them.
-The harness accepts top-level `turnWaitMs` for its terminal-result wait: omit it
-for five minutes, choose a positive integer number of milliseconds up to
-2147483647, or use `null` for actively monitored work without a client turn
-deadline. Native `profile.timeout`, control-request waits and shutdown bounds
-remain separate. See the [caller wait options](../examples/session-harness/README.md#caller-turn-waits).
 
 ## Streaming, permissions and cleanup
 
@@ -320,15 +293,6 @@ is unknown; the stop may already have been delivered. Close rejects the pending
 response before native shutdown. Interruption does not roll back effects or
 prove every native command stopped.
 
-The optional Node harness (`examples/session-harness`) rejects interactions by
-default. Its caller-supplied `onInteraction(record, signal)` may be async and
-returns the native response; the harness sends it with the IDs from the item,
-discards any result produced after the interaction resolved, the turn finished,
-the session failed or the scope closed, and treats a stale-reply error as a race
-only after observing that exact interaction's resolution or its turn's terminal
-item. Other reply failures remain session failures. A callback that settles
-after its scope has closed cannot change the saved receipt. See its README.
-
 Input frames are bounded to 1 MiB and concurrent operations to 16. The sole
 stdout writer interleaves responses and items without interleaving their bytes.
 Responses have an 8 MiB individual/aggregate queued-byte limit and a queue of 16;
@@ -381,13 +345,7 @@ The current split has two responsibilities:
   callbacks after failure, and preserve evidence through cleanup. Parsed values
   also inherit that language's representation limits.
 
-The Node example is a standalone client of this contract. The supported
-[embedded JavaScript harness](harness.md) uses the same stdio operations; its
-Rust bridge owns the Due child and verifier processes, while JavaScript owns
-request routing, callbacks and workflow composition. The session host remains
-the authority for provider lifecycle and turn state. The private shared Rust
-harness crate is an implementation detail, not a published Rust API. Lua remains
-in the [historical comparison](rpc-languages.md).
+The session host remains the authority for provider lifecycle and turn state.
 
 ## A supervised subagent
 
@@ -403,20 +361,8 @@ session's lifetime. These workflows compose without a server-side agent loop:
 | Monitor, approve, redirect | Stream items and answer interactions; interrupt an exact turn, await settlement, then send the next prompt |
 | Independent implementer and reviewer | Caller owns separate Due processes, workspaces and explicit evidence handoffs |
 
-The [supervised workflow example](../examples/session-harness/SUPERVISED.md)
-implements a bounded correction loop with separate verification receipts. The
-Node scope exposes `agent.interrupt({id})` and a cooperative `agent.signal` for
-caller-owned verification or checkpoint work. Full items remain in evidence;
-the parent can consume summaries without putting the whole transcript into its
-model context.
-
-The supported [embedded harness](harness.md) performs the same supervision through
-`due script`, without Node. It keeps consuming items while a permission check or
-independent verifier awaits the Rust command runner. The caller scope owns
-cancellation, joins managed work and closes the session; Rust owns command limits,
-process settlement and evidence. JSON profiles work unchanged. A session remains
-process-local: durable reconnection or replay after process loss is not provided
-by the bounded journal.
+A session remains process-local: durable reconnection or replay after process
+loss is not provided by the bounded journal.
 
 ## Checking the interface
 
@@ -425,7 +371,6 @@ cargo test --locked -p due-cli --features rpc --test rpc
 cargo clippy --locked -p due-cli --all-targets --features rpc -- -D warnings
 cargo test --locked -p due-cli --all-features
 cargo +1.90 check --locked -p due-cli --features rpc
-node --test examples/session-harness/*.test.mjs
 ```
 
 The offline tests use fake native peers for both providers. They cover session
@@ -436,19 +381,9 @@ are used by those tests. CI enables RPC on Linux and macOS. Process tests use
 both pipes and Unix sockets, exercising Linux's pipe path and the fallback used
 by Node-style socket-backed stdio.
 
-To compare CLI resume with RPC using a real provider and a disposable workspace:
-
-```sh
-cargo build --locked --release -p due-cli --features rpc
-node examples/session-harness/compare.mjs --due ./target/release/due \
-  --provider codex --model gpt-6-astra --cwd /path/to/disposable-workspace \
-  --artifacts /path/to/fresh-comparison --backend all
-```
-
 RPC keeps the external wire exchange small; independently written clients still
-handle lifecycle, permissions and recovery. The supported JavaScript harness
-uses that same protocol rather than a second direct provider API. A published
-Rust client or direct session-host binding remains a separate packaging decision.
+handle lifecycle, permissions and recovery. A published Rust client or direct
+session-host binding remains a separate packaging decision.
 
 The observations below were recorded before the transport branches split.
 Their commit IDs, binaries and test counts refer to those historical snapshots.
