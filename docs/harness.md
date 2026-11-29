@@ -9,11 +9,12 @@ permission decisions, checks artifacts independently and decides whether to
 request another turn. The native CLI still runs its own tools within each turn.
 Rust owns the processes, bounded I/O, cancellation and cleanup.
 
-Normal builds include the harness and raw RPC. No Node, npm or browser runtime is
-required. Use `due run` for one turn and `due run --resume ID` for separate
-invocations that only need saved native context. Use `due rpc` from any language
-when writing your own client. The [wire contract](rpc.md) is independently usable;
-JavaScript is a convenience layer above it.
+The harness and raw RPC are opt-in: build with `--features harness`, which
+includes `rpc`. No Node, npm or browser runtime is required. Use `due run` for
+one turn and `due run --resume ID` for separate invocations that only need
+saved native context. Use `due rpc` from any language when writing your own
+client. The [wire contract](rpc.md) is independently usable; JavaScript is a
+convenience layer above it.
 
 ## Run an assignment
 

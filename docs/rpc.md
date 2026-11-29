@@ -19,8 +19,9 @@ The supported [JavaScript harness](harness.md), `due script`, composes workflows
 above this wire contract with the same Rust process ownership used in the
 [language comparison](rpc-languages.md). External clients can implement the same
 operations without embedding JavaScript or using the bundled client. `due run`
-keeps its one-shot behavior. Reduced source builds can select only `--features rpc`
-with `--no-default-features`. For an MCP client that needs multiple workers on
+keeps its one-shot behavior. `due rpc` is an opt-in feature: build with
+`--features rpc`, and add `--no-default-features` for a reduced build without
+MCP. For an MCP client that needs multiple workers on
 one stdio connection, see the [MCP adapter guide](../crates/due-cli/embedded-skills/mcp/SKILL.md).
 
 For simultaneous RPC workers, start one child per worker and drain each child's
@@ -421,9 +422,9 @@ by the bounded journal.
 
 ```sh
 cargo test --locked -p due-cli --features rpc --test rpc
-cargo clippy --locked --all-targets --features rpc -- -D warnings
-cargo test --locked --all-features
-cargo +1.90 check --locked --features rpc
+cargo clippy --locked -p due-cli --all-targets --features rpc -- -D warnings
+cargo test --locked -p due-cli --all-features
+cargo +1.90 check --locked -p due-cli --features rpc
 node --test examples/session-harness/*.test.mjs
 ```
 

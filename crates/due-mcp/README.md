@@ -29,13 +29,13 @@ async fn host_connection(
 ```
 
 The Due executable uses `serve_stdio` for its standard streams. Build it with
-`cargo build --locked -p due-cli --features mcp-stdio` and configure your MCP
+`cargo build --locked -p due-cli` and configure your MCP
 client to launch `due mcp --cwd /path/to/authorized/workspace`. Without
 `--cwd`, the server uses its working directory. The CLI accepts the executable
 overrides `DUE_MCP_CLAUDE_BINARY` and `DUE_MCP_CODEX_BINARY` from its environment.
 
 Read the [MCP guide](../due-cli/embedded-skills/mcp/SKILL.md) for tools, run references,
-follow-ups, and approvals. The same guide is available in the feature-enabled
+follow-ups, and approvals. The same guide is available in the default
 binary with `due skills show mcp`.
 
 Hosts can parse a version-1 JSON catalog with

@@ -58,13 +58,18 @@ side effects still require the caller's independent verification.
 
 ### Agent plugin
 
-`due init --dry-run` previews the bundled plugin's installation; `due init` applies
-it for both hosts, or use `--host claude` / `--host codex` for one. The selected
-host CLI must be installed. Setup writes a managed local marketplace and uses
-native plugin commands; it starts no model work and does not change the binary,
-permissions, authentication or caller policy. `--output json` returns a separate
-versioned setup report. See [installation and recovery](install.md#install-the-bundled-plugin)
-for paths, partial failures, update and migration rules.
+`due plugin install --dry-run` previews the bundled plugin's installation;
+`due plugin install` applies it for both hosts, or use `--host claude` /
+`--host codex` for one. The selected host CLI must be installed. Setup writes a
+managed local marketplace and uses native plugin commands; it starts no model
+work and does not change the binary, permissions, authentication or caller
+policy. `due plugin status` reports, for each host, whether the plugin is
+installed and at which version, and changes nothing. `due plugin uninstall`
+removes the plugin and the marketplace registration from the selected hosts and
+deletes the managed directory once no host uses it; `--dry-run` previews it.
+Each command's `--output json` returns its own versioned report. See
+[installation and recovery](install.md#install-the-bundled-plugin) for paths,
+partial failures, update, removal and migration rules.
 
 
 The skills-only plugin in [`plugin/due`](../plugin/due) provides two short

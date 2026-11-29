@@ -21,7 +21,7 @@ Builds can be reduced, so confirm before relying on a command:
 ```sh
 due -h                          # Short help: the commands in this build
 due --help                      # Long help: examples and cross-references
-due COMMAND --help              # Options for one command (run, script, rpc, init, ...)
+due COMMAND --help              # Options for one command (run, script, rpc, plugin, ...)
 due skills                      # Guide names and descriptions
 due skills list --output json   # Same catalog for automated selection
 due skills show NAME            # One complete guide
@@ -103,9 +103,11 @@ artifacts or diff yourself. Next: `due skills show run` and
 - Install and authenticate the provider CLI (`claude` or `codex`) in the host
   that launches Due. For launch failures, compare both commands from the same
   command tool.
-- `due init --dry-run` previews installing the bundled agent plugin; `due init`
-  applies it (`--host claude` or `--host codex` for one host). It starts no model
-  work and changes no permissions or credentials.
+- `due plugin install --dry-run` previews installing the bundled agent plugin;
+  `due plugin install` applies it (`--host claude` or `--host codex` for one
+  host). `due plugin status` reports where it is installed and at which version;
+  `due plugin uninstall` removes it. None of them starts model work or changes
+  permissions or credentials.
 - Reusable settings live in JSON profiles you own: `due skills show profiles`.
 
 ## Give workers consistent instructions

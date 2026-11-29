@@ -6,7 +6,7 @@ with `due run` for one turn and use `due skills show overview` to discover other
 commands and installed guides.
 
 A host with a configured Due MCP connection can use the same skill for
-resident workers and follow-ups. Build Due with `mcp-stdio`, then configure the
+resident workers and follow-ups. The default Due build includes it; configure the
 host to launch `due mcp --cwd /path/to/workspace`. See `due skills show mcp` in
 that build for the tool lifecycle and named profiles. The plugin package
 contains the skill. The host operator configures MCP separately.
@@ -22,7 +22,9 @@ procedure lives: split the order into pieces, run each piece through a Due
 worker in its own workspace, check every result, and keep a board and an inbox
 on disk.
 
-Use `due init --dry-run`, then `due init` to install for both hosts, or select
-`--host claude` or `--host codex`. Reload plugins or start a fresh host session
-after installation. Repeat setup from an updated Due binary to refresh the
-managed package. Detailed procedures remain in that binary's help and guides.
+Use `due plugin install --dry-run`, then `due plugin install` to install for
+both hosts, or select `--host claude` or `--host codex`. Reload plugins or start
+a fresh host session after installation. Repeat setup from an updated Due binary
+to refresh the managed package. `due plugin status` reports where the plugin is
+installed and `due plugin uninstall` removes it. Detailed procedures remain in
+that binary's help and guides.

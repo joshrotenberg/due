@@ -34,8 +34,8 @@ pub enum Command {
         after_long_help = "Configure your MCP client to launch `due mcp` with the intended working directory. See `due skills show mcp` for the tool and session lifecycle."
     )]
     Mcp(crate::mcp::McpArgs),
-    /// Install or update the bundled delegate plugin in local agent hosts.
-    Init(crate::init::InitArgs),
+    /// Install, remove or inspect the bundled plugin in local agent hosts.
+    Plugin(crate::plugin::PluginArgs),
     /// Discover and read the guides embedded in this binary.
     Skills(SkillsArgs),
     /// Export a versioned request, result or trace JSON Schema.

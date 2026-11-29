@@ -5,8 +5,8 @@ description: Configure a stdio MCP client to start Due workers, follow up, read 
 
 # Due over MCP
 
-An MCP-enabled Due build includes the `mcp` command. Build it from a source
-checkout with `cargo build --locked -p due-cli --features mcp-stdio`. Configure
+A default Due build includes the `mcp` command. Build it from a source
+checkout with `cargo build --locked -p due-cli`. Configure
 your MCP client to start that executable with these arguments.
 
 ```text

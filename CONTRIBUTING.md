@@ -29,15 +29,23 @@ it. The workspace shares the root lockfile and target directory.
 
 ## Checks and feature combinations
 
-Normal builds ship RPC and the JavaScript harness. The `rpc` and `harness`
-features also permit explicit reduced builds; test the feature combinations
-when changing gated code. Lua remains in the separate historical comparison.
-The `mcp-stdio` feature adds the stdio MCP adapter. Exercise its library and CLI
-entry points with fake providers:
+Normal builds ship the stdio MCP adapter through the default `mcp-stdio`
+feature. RPC and the JavaScript harness are the opt-in `rpc` and `harness`
+features, and `--no-default-features` gives the foreground CLI alone; test the
+feature combinations when changing gated code. Lua remains in the separate
+historical comparison. The workspace test command does not build the opt-in
+features, so run their suites explicitly:
+
+```sh
+cargo clippy --locked -p due-cli --all-targets --features harness -- -D warnings
+cargo test --locked -p due-cli --features harness
+```
+
+Exercise the MCP library and CLI entry points with fake providers:
 
 ```sh
 cargo test --locked -p due-mcp
-cargo test --locked -p due-cli --no-default-features --features mcp-stdio --test mcp --test skills --test build_info
+cargo test --locked -p due-cli --test mcp --test skills --test build_info
 ```
 
 The macOS and Linux CI jobs also run the same MCP tests against an installed
@@ -46,8 +54,8 @@ path to the fixture client.
 
 ```sh
 install_root=$(mktemp -d)
-cargo install --path crates/due-cli --locked --debug --no-default-features --features mcp-stdio --root "$install_root"
-DUE_MCP_TEST_BINARY="$install_root/bin/due" cargo test --locked -p due-cli --no-default-features --features mcp-stdio --test mcp
+cargo install --path crates/due-cli --locked --debug --root "$install_root"
+DUE_MCP_TEST_BINARY="$install_root/bin/due" cargo test --locked -p due-cli --test mcp
 ```
 
 The earlier source-trial requirements are retired. Development does not require
@@ -64,6 +72,7 @@ repairing an existing checkout build without updating the installation.
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
+cargo test --locked -p due-cli --features harness
 cargo +1.90 check --locked
 cargo build --release --locked
 ```
