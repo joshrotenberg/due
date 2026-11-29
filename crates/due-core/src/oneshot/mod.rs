@@ -1,3 +1,4 @@
+mod access;
 mod claude;
 mod codex;
 mod observer;
@@ -18,8 +19,8 @@ use std::{
 use crate::{
     result::{ErrorKind, Invocation, RunError, RunResult},
     types::{
-        Effort, MAX_INPUT, Provider, validate_model, validate_native_id, validate_native_input,
-        validate_prompt, validate_timeout,
+        Access, Effort, MAX_INPUT, Provider, validate_model, validate_native_id,
+        validate_native_input, validate_prompt, validate_timeout,
     },
 };
 use schema::Schema;
@@ -32,6 +33,7 @@ pub struct RunOptions {
     pub provider: Provider,
     pub model: Option<String>,
     pub effort: Option<Effort>,
+    pub access: Option<Access>,
     pub cwd: Option<PathBuf>,
     /// Optional provider execution budget. It must be positive and fit the monotonic clock.
     pub timeout: Option<Duration>,
@@ -50,6 +52,7 @@ impl RunOptions {
             provider,
             model: None,
             effort: None,
+            access: None,
             cwd: None,
             timeout: None,
             schema: None,
@@ -71,6 +74,7 @@ struct Context {
     pub binary: PathBuf,
     pub cwd: PathBuf,
     pub schema: Option<Schema>,
+    pub env: Option<access::ChildEnv>,
 }
 
 impl Context {
@@ -116,6 +120,9 @@ impl Context {
         require_utf8_path(&binary, "executable")?;
         let schema = run.schema.as_deref().map(Schema::load).transpose()?;
         Ok(Self {
+            env: run
+                .access
+                .map(|_| access::child_env(run.provider, std::env::vars_os())),
             binary,
             cwd,
             schema,
@@ -128,6 +135,7 @@ impl Context {
             cwd: self.cwd.clone(),
             args,
             stdin_bytes: prompt.len(),
+            env: self.env.as_ref().map(|env| env.changes.clone()),
         }
     }
 }

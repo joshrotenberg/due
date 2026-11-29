@@ -14,7 +14,7 @@ use claude_wrapper::{
 };
 use serde_json::Value;
 
-use super::{ActivityKind, ActivityStatus, Context, Progress, RunOptions, output};
+use super::{ActivityKind, ActivityStatus, Context, Progress, RunOptions, access, output};
 use crate::{
     result::{
         ErrorKind, PermissionDenial, PermissionDenials, ReportedSettings, RunError, RunResult,
@@ -56,6 +56,12 @@ where
     if let Some(schema) = &context.schema {
         command = command.json_schema(schema.json());
     }
+    if let Some(mode) = run.access {
+        match access::claude_args(mode, &context.cwd) {
+            Ok(args) => command = command.extra_args(args),
+            Err(error) => return RunResult::new(Provider::Claude).fail(error),
+        }
+    }
     command = command.extra_args(&run.native_args);
     if progress.enabled() {
         command = command
@@ -73,6 +79,9 @@ where
         // the wrapper forces the remaining owned group to stop.
         .termination_signal(TerminationSignal::Interrupt)
         .kill_grace(Duration::from_secs(2));
+    if let Some(env) = &context.env {
+        builder = builder.clear_env().envs(&env.vars);
+    }
     if let Some(timeout) = run.timeout {
         builder = builder.timeout(timeout);
     }

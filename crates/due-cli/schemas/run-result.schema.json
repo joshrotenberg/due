@@ -205,6 +205,22 @@
             "type": "string"
           }
         },
+        "env": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["set", "removed"],
+          "properties": {
+            "set": {
+              "type": "object",
+              "additionalProperties": { "type": "string" }
+            },
+            "removed": {
+              "type": "array",
+              "items": { "type": "string" }
+            }
+          },
+          "description": "Environment changes for an access policy. Removed variables are reported by name in sorted order."
+        },
         "stdin_bytes": {
           "type": "integer",
           "minimum": 0

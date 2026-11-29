@@ -34,6 +34,7 @@ flag or parameter would have replaced the field.
 | `prompt` | Literal string (never null). Rejected by RPC and script: prompts belong to turns |
 | `model` | Nonempty native model string, or null for the provider default |
 | `effort` | `low`, `medium`, `high`, or null |
+| `access` | `read` or `edit` for `due run`. Resident sessions reject this field |
 | `cwd` | Directory string or null |
 | `timeout` | Positive duration such as `30s` or `5m`, or null for no deadline |
 | `schema` | Answer-schema file path, or null. Used by `due run` only; RPC rejects a non-null value |
@@ -56,7 +57,7 @@ file, then the default. Omission inherits; nothing is merged key by key inside
 
 | Surface | Override source | Clearing a profile value |
 | --- | --- | --- |
-| `due run` | CLI flags (`--provider`, `--model`, `--effort`, `--cwd`, `--timeout`, `--schema`, `--resume`, `--prompt`/`--stdin`) | Edit the file or set the field null; `--no-ephemeral` overrides `ephemeral: true`; `--clear-native-args` empties the list |
+| `due run` | CLI flags (`--provider`, `--model`, `--effort`, `--access`, `--cwd`, `--timeout`, `--schema`, `--resume`, `--prompt`/`--stdin`) | Remove the field or use null where accepted; `--no-ephemeral` overrides `ephemeral: true`; `--clear-native-args` empties the list |
 | `due rpc` | Named parameters of `session.open` | Pass `null` for `model`, `effort`, `cwd`, `timeout`, `resume`; `"ephemeral": false`; `"native_args": []` |
 | `due script` | The object passed to `scope.open`, forwarded to `session.open` | Same as RPC |
 
@@ -123,6 +124,17 @@ Native permissions stay in force and are not made equivalent between providers.
 Do not add bypass modes as a default.
 
 ## Examples
+
+For a one-shot review, save the following profile as `review.json`.
+
+```json
+{"schema_version":1,"provider":"claude","access":"read"}
+```
+
+`due run --request review.json -p 'Review the parser.'` inherits read access.
+Use `due run --request review.json --access edit -p 'Fix the parser.'` to allow
+working-directory edits. To clear the policy, remove `access` from the file.
+The command line can switch between the two modes.
 
 Codex workspace profile with no extra writable roots, no network and no default
 temporary grants. It uses only keys that run, script and RPC all accept:

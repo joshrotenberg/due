@@ -67,16 +67,16 @@ library. Each exposes the operations and lifecycle its interface can support.
 | Layer | Boundary |
 | --- | --- |
 | `due-cli` | Ships the `due` executable. The base build uses `due-core/oneshot` for `due run` and includes offline help and guides. Optional features select the adapters and commands. |
-| `due-mcp` | A reusable library that maps MCP tools and schemas onto the core. The CLI can expose its stdio server with an opt-in `mcp-stdio` feature. |
+| `due-mcp` | A reusable library that maps MCP tools and schemas onto the core. The CLI exposes its stdio server through the default `mcp-stdio` feature. |
 | `due-rpc` | A proposed reusable JSON-RPC library with caller-supplied I/O. A future extraction starts with the shipped `due rpc` protocol and its compatibility tests. |
 | `due-harness` | The embedded language runtime and workflow API. Today JavaScript launches a Due RPC child. A future in-process core backend could make the CLI's harness feature independent of RPC. |
 | `due-plugin` | Library for package assets and managed installation, removal and inspection. The CLI exposes `due plugin install`, `due plugin uninstall` and `due plugin status` and their reports. |
 
 The root Cargo manifest defines the workspace and shares dependency
 declarations. The executable, embedded guides, schemas, and CLI integration
-tests live in `crates/due-cli`. The default CLI build includes RPC and
-JavaScript. A build with no default features retains the one-shot command and
-offline discovery.
+tests live in `crates/due-cli`. The default CLI build includes the MCP
+command. RPC and JavaScript are opt-in features. A build with no default
+features retains the one-shot command and offline discovery.
 
 Library entry points take explicit configuration and return results to the
 embedding application. The executable owns flags, process signals, exit codes,
@@ -88,7 +88,7 @@ point before Due commits to a published API. Track that commitment in
 
 The [stdio adapter](https://github.com/joshrotenberg/due/pull/165) and
 [named profiles](https://github.com/joshrotenberg/due/pull/166) are on main.
-The library accepts host-supplied streams and configuration. The opt-in
+The library accepts host-supplied streams and configuration. The default
 `due mcp` command supplies the workspace, stdio, and shutdown signal.
 
 One stdio connection owns one engine with multiple workers. Clients can start
@@ -101,7 +101,7 @@ the cleanup outcome.
 Verify the library from a separate Cargo consumer and exercise the CLI feature
 through a real stdio connection with fake providers. Cover both providers,
 including follow-ups, approvals, item reads, and cleanup on disconnect. Verify
-the base CLI build and the opt-in MCP build independently.
+the base CLI build and the default MCP build independently.
 
 Consider HTTP as a separate transport feature after stdio. HTTP needs explicit
 decisions about client identity, session ownership across requests, and
@@ -117,8 +117,8 @@ the executable path and shutdown signal and presents the existing setup report.
 
 | Configuration | Behavior |
 | --- | --- |
-| Default and minimal CLI | `due plugin install` installs the delegate skill. Ordinary assignments use `due run`. |
-| CLI with `mcp-stdio` | `due mcp` is available for an explicitly configured host. |
+| Minimal CLI | `due plugin install` installs the delegate skill. Ordinary assignments use `due run`. |
+| Default CLI (`mcp-stdio`) | Adds `due mcp` for an explicitly configured host. |
 | Proposed optional `due-plugin/mcp` | Adds MCP package rendering alongside the delegate skill for a host and workspace the operator selects. A Due binary that packages its own server also needs `mcp-stdio`. |
 
 The delegate skill can use an explicitly configured Due MCP connection. See

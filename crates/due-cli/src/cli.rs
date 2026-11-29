@@ -72,7 +72,7 @@ pub enum SkillsCommand {
     },
 }
 
-pub use due::types::{Effort, Provider, parse_timeout};
+pub use due::types::{Access, Effort, Provider, parse_timeout};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
 pub enum Output {
@@ -128,6 +128,10 @@ pub struct RunCommand {
     /// Reasoning effort (provider/model support varies).
     #[arg(long, value_parser = effort_parser(), help_heading = "Execution")]
     pub effort: Option<Effort>,
+
+    /// Apply an isolated sandbox policy on either provider to read files and run commands, or also edit the working directory.
+    #[arg(long, value_parser = access_parser(), help_heading = "Execution")]
+    pub access: Option<Access>,
 
     /// Child working directory; defaults to the caller's current directory.
     #[arg(short = 'C', long, value_name = "DIR", help_heading = "Execution")]
@@ -208,6 +212,7 @@ pub struct RunArgs {
     pub prompt: Option<String>,
     pub model: Option<String>,
     pub effort: Option<Effort>,
+    pub access: Option<Access>,
     pub cwd: Option<PathBuf>,
     pub timeout: Option<Duration>,
     pub output: Output,
@@ -229,6 +234,7 @@ impl RunArgs {
             provider: self.provider,
             model: self.model.clone(),
             effort: self.effort,
+            access: self.access,
             cwd: self.cwd.clone(),
             timeout: self.timeout,
             schema: self.schema.clone(),
@@ -246,6 +252,12 @@ fn provider_parser() -> impl clap::builder::TypedValueParser<Value = Provider> {
     clap::builder::PossibleValuesParser::new(["claude", "codex"])
         .map(|value| Provider::from_str(&value, false).expect("validated provider"))
 }
+fn access_parser() -> impl clap::builder::TypedValueParser<Value = Access> {
+    use clap::builder::TypedValueParser;
+    clap::builder::PossibleValuesParser::new(["read", "edit"])
+        .map(|value| Access::from_str(&value, false).expect("validated access"))
+}
+
 fn effort_parser() -> impl clap::builder::TypedValueParser<Value = Effort> {
     use clap::builder::TypedValueParser;
     clap::builder::PossibleValuesParser::new(["low", "medium", "high"])

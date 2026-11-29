@@ -104,6 +104,7 @@ committed for reproducible application builds.
 | `--stdin` | Read the entire UTF-8 prompt, replacing any profile prompt; conflicts with `--request -`. |
 | `--model ID` | Native model name/alias. Omitted values inherit the profile, then the provider default. |
 | `--effort low\|medium\|high` | Native effort level. Support and computation vary by provider/model. |
+| `--access read\|edit` | Apply the provider's isolated sandbox policy for this run. Omission inherits the profile, then native defaults. |
 | `-C, --cwd DIR` | Child working directory, resolved from the caller's cwd. |
 | `--timeout 30s` | Absolute execution limit; supports durations such as `5m`. No default. See [deadlines and monitoring](#deadlines-and-monitoring). |
 | `--output text\|json` | Final answer text by default, or one versioned JSON result. |
@@ -137,6 +138,77 @@ stay unknown. See the [reporting guide](dogfooding.md#keep-enough-evidence).
 Enhancement tracking remains [#1](https://github.com/joshrotenberg/due/issues/1)
 and [#2](https://github.com/joshrotenberg/due/issues/2).
 
+### Access modes
+
+Use `--access read` to inspect files and run commands. Use `--access edit`
+when the assignment also requires changes in the working directory.
+
+```sh
+due run --provider codex --access edit -C ./project -p 'Fix the parser and run its unit tests.'
+```
+
+The reference policy was tested on macOS only, with Claude Code 2.1.332 and
+codex-cli 0.171.0. Writes were checked on disk. Other capabilities reflect
+the children's reports.
+
+| Capability | `read` | `edit` |
+| --- | --- | --- |
+| Read files in the working directory | Yes | Yes |
+| Run commands such as `git log` | In the provider's OS sandbox | In the provider's OS sandbox |
+| Change working-directory files with a tool or command | No | Yes |
+| Write Git metadata, including linked worktree metadata | No | Claude denies writes. Codex can write Git directories under the caller's `TMPDIR`. |
+| Write outside the working directory and permitted temporary directories | No | No |
+| Write to the per-user temporary directory used by `mktemp` | No | Yes |
+| Access the network from commands | No | No |
+| List processes with `ps` | No | No |
+| Read files elsewhere through a command | Yes | Yes |
+
+Claude can write its own temporary files under `/tmp/claude-UID` in read mode.
+In edit mode Codex grants writes to the caller's `TMPDIR`, including `/tmp` if
+it points there. Claude uses the macOS per-user temp directory for its edit
+grant. Neither mode asks for approval. A denied action can fail during a
+successful turn. Tests that use sockets, list processes or write caches can
+fail in the sandbox even when they pass for the caller. The caller reviews
+the edits and commits.
+
+Claude explicitly denies writes to the Git directory and common Git directory.
+Claude rejects a canonical working directory or Git directory containing
+`*`, `?`, `[`, `]`, `{`, `}`, `\`, `(` or `)` because those characters have
+special meaning in its access rules. Codex relies on Git directories lying
+outside its writable roots. A Git directory under the caller's `TMPDIR` is
+writable in Codex edit mode.
+
+Put required context in the prompt. The policy disables caller settings,
+hooks, plugins, configured MCP servers, memory and project instruction files.
+Codex still loads `~/.codex/AGENTS.md` and can list standalone user skills.
+Due removes environment markers identifying the calling session. Claude also
+drops the caller's model and effort environment overrides, disables background
+tasks and refuses messages from other Claude sessions.
+
+Due rejects the following native options when either mode is selected,
+including attached values:
+
+- Claude: `--permission-mode`, `--permission-prompts`, `--settings`,
+  `--setting-sources`, `--tools`, `--allowedTools`, `--allowed-tools`,
+  `--disallowedTools`, `--disallowed-tools`, `--mcp-config`, `--strict-mcp-config`,
+  `--add-dir`, `--plugin-dir`, `--plugin-url`, `--name` / `-n`, `--bare`, `--chrome`, `--no-chrome`,
+  `--dangerously-skip-permissions` and `--allow-dangerously-skip-permissions`.
+- Codex: `--sandbox` / `-s`, `--full-auto`, `--yolo`,
+  `--dangerously-bypass-approvals-and-sandbox`, `--approve-for-me`, `--add-dir`,
+  `--profile` / `-p`, `--enable`, `--disable`, `--ignore-user-config` and
+  `--ignore-rules`. For `-c` / `--config`, Due rejects the top-level keys known to
+  change the access policy, including their nested settings. These keys are
+  `sandbox_mode`, `approval_policy`, `sandbox_workspace_write`,
+  `allow_login_shell`, `project_doc_max_bytes`, `profile`, `profiles`, `features`,
+  `mcp_servers`, `notify`, `permissions`, `default_permissions` and `hooks`.
+  Other keys pass through subject to Due's existing managed-option checks. A caller may still supply
+  `--skip-git-repo-check`.
+
+Native options unknown to Due pass through. Resident sessions, `due mcp`,
+`due rpc` and the JavaScript harness do not implement access modes. A CLI flag
+can replace a profile's access mode. Clearing it requires omitting the field
+from the profile.
+
 ### Dry runs
 
 Dry runs validate input shape, the merged task, native-option conflicts, working
@@ -146,6 +218,13 @@ native option compatibility, or provider-specific schema constraints. A dry run
 may create an explicitly requested trace file and a temporary schema snapshot.
 Provider options themselves are shown in dry-run output, including an inline
 Claude schema, so secrets in native options or schemas are not redacted.
+
+With `--access`, the plan includes the policy arguments and an
+`invocation.env` object. Its `set` map holds the values Due supplies. Its
+`removed` array lists names present in the parent, sorted, without their
+values. For example, a Codex plan can contain
+`"env":{"set":{},"removed":["CLAUDECODE","CODEX_THREAD_ID"]}`.
+Plans using native defaults omit the field.
 
 ### Process lifetime and cancellation
 
@@ -245,6 +324,7 @@ are examples. There is no profile search path, inheritance chain, or config stor
 | `prompt` | Non-whitespace literal string; may be omitted but cannot be null. |
 | `model` | Nonempty native model string; omitted or null keeps the provider default. |
 | `effort` | `low`, `medium`, `high`, or null. |
+| `access` | `read` or `edit`, for `due run` only. Remove the field from the profile to clear it. |
 | `cwd` | Working directory string or null; defaults to the caller's directory. |
 | `timeout` | Positive duration string such as `30s` or `5m`, or null for no deadline. Omitting `--timeout` inherits it. |
 | `schema` | Answer-schema filename string or null. |

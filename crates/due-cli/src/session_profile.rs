@@ -79,6 +79,11 @@ impl OpenInput {
         if profile.prompt.is_some() {
             return Err("request profile contains prompt; supply prompts with turn.start".into());
         }
+        if profile.access.is_some() {
+            return Err(
+                "request profile contains access, which is supported only by due run".into(),
+            );
+        }
         if profile.schema.is_some() {
             return Err(
                 "request profile contains schema; resident answer schemas are unsupported".into(),
