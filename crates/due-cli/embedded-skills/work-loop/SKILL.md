@@ -241,9 +241,7 @@ On a host without that, start the runs with `&` and block on them with one
 Always set `--timeout`. Record the piece as `running` on the board before the
 command starts.
 
-Use `due script` instead of `due run` when one worker should revise against
-your check within a single process (`due skills show supervise`). Use a
-configured Due MCP server when several workers share one workspace, for
+Use a configured Due MCP server when several workers share one workspace, for
 example parallel read-only reviews. A server has one working directory, so
 it does not replace a worktree per writing piece.
 

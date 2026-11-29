@@ -9,8 +9,6 @@ mod request;
 use due::result;
 #[cfg(feature = "rpc")]
 mod rpc;
-#[cfg(feature = "harness")]
-mod script;
 #[cfg(feature = "rpc")]
 use due::session;
 #[cfg(feature = "rpc")]
@@ -36,8 +34,6 @@ async fn main() -> ExitCode {
     match Cli::parse().command {
         #[cfg(feature = "rpc")]
         Command::Rpc => rpc::execute().await,
-        #[cfg(feature = "harness")]
-        Command::Script(args) => script::execute(args).await,
         Command::Run(run) => run_command(*run).await,
         #[cfg(feature = "mcp-stdio")]
         Command::Mcp(args) => mcp::execute(args).await,

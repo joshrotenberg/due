@@ -44,15 +44,16 @@ plugin setup, updates, and rollback.
 | `due run` | Run one foreground assignment. Use `--resume ID` to continue saved native history in a later invocation. See the [CLI reference](docs/cli.md). |
 | `due mcp` | Give an MCP client multiple live workers, named profiles, follow-ups, session items, and approval handling over stdio. See the [MCP guide](crates/due-cli/embedded-skills/mcp/SKILL.md). |
 | `due rpc` | Control a single resident worker from a custom JSON-RPC stdio client. Needs the `rpc` feature. See the [wire reference](docs/rpc.md). |
-| `due script` | Supervise resident assignments, permission requests, and independent checks in JavaScript. Needs the `harness` feature. See the [harness guide](docs/harness.md) and [runnable example](examples/harness/supervision.js). |
 | `due plugin` | Install, inspect, or remove the bundled `due:delegate` and `due:work-loop` skills in Claude Code, Codex, or both, with `install`, `status`, and `uninstall`. See the [plugin setup guide](docs/install.md#install-the-bundled-plugin). |
 
 The default build includes `due run` and `due mcp`. Configure the MCP client
 to launch `due mcp --cwd /path/to/workspace`. The delegate skill uses the CLI
-by default and can use a Due MCP server configured by the host operator. To
-add `due rpc` and `due script`, install with
-`cargo install --path crates/due-cli --locked --features harness`, which also
-needs a native C toolchain for the embedded JavaScript runtime.
+by default and can use a Due MCP server configured by the host operator.
+
+`due script`, the `due-harness` crate, `examples/harness`,
+`examples/session-harness`, `examples/rpc-languages`, and their docs moved to
+the `park/harness` branch. `due rpc` remains available through the opt-in
+`rpc` Cargo feature.
 
 Preview plugin setup with `due plugin install --dry-run`. Select one host with
 `due plugin install --host claude` or `due plugin install --host codex`. Check
@@ -87,8 +88,8 @@ provider permissions needed for the assignment. See the
   guides cover PATH, native host setup, source builds, and recovery.
 - The [delegation design](docs/delegation-interface.md) describes the workspace
   crates, session ownership, and adapter boundaries.
-- The [examples](examples) include a Rust consumer, external RPC client,
-  JavaScript supervision, and offline result validation.
+- The [examples](examples) include a Rust consumer, a Node caller,
+  and offline result validation.
 - The [contributor guide](CONTRIBUTING.md) covers workspace commands and CI.
   The [release readiness plan](docs/release-readiness.md) tracks packaging
   and acceptance checks.

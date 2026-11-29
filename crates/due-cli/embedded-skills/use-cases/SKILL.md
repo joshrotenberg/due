@@ -34,16 +34,16 @@ points to the guide that holds the mechanics; it does not repeat them.
 | Pattern | Typical shape | Start with |
 | --- | --- | --- |
 | Bounded delegation | One assignment, one answer or change | `due run`; guide `run` |
-| Context-heavy specialist | Several turns building on what the worker already read | `due run --resume ID`, or a resident session; guides `run`, `supervise`, `rpc` |
-| Review, verify, revise | A fresh worker critiques work; the caller checks; the author revises | `due run` for review; `--resume` or `due script` for revision |
+| Context-heavy specialist | Several turns building on what the worker already read | `due run --resume ID`, or a resident session; guides `run`, `mcp`, `rpc` |
+| Review, verify, revise | A fresh worker critiques work; the caller checks; the author revises | `due run` for review; `--resume` or a resident follow-up for revision |
 | Independent assignments | Several unrelated tasks at once | Separate `due run` processes the caller starts and collects |
 | Structured extraction or transformation | Output another step consumes | `due run --schema FILE --output json`; guide `contracts` |
 | Embedding in a caller | A program or pipeline uses Due as a step | `--output json` and exit codes, profiles, or `due rpc`; guides `contracts`, `profiles`, `rpc` |
 
-`script` and `rpc` and their guides exist only when `due -h` and `due skills`
+`mcp` and `rpc` and their guides exist only when `due -h` and `due skills`
 list them. Reduced builds support one-shot assignments and saved-context
 follow-ups with `due run` and `--resume`; live resident supervision requires a
-build that includes `script` or `rpc`.
+build that includes `mcp` or `rpc`.
 
 ### Choose a session lifecycle
 
@@ -51,7 +51,6 @@ build that includes `script` or `rpc`.
 | --- | --- | --- | --- | --- |
 | `due run` | Run without `--resume` | Unavailable | `--resume NATIVE_ID` | Unavailable |
 | `due rpc` | `session.open` without `resume` | Start another turn on the open session | `session.open` with `resume: NATIVE_ID` | Unavailable |
-| `due script` | `scope.open(profile)` without `resume` | Call `worker.turn` again on the open worker | Open with `resume: NATIVE_ID` | Unavailable |
 | Rust `due_core::Engine` (resident feature) | `spawn` | `follow_up(SessionRef, ...)` | `follow_up(SavedSession, ...)` | `fork(SavedSession, ...)` |
 
 Fresh starts a new conversation. Live reuse keeps the open native process and
@@ -62,7 +61,7 @@ new Due handle and native ID.
 For saved operations, use the same provider and intended workspace, and keep the
 source idle with persisted history. An ephemeral worker can take live follow-ups
 where supported. It has no saved history to resume or fork. Use the native
-session or thread ID for CLI, RPC and script resume. A Due handle is scoped to
+session or thread ID for CLI and RPC resume. A Due handle is scoped to
 the owner that created it.
 
 The Rust fork adapter supports Claude and Codex. The installed provider must
@@ -84,8 +83,8 @@ Have one worker read a large body of material once, then ask it follow-ups.
 `due run --resume ID` continues the saved native session from a previous
 result in a separate process; it needs the same provider, persisted history
 (not ephemeral) and the intended workspace. Use a resident session through
-`due script` or `due rpc` when you also need live items, permission replies or
-interruption between turns. Examples: a worker that has read a codebase's
+`due rpc` or `due mcp` when you also need live items, permission replies or
+interruption of an active turn. Examples: a worker that has read a codebase's
 storage layer answering a series of design questions; a worker that has read a
 contract set answering clause-by-clause queries.
 
@@ -101,7 +100,7 @@ context; a different provider adds a second model's view when it is available
 and wanted. The caller runs the objective checks (tests, linters, a schema
 validator, source comparison) itself and treats the reviewer's verdict as
 input, not acceptance. If revision is needed, resume the author with the
-findings or run the loop in `due script` (`due skills show supervise`).
+findings or send them in a resident follow-up.
 For issue work, start one author and one fresh reviewer. Give the reviewer
 the issue, diff and relevant repository evidence. Keep the two session IDs
 separate. If the author revises the change, continue the author with the findings
@@ -152,8 +151,8 @@ separately. Due has no scheduler, worker pool or queue: the caller and the OS
 own concurrency, rate limits and retries. Due does not isolate concurrent
 workers from each other. Give writing workers separate workspaces (for example
 separate checkouts or output directories) and keep shared inputs read-only.
-`due script` and `due rpc` hold one session per process, so concurrent resident
-workers are separate processes too.
+`due rpc` holds one session per process, so concurrent RPC workers use
+separate processes.
 
 ```sh
 mkdir -p results

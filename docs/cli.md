@@ -5,7 +5,7 @@ tracing, native passthrough, and results. Start with the [README](../README.md)
 for the overview and quickstart. The installed binary is the authority for its
 own version: `due run --help`, `due skills show NAME`, and `due schema NAME`
 describe exactly what that build accepts. For resident sessions see the
-[JavaScript harness](harness.md) and [raw RPC](rpc.md) references.
+[raw RPC](rpc.md) reference.
 
 Each `due run` invocation owns one foreground provider run; the caller and operating
 system own concurrency, scheduling, and any later retry.
@@ -23,17 +23,16 @@ due skills                         # Names and short descriptions
 due skills list --output json      # Versioned catalog for automated selection
 due skills show overview           # Choose a mode, set up, troubleshoot, report
 due skills show run                # Scope, execution, and verifying effects
-due skills show profiles           # JSON profiles across run, script and RPC
+due skills show profiles           # JSON profiles across run and RPC
 due skills show contracts          # Structured answers and result semantics
 due skills show observe            # Progress, trace loss, and cancellation
 due skills show rpc                # Raw stdio client wire reference
-due skills show supervise          # Resident JavaScript assignments
+due skills show mcp                # Configure a stdio MCP client
 due skills show contracts --output json
 due schema request                # Installed input contract as JSON Schema
 due schema result                 # Installed result envelope contract
 due schema trace                  # Installed progress record contract
 due schema trace-summary          # Installed offline summary contract
-due schema script-result          # Installed JavaScript result contract
 due trace summarize run.jsonl --output json
 ```
 
@@ -46,9 +45,8 @@ a provider installation. The canonical instructions live in
 changing them requires rebuilding the binary.
 
 Short `-h` output lists commands and options compactly; `--help` adds examples
-and detail. The `rpc` and
-`supervise` guides appear only in builds that include `due rpc` and `due script`;
-use `due -h` and `due skills` to see what an installed binary offers. Installed
+and detail. The `rpc` guide appears only in builds that include `due rpc`.
+Use `due -h` and `due skills` to see what an installed binary offers. Installed
 guides are self-contained, so a source checkout or website is not required.
 
 The entry skill stays small; load only the detailed guide relevant to the task.
@@ -204,10 +202,9 @@ including attached values:
   Other keys pass through subject to Due's existing managed-option checks. A caller may still supply
   `--skip-git-repo-check`.
 
-Native options unknown to Due pass through. Resident sessions, `due mcp`,
-`due rpc` and the JavaScript harness do not implement access modes. A CLI flag
-can replace a profile's access mode. Clearing it requires omitting the field
-from the profile.
+Native options unknown to Due pass through. Resident sessions, `due mcp` and
+`due rpc` do not implement access modes. A CLI flag can replace a profile's
+access mode. Clearing it requires omitting the field from the profile.
 
 ### Dry runs
 
@@ -308,8 +305,8 @@ due run --request task.json --no-ephemeral --resume native-session-id \
 cat task.json | due run --request - -p "Use this replacement prompt" --output json
 ```
 
-`due skills show profiles` covers the same files for `due run`, `due script` and
-raw RPC, including the narrower native options resident sessions accept.
+`due skills show profiles` covers the same files for `due run` and raw RPC,
+including the narrower native options resident sessions accept.
 
 Only `schema_version: 1` is required in the file. A provider and non-whitespace
 prompt must be present after merging, or use `--stdin` for the prompt.
@@ -926,8 +923,8 @@ do not establish a reported model for the turn. Codex's pinned turn surfaces
 supply no actual model report, so its list stays empty. Actual effort is unknown
 for both providers and remains null. The list is capped at 16 IDs of 256 UTF-8
 bytes each; `truncated` marks omitted IDs at either bound. Empty means unknown,
-and multiple IDs do not select one effective model. RPC and JavaScript turn
-results use the same field; observations survive failures and reset each turn.
+and multiple IDs do not select one effective model. RPC turn results use the
+same field; observations survive failures and reset each turn.
 
 `status` is `succeeded`, `failed`, `timed_out`, `cancelled`, or `planned`. Dry runs
 add `invocation` with `binary`, `cwd`, `args`, and `stdin_bytes`. Errors contain
@@ -981,8 +978,8 @@ normalization, failures, and Unix timeout/SIGINT/SIGTERM/SIGHUP descendant clean
 also hold a gated fake provider mid-run to verify early event delivery, heartbeat
 behavior, content omission, sink handling, and cleanup with a blocked trace
 consumer. Protocol fixtures follow the wrappers' recorded CLI shapes. These
-`due run` paths remain one noninteractive turn. Separate RPC and harness tests
-cover resident sessions, streamed items, async supervision and process settlement.
+`due run` paths remain one noninteractive turn. Separate RPC tests cover
+resident sessions, streamed items and process settlement.
 
 The implementation uses Clap, one shared request/result contract, and separate
 provider adapters over the existing wrappers' cancellable execution APIs. The
@@ -992,7 +989,6 @@ agent lifetimes, queues, automatic retries, context catalogs, configuration
 hierarchies, and repository management belong to the caller.
 
 The plugin and embedded skills select the installed one-shot or supervised
-interface. `due script` adds a foreground JavaScript workflow above resident RPC;
-it does not add an MCP server, background daemon or persistent queue. A run request
-still describes one execution. Artifacts and external effects still need the caller's independent
-verification; Due does not collect verified effect receipts.
+interface. A run request still describes one execution. Artifacts and external
+effects still need the caller's independent verification; Due does not collect
+verified effect receipts.

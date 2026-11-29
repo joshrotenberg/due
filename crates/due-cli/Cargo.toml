@@ -21,14 +21,12 @@ name = "due"
 
 [features]
 default = ["mcp-stdio"]
-harness = ["rpc", "dep:due-harness"]
 core = ["due-core/resident"]
 mcp-stdio = ["dep:due-mcp"]
 rpc = ["core", "dep:tokio-util", "dep:futures-util", "tokio/io-std", "tokio/net", "tokio/sync"]
 
 [dependencies]
 due-core = { workspace = true, features = ["oneshot"] }
-due-harness = { workspace = true, features = ["js"], optional = true }
 due-mcp = { workspace = true, optional = true }
 due-plugin.workspace = true
 tokio-util = { workspace = true, features = ["codec"], optional = true }

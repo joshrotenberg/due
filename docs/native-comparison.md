@@ -1,8 +1,8 @@
 # Due and native subagents
 
-This historical comparison describes the one-shot CLI before the resident RPC
-and JavaScript harness. For current supervision behavior use [harness](harness.md)
-and [RPC](rpc.md); the feature-freeze decisions below are not current policy.
+This historical comparison describes the one-shot CLI before resident RPC.
+For current supervision behavior use [RPC](rpc.md); the feature-freeze decisions
+below are not current policy.
 
 Snapshot: 2026-10-11, Due 0.1.0 source trial, Claude Code 2.1.296 and Codex
 0.162.0. Native documentation can describe newer behavior; this is a design

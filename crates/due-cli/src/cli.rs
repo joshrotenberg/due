@@ -19,9 +19,6 @@ pub struct Cli {
 pub enum Command {
     /// Run one assignment, optionally continuing a saved native session.
     Run(Box<RunCommand>),
-    /// Supervise resident turns, streamed items and independent checks in JavaScript.
-    #[cfg(feature = "harness")]
-    Script(crate::script::ScriptArgs),
     /// Host a resident session over JSON-RPC stdio for a custom client.
     #[cfg(feature = "rpc")]
     #[command(after_help = crate::help::SHORT, after_long_help = crate::help::RPC)]

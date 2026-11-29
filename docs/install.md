@@ -4,8 +4,7 @@ Install Due from its public source repository and use its
 embedded installer for the skills-only plugin on each machine. No plugin source
 checkout is needed after building the executable. The plugin does not install a
 binary, provider, or credentials. Normal builds include the stdio MCP command.
-The resident RPC interface and embedded JavaScript harness are opt-in features;
-neither needs a Node runtime.
+The resident RPC interface is opt-in and needs no Node runtime.
 
 For an existing broken setup, start with [troubleshooting](troubleshooting.md).
 It includes an [existing-build repair](troubleshooting.md#repair-a-frozen-checkout-build-through-its-existing-symlink)
@@ -14,8 +13,7 @@ task-permission failures.
 
 ## Prerequisites
 
-- Rust 1.90 or newer, Cargo, and Git. The opt-in `harness` feature also needs a
-  native C compiler/linker for embedded JavaScript.
+- Rust 1.90 or newer, Cargo, and Git.
 - Claude Code or Codex installed and authenticated locally for whichever provider
   you will run. Check that it works directly before diagnosing Due.
 - A plugin-capable local host with permission to execute commands. Work-machine
@@ -46,18 +44,17 @@ foreground CLI. Check that the installed binary exposes `due mcp --help` and
 `due skills show mcp`, then follow the
 [MCP setup guide](../crates/due-cli/embedded-skills/mcp/SKILL.md) to configure your client.
 
-The `due rpc` and `due script` commands are opt-in. Add them to the default
-build, or select a smaller build if you only need the foreground CLI or RPC:
+The `due rpc` command is opt-in. Add it to the default build, or select a
+smaller build if you only need the foreground CLI or RPC:
 
 ```sh
-cargo install --path crates/due-cli --locked --features harness
+cargo install --path crates/due-cli --locked --features rpc
 cargo build --locked -p due-cli --features rpc
 cargo build --locked -p due-cli --no-default-features
 cargo build --locked -p due-cli --no-default-features --features rpc
 ```
 
-The `harness` feature enables `script` and includes `rpc` for its resident
-session transport. The foreground `run` command is available in each build.
+The foreground `run` command is available in each build.
 `due build-info` lists the features of an installed binary.
 
 Cargo normally installs under `~/.cargo/bin`. Ensure the host's process environment
@@ -162,11 +159,11 @@ truncated. Host output can include local paths; inspect it before sharing.
 Start a new host session or reload plugins after installation or an update. The
 entry point is `due:delegate`, a short skill that routes agents to `due -h`,
 `due --help`, `due COMMAND --help` and `due skills` in the installed binary. Its
-guides (`overview`, `run`, `profiles`, `contracts`, `observe`, and `rpc` and
-`supervise` where built) cover one-shot work, profiles, raw RPC clients and
-supervised assignments without a source checkout or website. The package also
-installs `due:work-loop`, a short skill for an order larger than one assignment
-that routes to the `work-loop` guide in the binary.
+guides (`overview`, `run`, `profiles`, `contracts`, `observe`, and `rpc` where
+built) cover one-shot work, profiles and raw RPC clients without a source
+checkout or website. The package also installs `due:work-loop`, a short skill
+for an order larger than one assignment that routes to the `work-loop` guide
+in the binary.
 Native host registration succeeding is distinct from verifying skill discovery in
 a fresh session. Codex uses the [official local-plugin workflow](https://developers.openai.com/plugins/build/plugins).
 
@@ -228,7 +225,7 @@ and can still be used by plugin authors; it is included at compile time.
 
 The plugin is a scoped entry point, not a global delegation mandate. It directs
 agents to the installed binary's guidance and lets the caller choose `due run`,
-`due script`, or an independent RPC client for the authorized assignment.
+`due mcp`, or an independent RPC client for the authorized assignment.
 Installation does not require reports for every run or periodic A/B comparisons.
 
 The earlier source-trial policy is retired. If you previously added a `Due source
@@ -246,11 +243,9 @@ due skills list --output json
 due skills show overview
 due skills show run
 due skills show profiles
-due skills show supervise      # Only if `due -h` lists script
+due skills show mcp            # Only if `due -h` lists mcp
 due skills show rpc            # Only if `due -h` lists rpc
-due script --help
 due rpc --help
-due schema script-result
 due schema request
 due run --request examples/profile.json --provider codex \
   -p 'Explain this repository without changing files.' --dry-run --output json

@@ -6,8 +6,6 @@ pub fn overview() -> String {
     let mut text = String::from(
         "GETTING STARTED\n  Delegate one bounded task to an installed, authenticated provider:\n    due run --provider claude -p 'Explain this repository without changing files.'\n    due run --provider codex -p 'Review the current diff.' --output json\n\nCHOOSE A WORKFLOW\n  run       One foreground turn; --resume ID continues saved native context.\n",
     );
-    #[cfg(feature = "harness")]
-    text.push_str("  script    A JavaScript caller supervises several turns, items and checks.\n");
     #[cfg(feature = "rpc")]
     text.push_str("  rpc       Build a client in any language over resident JSON-RPC stdio.\n");
     #[cfg(feature = "mcp-stdio")]
@@ -17,10 +15,6 @@ pub fn overview() -> String {
     );
     #[cfg(feature = "rpc")]
     text.push_str("    due skills show rpc                  Implement a raw RPC client\n");
-    #[cfg(feature = "harness")]
-    text.push_str(
-        "    due skills show supervise            Write a supervised JavaScript workflow\n",
-    );
     #[cfg(feature = "mcp-stdio")]
     text.push_str(
         "    due skills show mcp                  Configure an MCP client and manage workers\n",
@@ -171,71 +165,7 @@ ERRORS AND PARAMETERS
 LEARN MORE
   due skills show rpc         Full wire contract, parameters and permission shapes
   due skills show profiles    Reuse JSON worker configuration
-  due schema result           Normalized turn result fields
-  For the embedded JavaScript client, discover available commands with due -h."#;
-
-#[cfg(feature = "harness")]
-pub const SCRIPT: &str = r#"GETTING STARTED
-  Save this as echo.js for a provider-free runtime check:
-    Due.run(async scope => {
-      await scope.sleep(1);
-      return {message: Due.args.message};
-    });
-  Run it with a new evidence directory whose parent already exists:
-    due script echo.js --args '{"message":"hello"}' --evidence ./echo-evidence
-
-SUPERVISE A WORKER
-  Save this as review.js:
-    Due.run(async scope => {
-      const worker = await scope.open(Due.args.profile, {
-        onItem(item) { Due.log(JSON.stringify(item)); }
-      });
-      const turn = await worker.turn(Due.args.task);
-      if (turn.status !== 'succeeded') throw Error('Worker execution failed');
-      return {text: turn.text};
-    });
-  Run an authorized read-only assignment:
-    due script review.js --evidence ./review-evidence --args '{"profile":{"provider":"claude"},"task":"Explain this repository without changing files."}'
-  One scope owns one resident worker. Start another turn on that worker to
-  continue. Unexpected permission interactions fail unless a caller supplies
-  an explicit response. See the supervise guide for narrow approval examples,
-  async permission checks, interrupts and an independent verify/revise loop.
-
-INPUTS AND PATHS
-  --args JSON and --args-file FILE|- are alternatives; the default input is {}.
-  Scripts and JSON input are UTF-8, at most 1 MiB each. Due.args is parsed JSON.
-  --cwd selects the RPC process and default verifier directory. Script, argument,
-  evidence and --cwd paths resolve from the invocation directory. Profile request
-  paths resolve from the RPC directory, not the profile file's directory.
-  The evidence directory must be new, with an existing parent. An existing path
-  (including a file or symlink) is invalid input; other setup I/O failures exit 1.
-
-OUTPUT AND DEADLINES
-  Stdout is one version-1 script result after owned work and cleanup settle.
-  Due.log(text) writes stderr. The workflow's JSON return value becomes result;
-  failure returns result:null and error text. A successful script does not invent
-  an acceptance verdict: inspect turn/check outcomes and encode it explicitly.
-  --timeout defaults to 5m for workflow execution. Cleanup is additional and
-  bounded. worker.turn/worker.wait also default to a separate five-minute wait;
-  pass a deliberate timeout in milliseconds when a turn needs longer.
-  A wait timeout fails the whole scope even when caught. A profile turn timeout
-  also fails the native session and workflow; the handle accepts no more turns.
-  Exit 0: script success; 2: invalid input; 1: setup/workflow/cancellation/cleanup
-  failure. CLI syntax errors use stderr and exit 2 before the JSON envelope.
-
-RUNTIME AND EVIDENCE
-  JavaScript is embedded; no Node, npm, imports or browser APIs are provided.
-  scope.exec runs a caller-selected command without an implicit shell. Scripts
-  and host commands are trusted caller code; provider sandboxes do not constrain
-  them. Await managed work and pass cancellation signals into checks.
-  Evidence includes original RPC stdout, process/command receipts and workflow
-  settlement. Streams and command output can contain private task content.
-
-LEARN MORE
-  due skills show supervise   Script API, permissions, verification and limits
-  due skills show profiles    Shared JSON configuration and paths
-  due skills show rpc         Underlying wire protocol for independent clients
-  due schema script-result    Exact script output envelope"#;
+  due schema result           Normalized turn result fields"#;
 
 pub const SKILLS: &str = r#"GETTING STARTED
   due skills                          List installed guides (same as list)
@@ -253,7 +183,7 @@ GUIDES
   contracts   Structured answers and one-shot result/error semantics
   observe     Progress traces, cancellation and offline summaries
   Other guides depend on build features; use the installed catalog to discover
-  resident RPC and JavaScript supervision guidance when available.
+  guidance for RPC and MCP when available.
 
 OUTPUT
   list --output json returns schema_version, cli_version and skills metadata.
@@ -397,7 +327,6 @@ CONTRACTS
   result         Normalized Due run/turn result, including typed failures
   trace          A due run progress JSONL record
   trace-summary  Offline trace summary or parsing-error envelope
-  Additional contracts depend on build features; see the available values above.
 
 OUTPUT
   Stdout contains the selected JSON Schema, offline and without a provider.
@@ -418,7 +347,7 @@ pub const BUILD_INFO: &str = r#"EXAMPLES
 WHAT IT REPORTS
   The package version, the source revision and working tree state recorded
   when this binary was built, and the enabled Due feature flags (for example
-  harness and rpc). Values are fixed at compile time. Nothing is read from a
+  mcp-stdio and rpc). Values are fixed at compile time. Nothing is read from a
   checkout, the environment or the network when the command runs, so the
   current directory never changes the answer. due --version is unchanged.
 

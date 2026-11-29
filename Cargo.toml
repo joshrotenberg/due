@@ -2,13 +2,11 @@
 members = [
     "crates/due-cli",
     "crates/due-core",
-    "crates/due-harness",
     "crates/due-mcp",
     "crates/due-plugin",
     "examples/core-compare",
 ]
-default-members = ["crates/due-cli", "crates/due-harness"]
-exclude = ["examples/rpc-languages"]
+default-members = ["crates/due-cli"]
 resolver = "3"
 
 [workspace.package]
@@ -20,7 +18,6 @@ repository = "https://github.com/joshrotenberg/due"
 
 [workspace.dependencies]
 due-core = { path = "crates/due-core", default-features = false }
-due-harness = { path = "crates/due-harness", default-features = false }
 due-mcp = { path = "crates/due-mcp" }
 due-plugin = { path = "crates/due-plugin" }
 
@@ -30,7 +27,6 @@ codex-wrapper = "=0.4.9"
 futures-util = { version = "0.3", default-features = false }
 humantime = "2"
 libc = "0.2"
-rquickjs = { version = "=0.14.0", default-features = false }
 schemars = "1.2"
 serde = "1"
 serde_json = "1"

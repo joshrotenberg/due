@@ -1,6 +1,6 @@
 ---
 name: profiles
-description: Write and reuse versioned JSON profiles across due run, due script and raw RPC, including precedence, path rules and which native options each surface accepts.
+description: Write and reuse versioned JSON profiles across due run and raw RPC, including precedence, path rules and which native options each surface accepts.
 ---
 
 # Write and reuse JSON profiles
@@ -10,7 +10,6 @@ inheritance between files, no registry and no config store. You pass the file
 explicitly, and every surface reads the same format:
 
 - `due run --request FILE`
-- `scope.open({request: "FILE"})` in a `due script` workflow
 - `session.open` with `"request": "FILE"` in a raw `due rpc` client
 
 Omit permission options to use the provider's ordinary user, project and
@@ -31,7 +30,7 @@ flag or parameter would have replaced the field.
 | Field | Value |
 | --- | --- |
 | `provider` | `claude` or `codex` (never null) |
-| `prompt` | Literal string (never null). Rejected by RPC and script: prompts belong to turns |
+| `prompt` | Literal string (never null). RPC rejects this profile field and takes prompts on turns |
 | `model` | Nonempty native model string, or null for the provider default |
 | `effort` | `low`, `medium`, `high`, or null |
 | `access` | `read` or `edit` for `due run`. Resident sessions reject this field |
@@ -59,17 +58,16 @@ file, then the default. Omission inherits; nothing is merged key by key inside
 | --- | --- | --- |
 | `due run` | CLI flags (`--provider`, `--model`, `--effort`, `--access`, `--cwd`, `--timeout`, `--schema`, `--resume`, `--prompt`/`--stdin`) | Remove the field or use null where accepted; `--no-ephemeral` overrides `ephemeral: true`; `--clear-native-args` empties the list |
 | `due rpc` | Named parameters of `session.open` | Pass `null` for `model`, `effort`, `cwd`, `timeout`, `resume`; `"ephemeral": false`; `"native_args": []` |
-| `due script` | The object passed to `scope.open`, forwarded to `session.open` | Same as RPC |
 
 `due run`'s timeout is an absolute limit from provider start. A profile
-`timeout` applies whenever `--timeout` is omitted. In RPC and script sessions
-it is a per-turn deadline, and a script's own `--timeout` is separate.
+`timeout` applies whenever `--timeout` is omitted. For RPC sessions, it sets
+a per-turn deadline.
 
 In a resident session, expiry also fails the native session: the `timed_out`
 turn result is followed by `session_failed`, and another turn on that handle is
-rejected. In `due script`, this fails the workflow. Close the failed handle before
-opening another session. Resume requires saved, non-ephemeral native history;
-otherwise start fresh. A session's successful cleanup does not restore usability.
+rejected. Close the failed handle before opening another session. Resume
+requires saved, non-ephemeral native history; otherwise start fresh. A session's
+successful cleanup does not restore usability.
 
 Native arguments replace as a whole list everywhere. Supplying `-- ARGS` to
 `due run`, or `native_args` to `session.open`, discards the profile's list,
@@ -88,8 +86,6 @@ you change provider.
 - `due rpc`: the `request` path and `cwd` resolve from the directory Due was
   started in. `request: "-"` is rejected because stdin carries RPC. The file must
   be a regular UTF-8 file of at most 1 MiB, read once at open.
-- `due script`: `--cwd` sets the RPC process directory, so `request` paths
-  resolve from `--cwd`, not from the script or the profile.
 
 Prefer absolute paths in profiles you share between callers.
 
@@ -104,7 +100,7 @@ rejects a native model, effort or schema option when the shared equivalent is se
 Passthrough takes options only, not a command or positional prompt. It is not a
 security boundary.
 
-Resident sessions (`due rpc`, `due script`) accept only an audited set, and
+Resident sessions through `due rpc` accept only an audited set, and
 reject anything else before the provider starts:
 
 - Codex: `-c` / `--config` with one `key=value` TOML assignment per use. Allowed
@@ -218,25 +214,11 @@ due run --request /caller-owned/claude.json --cwd "$PWD" --stdin --output json <
 due run --request /caller-owned/claude.json --stdin --effort high --timeout 30m < task.txt
 ```
 
-```js
-// Save as review.js; pass {"task":"..."} with --args or --args-file.
-Due.run(async scope => {
-  const worker = await scope.open({
-    request: '/caller-owned/claude.json',
-    cwd: '/path/to/authorized/project',
-    effort: 'high',
-  });
-  const turn = await worker.turn(Due.args.task);
-  if (turn.status !== 'succeeded') throw Error('Worker execution failed');
-  return {text: turn.text};
-});
-```
-
 ```json
 {"jsonrpc":"2.0","id":1,"method":"session.open","params":{"request":"/caller-owned/claude.json","cwd":"/path/to/authorized/project","effort":"high","stream":true}}
 ```
 
-For RPC and script, the success result and its `session_opened` item carry
+The RPC success result and its `session_opened` item carry
 `resolved_options`: the merged options, canonical cwd and the complete native
 argument list. Keep it in your receipt. It records what was requested, not the
 provider's effective permissions. Use `due run --dry-run` to inspect a merge
@@ -250,4 +232,4 @@ before a one-shot run; there is no dry run for `session.open`.
 4. Check required restrictions with a harmless probe on the actual surface,
    including its cwd and hooks. Resident sessions reject some options that
    `due run` accepts. See the native permissions section of `run`.
-5. See `due skills show run`, `supervise` and `rpc` for each surface in depth.
+5. See `due skills show run` and, when available, `due skills show rpc`.

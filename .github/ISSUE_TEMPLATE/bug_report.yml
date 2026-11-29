@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Include a minimal reproduction for run, script, RPC, or installation behavior.
+        Include a minimal reproduction for run, MCP, RPC, or installation behavior.
         Review evidence before posting; omit credentials, private task content, and raw configuration files.
   - type: textarea
     id: symptom
@@ -25,7 +25,7 @@ body:
     id: reproduction
     attributes:
       label: Minimal reproduction
-      description: Sanitized command/profile, script or RPC sequence, and synthetic prompt. Note native options.
+      description: Sanitized command/profile or RPC sequence and synthetic prompt. Note native options.
       render: shell
     validations:
       required: true

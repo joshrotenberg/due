@@ -6,9 +6,8 @@ description: Observe a Due run through content-limited progress traces while pre
 # Observe execution
 
 This guide describes `due run` progress traces. For resident assignments,
-`due script` provides streamed session items and process/command evidence;
-read `due skills show supervise` in a harness-enabled build. These full items
-can contain task content and are not the content-limited trace format below.
+`due rpc` and `due mcp` expose session items. These full items can contain task
+content and are not the content-limited trace format below.
 
 Enable tracing when live session, process, activity, or waiting information helps.
 Tracing changes observation, not the task's authorization or native permissions.
@@ -107,5 +106,5 @@ or completion; trace events describe observations, not a verified effect invento
 Do not retry automatically. Use `due skills show contracts` to interpret the
 final result, or `due skills show run` to scope an authorized follow-up.
 `due run --help` lists the trace flags. For resident sessions, items arrive as
-`session.item` records (`due skills show rpc`) or through `onItem` in `due script`
-(`due skills show supervise`); `due skills show overview` maps the guides.
+`session.item` records in RPC (`due skills show rpc`). For MCP, see the `mcp`
+guide. `due skills show overview` maps the guides.
