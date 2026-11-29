@@ -57,12 +57,10 @@ fn rows(args: &ListArgs, roots: &Roots, now: SystemTime) -> Result<Vec<Status>, 
     } else {
         None
     };
-    let query = Query {
-        count: if args.all { usize::MAX } else { args.count },
-        within: (!args.all).then_some(args.hours),
-        here,
-        every_file: args.all,
-    };
+    let mut query = Query::new(if args.all { usize::MAX } else { args.count });
+    query.within = (!args.all).then_some(args.hours);
+    query.here = here;
+    query.every_file = args.all;
     let holders = Holders::read(roots, &Machine).map_err(|error| failed(error.to_string()))?;
     sessions(roots, &holders, &query, now)
         .map_err(|unread_file| unread(&unread_file.file, &unread_file.error))

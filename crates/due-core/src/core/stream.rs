@@ -8,6 +8,7 @@ use crate::session::{ItemReadError, SessionItems};
 
 /// One full retained item, preserving nested native payloads and unknown fields.
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct SessionItem {
     /// Core logical session, not a native session/thread ID.
     pub session: SessionRef,
@@ -25,6 +26,7 @@ pub struct SessionItem {
 
 /// Bounded replay of currently retained items.
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct SessionPage {
     /// Items in cursor order, with full retained payloads.
     pub items: Vec<SessionItem>,
@@ -113,6 +115,7 @@ impl SessionStream {
 /// Retention/invalid cursor errors. Oversized individual items use omission markers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum StreamError {
     /// Page size must be in 1..=256.
     InvalidLimit,

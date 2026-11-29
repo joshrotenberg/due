@@ -209,11 +209,8 @@ fn router(app: Arc<App>) -> McpRouter {
                         Ok(worker) => worker,
                         Err(message) => return tool_error(json!({"kind":"invalid_input","message":message})),
                     };
-                    let assignment = Assignment {
-                        worker,
-                        prompt: input.prompt,
-                        timeout: input.timeout_ms.map(Duration::from_millis),
-                    };
+                    let mut assignment = Assignment::new(worker, input.prompt);
+                    assignment.timeout = input.timeout_ms.map(Duration::from_millis);
                     outcome(app.engine.spawn(assignment).await.and_then(|run| app.engine.inspect(&run)))
                 })
                 .build(),
@@ -222,10 +219,8 @@ fn router(app: Arc<App>) -> McpRouter {
             ToolBuilder::new("follow_up")
                 .description("Start another turn in a live session after its previous run settles.")
                 .extractor_handler(app.clone(), |State(app): State<Arc<App>>, Json(input): Json<Continue>| async move {
-                    let follow_up = FollowUp {
-                        prompt: input.prompt,
-                        timeout: input.timeout_ms.map(Duration::from_millis),
-                    };
+                    let mut follow_up = FollowUp::new(input.prompt);
+                    follow_up.timeout = input.timeout_ms.map(Duration::from_millis);
                     outcome(app.engine.follow_up(input.session, follow_up).await.and_then(|run| app.engine.inspect(&run)))
                 })
                 .build(),
@@ -256,10 +251,9 @@ fn router(app: Arc<App>) -> McpRouter {
                             Err(_) => return tool_error(json!({"kind":"busy","message":"too many pending wait calls; wait on several runs together or poll with timeout_ms: 0"})),
                         }
                     };
-                    let options = WaitOptions {
-                        until: if input.any { WaitUntil::Any } else { WaitUntil::All },
-                        timeout: Some(Duration::from_millis(timeout_ms)),
-                    };
+                    let mut options = WaitOptions::default();
+                    options.until = if input.any { WaitUntil::Any } else { WaitUntil::All };
+                    options.timeout = Some(Duration::from_millis(timeout_ms));
                     let _blocking = if timeout_ms == 0 {
                         None
                     } else {

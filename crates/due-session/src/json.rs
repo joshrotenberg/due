@@ -210,14 +210,38 @@ impl Show<'_> {
 }
 
 /// Selecting and rendering turns or messages from session history.
+#[non_exhaustive]
 pub struct LastOptions<'a> {
+    /// Maximum entries to include, counting turns or messages according to the mode.
+    /// None defaults to one turn or ten messages.
     pub count: Option<usize>,
+    /// Limit the selection to this one-based turn number and earlier turns.
     pub turn: Option<usize>,
+    /// Include tool names in turn summaries.
     pub steps: bool,
+    /// Maximum text length in UTF-16 code units before truncation. Zero keeps all text.
     pub chars: usize,
+    /// Select a message list with these message kinds instead of turn summaries.
     pub types: Option<&'a [Kind]>,
+    /// Exclude turns started by the harness.
     pub no_harness: bool,
+    /// Mask recognized secrets in output.
     pub redact: bool,
+}
+
+impl LastOptions<'_> {
+    /// Render turn summaries with redaction and the given text limit.
+    pub fn new(chars: usize) -> Self {
+        Self {
+            count: None,
+            turn: None,
+            steps: false,
+            chars,
+            types: None,
+            no_harness: false,
+            redact: true,
+        }
+    }
 }
 
 /// The document for the selected turns or messages of a session.

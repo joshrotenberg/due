@@ -184,19 +184,14 @@ pub fn run(args: &LastArgs, output: Output) -> ExitCode {
         Ok(turns) => turns,
         Err(error) => return stopped("last", &unread(&file, &error), output),
     };
-    let document = json::last(
-        &file,
-        all,
-        &LastOptions {
-            count: args.count,
-            turn: args.turn,
-            steps: args.steps,
-            chars: args.chars,
-            types: args.types.as_deref(),
-            no_harness: args.no_harness,
-            redact: !args.no_redact,
-        },
-    );
+    let mut options = LastOptions::new(args.chars);
+    options.count = args.count;
+    options.turn = args.turn;
+    options.steps = args.steps;
+    options.types = args.types.as_deref();
+    options.no_harness = args.no_harness;
+    options.redact = !args.no_redact;
+    let document = json::last(&file, all, &options);
     if output == Output::Json {
         println!("{document}");
     } else {

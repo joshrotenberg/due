@@ -97,7 +97,9 @@ impl Host for Machine {
 
 /// A process that has a session, as the CLI's own record gives it.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Live {
+    /// Process ID of the holder.
     pub pid: u32,
     /// `tui`, `desktop`, `headless`, or `server` for a Codex app-server with
     /// no client known. Another value is an entrypoint this does not know.
@@ -328,9 +330,13 @@ fn read_codex_locks(
 
 /// A TUI that `pilot` runs, from its state directory and its tmux server.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Pilot {
+    /// Working directory recorded by pilot, if available.
     pub cwd: Option<String>,
+    /// Provider recorded by pilot, if recognized.
     pub provider: Option<Provider>,
+    /// Native session ID, if recorded.
     pub id: Option<String>,
     /// The session's file, when the session has one yet.
     pub file: Option<PathBuf>,

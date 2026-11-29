@@ -28,17 +28,26 @@ use crate::{Provider, Roots, SessionFile, Turn, all, end_of};
 
 /// What a session is doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum State {
+    /// The CLI exited and its pilot pane remains.
     Exited,
+    /// A person has the keyboard in a pilot pane.
     Taken,
+    /// The holder is waiting for input.
     Waiting,
+    /// A holder or recent turn records indicate ongoing work.
     Working,
+    /// A live process holds the session and appears idle.
     Idle,
+    /// The file reports an open turn that appears abandoned.
     CutOff,
+    /// No turn is open and no process holds the session.
     AtRest,
 }
 
 impl State {
+    /// Return the state label used in session documents.
     pub fn name(self) -> &'static str {
         match self {
             State::Exited => "exited",
@@ -54,6 +63,7 @@ impl State {
 
 /// Where a session came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Origin {
     /// A pilot state directory names it.
     Pilot,
@@ -68,6 +78,7 @@ pub enum Origin {
 }
 
 impl Origin {
+    /// Return the source label used in session documents.
     pub fn name(self) -> &'static str {
         match self {
             Origin::Pilot => "pilot",
@@ -81,6 +92,7 @@ impl Origin {
 
 /// A way to run a turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Driver {
     /// One process for the turn. No process has the session.
     Headless,
@@ -89,6 +101,7 @@ pub enum Driver {
 }
 
 impl Driver {
+    /// Return the driver label used in session documents.
     pub fn name(self) -> &'static str {
         match self {
             Driver::Headless => "headless",
@@ -99,6 +112,7 @@ impl Driver {
 
 /// Why a session cannot take a prompt now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Refusal {
     /// A turn is already open in it.
     TurnOpen,
@@ -113,6 +127,7 @@ pub enum Refusal {
 }
 
 impl Refusal {
+    /// Return the refusal reason used in session documents.
     pub fn name(self) -> &'static str {
         match self {
             Refusal::TurnOpen => "turn-open",
@@ -126,14 +141,20 @@ impl Refusal {
 
 /// One session in the list.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Status {
+    /// Native CLI, if known.
     pub provider: Option<Provider>,
     /// `None` for a new Codex session under `pilot`, before its first
     /// prompt.
     pub id: Option<String>,
+    /// Session record, when the session has one.
     pub file: Option<SessionFile>,
+    /// Working directory inferred from available records.
     pub cwd: Option<String>,
+    /// Open or closed state of the last recorded turn.
     pub turn: Option<Turn>,
+    /// Short first line of the last observed prompt.
     pub last_prompt: Option<String>,
     /// When the file was last written.
     pub written: Option<SystemTime>,
@@ -143,7 +164,9 @@ pub struct Status {
     pub pilot: Option<Pilot>,
     /// The process that has the session, by the CLI's own record.
     pub live: Option<Live>,
+    /// Current state inferred from the file and its holders.
     pub state: State,
+    /// How the session appears to have started.
     pub origin: Origin,
     /// The driver a prompt would go through now, or why it cannot go.
     pub accepts: Result<Driver, Refusal>,
@@ -498,8 +521,11 @@ pub fn status_of_checked(
 
 /// A session file that could not be read.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct Unread {
+    /// Session record that could not be read.
     pub file: SessionFile,
+    /// Underlying read failure.
     pub error: io::Error,
 }
 
@@ -523,6 +549,7 @@ fn read_listed(file: SessionFile) -> Result<Option<Read1>, Unread> {
 
 /// Which sessions to list.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Query {
     /// How many sessions that no pilot holds, newest first.
     pub count: usize,
@@ -533,6 +560,18 @@ pub struct Query {
     /// Also files with nothing in them yet and sessions another session
     /// started: every session file there is.
     pub every_file: bool,
+}
+
+impl Query {
+    /// List up to `count` recent sessions in addition to sessions held by pilot.
+    pub fn new(count: usize) -> Self {
+        Self {
+            count,
+            within: None,
+            here: None,
+            every_file: false,
+        }
+    }
 }
 
 /// The list: every session a pilot holds, in any directory, then the

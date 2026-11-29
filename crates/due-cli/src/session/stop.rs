@@ -49,6 +49,7 @@ pub fn stopped(command: &str, stop: &Stop, output: Output) -> ExitCode {
             format!("due session {command}: refused (no-session): {none}"),
         ),
         Stop::Failed { message, .. } => (1, format!("due session {command}: {message}")),
+        _ => (1, format!("due session {command}: {stop}")),
     };
     if output == Output::Json {
         println!("{}", due_session::json::error(stop));
