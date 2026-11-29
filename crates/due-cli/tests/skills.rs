@@ -34,6 +34,7 @@ const SKILLS: &[&str] = &[
     "run",
     "contracts",
     "observe",
+    "session",
     #[cfg(feature = "rpc")]
     "rpc",
     #[cfg(feature = "harness")]
@@ -357,6 +358,12 @@ fn short_and_long_help_are_distinct_offline_for_each_command() {
     let mut commands: Vec<Vec<&str>> = vec![
         vec![],
         vec!["run"],
+        vec!["session"],
+        vec!["session", "list"],
+        vec!["session", "show"],
+        vec!["session", "last"],
+        vec!["session", "follow"],
+        vec!["session", "wait"],
         vec!["init"],
         vec!["skills"],
         vec!["skills", "list"],

@@ -1,0 +1,15 @@
+[package]
+name = "due-session"
+version = "0.2.1"
+description = "Find Claude Code and Codex session files on this machine and read what state each is in"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+regex.workspace = true
+# Tool input is shown in the order it was written.
+serde_json = { workspace = true, features = ["preserve_order"] }
+zstd.workspace = true

@@ -11,8 +11,7 @@ use due::result;
 mod rpc;
 #[cfg(feature = "harness")]
 mod script;
-#[cfg(feature = "rpc")]
-use due::session;
+mod session;
 #[cfg(feature = "rpc")]
 mod session_profile;
 mod skills;
@@ -39,6 +38,7 @@ async fn main() -> ExitCode {
         #[cfg(feature = "harness")]
         Command::Script(args) => script::execute(args).await,
         Command::Run(run) => run_command(*run).await,
+        Command::Session(args) => session::execute(&args),
         #[cfg(feature = "mcp-stdio")]
         Command::Mcp(args) => mcp::execute(args).await,
         Command::Init(args) => init::execute(args).await,

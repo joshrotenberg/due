@@ -43,6 +43,7 @@ plugin setup, updates, and rollback.
 | Interface | When to use it |
 | --- | --- |
 | `due run` | Run one foreground assignment. Use `--resume ID` to continue saved native history in a later invocation. See the [CLI reference](docs/cli.md). |
+| `due session` | List, inspect, follow, and wait on local Claude Code and Codex sessions. See [Sessions](docs/cli.md#sessions). |
 | `due mcp` | Give an MCP client multiple live workers, named profiles, follow-ups, session items, and approval handling over stdio. See the [MCP guide](crates/due-cli/embedded-skills/mcp/SKILL.md). |
 | `due rpc` | Control a single resident worker from a custom JSON-RPC stdio client. See the [wire reference](docs/rpc.md). |
 | `due script` | Supervise resident assignments, permission requests, and independent checks in JavaScript. See the [harness guide](docs/harness.md) and [runnable example](examples/harness/supervision.js). |

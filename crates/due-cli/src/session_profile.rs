@@ -5,7 +5,7 @@ use std::{fs::OpenOptions as FileOptions, io::Read, path::PathBuf};
 use serde::{Deserialize, Deserializer};
 
 use crate::request::Request;
-use crate::session::OpenOptions;
+use due::session::OpenOptions;
 use due::types::{Effort, Provider};
 
 const MAX_PROFILE_BYTES: u64 = 1024 * 1024;
