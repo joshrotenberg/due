@@ -337,8 +337,8 @@ session between them.
 
 `due session` reads local Claude Code and Codex session files from
 `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, which default to `~/.claude` and
-`~/.codex`. A pilot session is a provider TUI that the `pilot` tool from
-the agent-rungs experiment runs inside tmux. Due reads pilot state from
+`~/.codex`. A pilot session is a provider TUI run inside tmux by `due pilot`
+or by the `pilot` script from the agent-rungs experiment. Due reads pilot state from
 `PILOT_STATE_DIR`, which defaults to `~/.local/state/pilot`. The commands
 are available in every Due build.
 
@@ -388,6 +388,84 @@ A `due session` lookup refuses when it finds zero or multiple matches. Live
 follow waits for a possible ID with zero matches.
 A lookup refusal or read failure prints one stderr line in text mode. In
 JSON mode it emits an object with `outcome` set to `refused` or `failed`.
+
+## Pilot
+
+`due pilot` runs one Claude Code or Codex TUI per working directory in a
+private tmux server. Build Due with the `pilot` feature and install tmux 3.7 or newer
+for bracketed paste. Use `due run` to delegate a headless turn, and choose Pilot
+when someone may need to watch or take the keyboard.
+
+| Command | Behavior |
+| --- | --- |
+| `due pilot start PROVIDER` | Start `claude` or `codex`. Use `-r ID` to resume an existing session by full ID or unique prefix, `-m MODEL` and `-e EFFORT` to choose settings. Effort defaults to `medium`. |
+| `due pilot say [PROMPT...]` | Paste the prompt into the composer, submit it once, and print the answer. Omit the words to read stdin. With `--timeout 30s`, an open turn exits 124 and can be collected with `due pilot wait`. |
+| `due pilot wait` | Read the answer to the last prompt sent by `say`. Use `--timeout 30s` to limit the wait, or `--timeout 0s` to check once. |
+| `due pilot screen` | Print the pane, including the last screen of an exited TUI. |
+| `due pilot key KEY...` | Send tmux key names and print the pane. |
+| `due pilot watch` | Attach read-only. |
+| `due pilot take` | Attach with the keyboard. Detach with `C-b d` to hand it back. |
+| `due pilot stop` | Stop the TUI and its tmux server and leave the session file available for resume. |
+| `due pilot list` | List state for pilots in all directories. |
+
+Use one driver at a time. A TUI does not see turns appended by another
+process. To move a saved session to a TUI, use
+`due pilot start PROVIDER -r ID`. To move back, use `due pilot stop` and
+then `due run --provider PROVIDER --resume ID` with a new prompt.
+
+Claude gets the same read or edit policy as `due run --access`. Read is
+the default, `--edit` allows changes in the working directory, and
+`--net` lets commands reach any host. With Claude, `--manual` can show a
+dialog for an action the default mode refuses. Approving it can allow an edit outside the working directory or a
+network request. `due pilot key` can give that approval.
+
+A piloted Codex is not sandboxed the way a headless child is. It loads
+everything in `~/.codex/config.toml`, including MCP servers and profiles,
+and loads user allow rules. MCP servers and commands allowed by those
+rules run outside the sandbox.
+A new Codex session gets its file after the first prompt. Archived or
+compressed Codex sessions appear in `due session list` but cannot be
+resumed with `-r`.
+
+Pilot uses the screen to check whether it can send a prompt. It reads
+turn completion and the answer from the session file. `say` refuses while
+a turn is open or a dialog is showing. `say` and `key` yield to a writable
+client. Use `screen`, `take` or `key` to see or answer a dialog.
+Pilots made by the original script appear in `list` and can be viewed
+with `screen` or `watch`. Use the tool that started them to drive or
+stop them. To remove stale script-owned state by hand, check the
+`cwd` and `state_dir` in `due pilot list --output json`, verify that
+the script's pilot has stopped, then remove only that entry directory.
+A stale Due entry with its server gone can be removed with `due pilot stop`.
+A token mismatch means another server may own that socket.
+
+A draft typed by a person cannot be detected. A prompt can be appended to
+it. Due remembers a draft from its own paste if Enter was held. Run the
+same `say` to submit it once, or clear it in `due pilot take` or with
+`due pilot key` before sending a different prompt.
+
+| Reason `say` refused | What to do |
+| --- | --- |
+| `no-session` | Start a pilot in this directory. |
+| `open-elsewhere` | Use the tool that owns the pilot. For an ambiguous Codex rollout, check the reported ID, run `due pilot stop`, then `due pilot start codex -r ID` with that ID. |
+| `busy` | Retry after the other Due command releases the state lock. |
+| `taken` | Wait for the writable client to detach. |
+| `exited` | Inspect the final screen, stop the pilot, and resume the saved session. |
+| `turn-open` | Wait for the current turn. For an unidentified Codex rollout, use the explicit resume command in the refusal. |
+| `not-at-prompt` | Inspect the screen for a dialog or an unconfirmed paste. For a remembered Due draft, repeat the same prompt or clear it. A tab or newline requires bracketed paste. |
+
+If paste times out, a draft may be in the composer. If sending Enter times
+out, it may already have reached the TUI. Run `due pilot wait` to check
+for the new turn.
+In text mode `say` reports events to stderr and prompts you to check the
+screen after ten seconds of silence.
+
+`start`, `say`, `wait`, `list` and `stop` accept `--output text|json`.
+JSON results carry an `outcome` of `ok`, `refused` or `failed` and a
+machine-readable `reason` for refusals. Exit statuses are 0 for success,
+1 for failure or an interrupted or lost turn, 2 for usage errors, 3 for
+refusals, 127 for missing tmux or provider, and 124 for a wait timeout.
+See `due skills show pilot` for recovery steps.
 
 ## JSON requests and profiles
 

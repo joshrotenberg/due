@@ -3,6 +3,7 @@ members = [
     "crates/due-cli",
     "crates/due-core",
     "crates/due-mcp",
+    "crates/due-pilot",
     "crates/due-plugin",
     "crates/due-session",
     "examples/core-compare",
@@ -20,6 +21,7 @@ repository = "https://github.com/joshrotenberg/due"
 [workspace.dependencies]
 due-core = { path = "crates/due-core", default-features = false }
 due-mcp = { path = "crates/due-mcp" }
+due-pilot = { path = "crates/due-pilot" }
 due-plugin = { path = "crates/due-plugin" }
 due-session = { path = "crates/due-session" }
 

@@ -25,6 +25,12 @@ const SKILLS: &[Skill] = &[
         description: "Configure a stdio MCP client to start Due workers, follow up, read session items, and reply to approvals.",
         content: include_str!("../embedded-skills/mcp/SKILL.md"),
     },
+    #[cfg(feature = "pilot")]
+    Skill {
+        name: "pilot",
+        description: "Drive a Claude Code or Codex TUI in tmux and hand the keyboard to a person.",
+        content: include_str!("../embedded-skills/pilot/SKILL.md"),
+    },
     Skill {
         name: "overview",
         description: "Choose between Due's one-shot run, MCP and raw RPC interfaces, get started offline, discover installed help and guides, and troubleshoot or report problems.",

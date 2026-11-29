@@ -261,6 +261,7 @@ dependencies = [
  "clap",
  "due-core",
  "due-mcp",
+ "due-pilot",
  "due-plugin",
  "due-session",
  "futures-util",
@@ -315,6 +316,18 @@ dependencies = [
  "serde_json",
  "tokio",
  "tower-mcp",
+]
+
+[[package]]
+name = "due-pilot"
+version = "0.2.1"
+dependencies = [
+ "due-core",
+ "due-session",
+ "sha2",
+ "tempfile",
+ "uuid",
+ "which",
 ]
 
 [[package]]

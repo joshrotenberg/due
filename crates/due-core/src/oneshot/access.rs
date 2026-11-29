@@ -91,20 +91,10 @@ fn claude_directory_pattern(path: &str) -> Result<String, RunError> {
     Ok(format!("/{path}/**"))
 }
 
-fn git_deny_patterns(cwd: &Path) -> Result<Vec<String>, RunError> {
+fn git_deny_patterns(cwd: &Path, output: Option<Vec<u8>>) -> Result<Vec<String>, RunError> {
     let mut patterns = vec![format!("/{}/**", cwd.join(".git").display())];
-    if let Ok(output) = Command::new("git")
-        .current_dir(cwd)
-        .args([
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-dir",
-            "--git-common-dir",
-        ])
-        .output()
-        && output.status.success()
-    {
-        let paths = std::str::from_utf8(&output.stdout)
+    if let Some(output) = output {
+        let paths = std::str::from_utf8(&output)
             .map_err(|_| RunError::invalid("Git directory paths must contain valid UTF-8"))?;
         for path in paths.lines() {
             let pattern = claude_directory_pattern(path)?;
@@ -160,6 +150,16 @@ struct Sandbox {
     allow_unsandboxed_commands: bool,
     auto_allow_bash_if_sandboxed: bool,
     filesystem: Filesystem,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    network: Option<Network>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enable_weaker_network_isolation: Option<bool>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Network {
+    allowed_domains: [&'static str; 1],
 }
 
 #[derive(Serialize)]
@@ -184,10 +184,52 @@ fn user_id() -> Result<u32, RunError> {
     ))
 }
 
+type GitProbe<'a> = &'a dyn Fn(&Path, &[&str]) -> Option<Vec<u8>>;
+
+const GIT_DIRS: &[&str] = &[
+    "rev-parse",
+    "--path-format=absolute",
+    "--git-dir",
+    "--git-common-dir",
+];
+
 pub(super) fn claude_args(mode: Access, cwd: &Path) -> Result<Vec<String>, RunError> {
+    claude_policy(mode, cwd, "dontAsk", true, false, &git_output)
+}
+
+fn git_output(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    let output = Command::new("git")
+        .current_dir(cwd)
+        .args(args)
+        .output()
+        .ok()?;
+    output.status.success().then_some(output.stdout)
+}
+
+/// Claude access policy for a TUI. `git` probes for linked Git directories
+/// and returns stdout on success.
+pub fn interactive_claude_args(
+    mode: Access,
+    cwd: &Path,
+    manual: bool,
+    net: bool,
+    git: GitProbe<'_>,
+) -> Result<Vec<String>, RunError> {
+    let permission = if manual { "manual" } else { "dontAsk" };
+    claude_policy(mode, cwd, permission, false, net, git)
+}
+
+fn claude_policy(
+    mode: Access,
+    cwd: &Path,
+    permission: &str,
+    headless: bool,
+    net: bool,
+    git: GitProbe<'_>,
+) -> Result<Vec<String>, RunError> {
     let uid = user_id()?;
     let scope = claude_directory_pattern(&cwd.to_string_lossy())?;
-    let git = git_deny_patterns(cwd)?;
+    let git = git_deny_patterns(cwd, git(cwd, GIT_DIRS))?;
     let mut deny_write = vec![
         format!("//tmp/claude-{uid}/-*"),
         format!("//private/tmp/claude-{uid}/-*"),
@@ -214,6 +256,10 @@ pub(super) fn claude_args(mode: Access, cwd: &Path) -> Result<Vec<String>, RunEr
                 deny_write,
                 allow_write,
             },
+            network: net.then_some(Network {
+                allowed_domains: ["*"],
+            }),
+            enable_weaker_network_isolation: net.then_some(true),
         },
     };
     let settings = serde_json::to_string(&settings).expect("settings contain only JSON values");
@@ -225,31 +271,32 @@ pub(super) fn claude_args(mode: Access, cwd: &Path) -> Result<Vec<String>, RunEr
         Access::Read => "Read,Glob,Grep,Bash",
         Access::Edit => "Read,Glob,Grep,Edit,Write,Bash",
     };
-    let mut args = [
-        "--permission-mode",
-        "dontAsk",
-        "--permission-prompts",
-        "none",
-        "--strict-mcp-config",
-        "--mcp-config",
-        r#"{"mcpServers":{}}"#,
-        "--setting-sources",
-        "",
-        "--settings",
-        &settings,
-        "--disable-slash-commands",
-        "--no-chrome",
-        "--name",
-        &name,
-        "--tools",
-        tools,
-        "--allowedTools",
-        "Bash",
-        "Read",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect::<Vec<_>>();
+    let mut args = vec!["--permission-mode".to_owned(), permission.to_owned()];
+    if headless {
+        args.extend(["--permission-prompts".to_owned(), "none".to_owned()]);
+    }
+    args.extend(
+        [
+            "--strict-mcp-config",
+            "--mcp-config",
+            r#"{"mcpServers":{}}"#,
+            "--setting-sources",
+            "",
+            "--settings",
+            &settings,
+            "--disable-slash-commands",
+            "--no-chrome",
+            "--name",
+            &name,
+            "--tools",
+            tools,
+            "--allowedTools",
+            "Bash",
+            "Read",
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    );
     if mode == Access::Edit {
         args.push(format!("Edit({scope})"));
         args.push("--disallowedTools".into());
@@ -260,35 +307,11 @@ pub(super) fn claude_args(mode: Access, cwd: &Path) -> Result<Vec<String>, RunEr
 
 pub(super) fn codex_args(mode: Option<Access>, native: &[String]) -> impl Iterator<Item = &str> {
     let policy = mode.into_iter().flat_map(|mode| {
-        let sandbox = match mode {
-            Access::Read => r#"sandbox_mode="read-only""#,
-            Access::Edit => r#"sandbox_mode="workspace-write""#,
-        };
-        [
-            "--disable",
-            "plugins",
-            "--disable",
-            "apps",
-            "--disable",
-            "hooks",
-            "--disable",
-            "multi_agent",
-            "-c",
-            r#"approval_policy="never""#,
-            "-c",
-            sandbox,
-            "-c",
-            "sandbox_workspace_write.network_access=false",
-            "-c",
-            "sandbox_workspace_write.exclude_slash_tmp=true",
-            "-c",
-            "allow_login_shell=false",
-            "-c",
-            "project_doc_max_bytes=0",
+        codex_policy(mode, false).into_iter().chain([
             "--ignore-user-config",
             "--ignore-rules",
             "--skip-git-repo-check",
-        ]
+        ])
     });
     policy.chain(
         native
@@ -296,6 +319,80 @@ pub(super) fn codex_args(mode: Option<Access>, native: &[String]) -> impl Iterat
             .map(String::as_str)
             .filter(move |arg| mode.is_none() || *arg != "--skip-git-repo-check"),
     )
+}
+
+fn codex_policy(mode: Access, net: bool) -> [&'static str; 20] {
+    let sandbox = match mode {
+        Access::Read => r#"sandbox_mode="read-only""#,
+        Access::Edit => r#"sandbox_mode="workspace-write""#,
+    };
+    let network = if net && mode == Access::Edit {
+        "sandbox_workspace_write.network_access=true"
+    } else {
+        "sandbox_workspace_write.network_access=false"
+    };
+    [
+        "--disable",
+        "plugins",
+        "--disable",
+        "apps",
+        "--disable",
+        "hooks",
+        "--disable",
+        "multi_agent",
+        "-c",
+        r#"approval_policy="never""#,
+        "-c",
+        sandbox,
+        "-c",
+        network,
+        "-c",
+        "sandbox_workspace_write.exclude_slash_tmp=true",
+        "-c",
+        "allow_login_shell=false",
+        "-c",
+        "project_doc_max_bytes=0",
+    ]
+}
+
+/// Codex access policy for a TUI. The interactive CLI has no flags to
+/// ignore user configuration or allow rules. A matching allow rule can run
+/// a command outside the sandbox.
+pub fn interactive_codex_args(mode: Access, net: bool) -> Vec<String> {
+    let mut args: Vec<_> = codex_policy(mode, net)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    if net && mode == Access::Read {
+        // Keep sandbox_mode so a CLI that prioritizes it keeps read-only access.
+        args.extend(
+            [
+                "-c",
+                r#"default_permissions="pilot-net""#,
+                "-c",
+                r#"permissions.pilot-net={extends=":read-only",network={enabled=true}}"#,
+            ]
+            .map(str::to_owned),
+        );
+    }
+    args
+}
+
+/// Environment for a new TUI and its tmux server.
+pub fn interactive_env(
+    provider: Provider,
+    parent: impl IntoIterator<Item = (OsString, OsString)>,
+) -> BTreeMap<String, String> {
+    let mut vars = child_env(provider, parent).vars;
+    for name in [
+        "ANTHROPIC_MODEL",
+        "CLAUDE_CODE_EFFORT_LEVEL",
+        "TMUX",
+        "TMUX_PANE",
+    ] {
+        vars.remove(name);
+    }
+    vars
 }
 
 #[cfg(test)]

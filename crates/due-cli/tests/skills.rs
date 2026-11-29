@@ -27,6 +27,8 @@ fn capture(command: &mut Command) -> Output {
 const SKILLS: &[&str] = &[
     #[cfg(feature = "mcp-stdio")]
     "mcp",
+    #[cfg(feature = "pilot")]
+    "pilot",
     "overview",
     "use-cases",
     "work-loop",
@@ -70,6 +72,8 @@ impl Standalone {
                 .env("TMPDIR", self.root.path().join("tmp"))
                 .env("TMP", self.root.path().join("tmp"))
                 .env("TEMP", self.root.path().join("tmp"))
+                .env("PILOT_STATE_DIR", self.root.path().join("pilots"))
+                .env("TMUX_TMPDIR", self.root.path().join("sockets"))
                 .stdin(Stdio::null()),
         )
     }
@@ -314,6 +318,10 @@ fn help_exposes_run_and_skills_routes_without_a_provider() {
                 help.contains("due skills show mcp"),
                 cfg!(feature = "mcp-stdio")
             );
+            assert_eq!(
+                help.contains("due skills show pilot"),
+                cfg!(feature = "pilot")
+            );
         }
         for command in discoverable {
             assert!(
@@ -379,6 +387,14 @@ fn short_and_long_help_are_distinct_offline_for_each_command() {
     if cfg!(feature = "mcp-stdio") {
         commands.push(vec!["mcp"]);
     }
+    if cfg!(feature = "pilot") {
+        commands.push(vec!["pilot"]);
+        for verb in [
+            "start", "say", "wait", "screen", "key", "watch", "take", "stop", "list",
+        ] {
+            commands.push(vec!["pilot", verb]);
+        }
+    }
     for command in commands {
         let invoke = |help: &str| {
             capture(
@@ -388,6 +404,8 @@ fn short_and_long_help_are_distinct_offline_for_each_command() {
                     .current_dir(root.path())
                     .env_clear()
                     .env("PATH", "")
+                    .env("PILOT_STATE_DIR", root.path().join("pilots"))
+                    .env("TMUX_TMPDIR", root.path().join("sockets"))
                     .stdin(Stdio::null()),
             )
         };
@@ -402,4 +420,16 @@ fn short_and_long_help_are_distinct_offline_for_each_command() {
         assert_ne!(short.stdout, long.stdout, "identical help for {command:?}");
     }
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+}
+
+#[cfg(not(feature = "pilot"))]
+#[test]
+fn pilot_command_and_guide_are_absent_without_the_feature() {
+    let standalone = Standalone::new();
+    for args in [&["pilot", "--help"][..], &["skills", "show", "pilot"]] {
+        let output = standalone.run(args);
+        assert_eq!(output.status.code(), Some(2), "{}", describe(&output));
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("pilot"));
+    }
 }

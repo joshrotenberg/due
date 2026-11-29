@@ -54,6 +54,16 @@ cargo build --locked -p due-cli --no-default-features
 cargo build --locked -p due-cli --no-default-features --features rpc
 ```
 
+The opt-in `pilot` feature adds `due pilot` and its embedded guide. Install
+tmux and put it on PATH to run the Pilot commands. Building Due with the
+feature requires no tmux installation.
+
+```sh
+cargo install --path crates/due-cli --locked --features pilot
+due pilot --help
+due skills show pilot
+```
+
 The foreground `run` command is available in each build.
 `due build-info` lists the features of an installed binary.
 

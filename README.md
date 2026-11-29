@@ -43,6 +43,7 @@ plugin setup, updates, and rollback.
 | --- | --- |
 | `due run` | Run one foreground assignment. Use `--resume ID` to continue saved native history in a later invocation. See the [CLI reference](docs/cli.md). |
 | `due session` | List, inspect, follow, and wait on local Claude Code and Codex sessions. See [Sessions](docs/cli.md#sessions). |
+| `due pilot` | Drive a Claude Code or Codex TUI that a person can watch or take over. Needs the `pilot` feature and tmux. See [Pilot](docs/cli.md#pilot). |
 | `due mcp` | Give an MCP client multiple live workers, named profiles, follow-ups, session items, and approval handling over stdio. See the [MCP guide](crates/due-cli/embedded-skills/mcp/SKILL.md). |
 | `due rpc` | Control a single resident worker from a custom JSON-RPC stdio client. Needs the `rpc` feature. See the [wire reference](docs/rpc.md). |
 | `due plugin` | Install, inspect, or remove the bundled `due:delegate` and `due:work-loop` skills in Claude Code, Codex, or both, with `install`, `status`, and `uninstall`. See the [plugin setup guide](docs/install.md#install-the-bundled-plugin). |

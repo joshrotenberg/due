@@ -23,11 +23,13 @@ name = "due"
 default = ["mcp-stdio"]
 core = ["due-core/resident"]
 mcp-stdio = ["dep:due-mcp"]
+pilot = ["dep:due-pilot"]
 rpc = ["core", "dep:tokio-util", "dep:futures-util", "tokio/io-std", "tokio/net", "tokio/sync"]
 
 [dependencies]
 due-core = { workspace = true, features = ["oneshot"] }
 due-mcp = { workspace = true, optional = true }
+due-pilot = { workspace = true, optional = true }
 due-plugin.workspace = true
 due-session.workspace = true
 tokio-util = { workspace = true, features = ["codec"], optional = true }
@@ -44,6 +46,10 @@ uuid = { workspace = true, features = ["v4"] }
 [dev-dependencies]
 tempfile.workspace = true
 toml.workspace = true
+
+[[test]]
+name = "pilot"
+required-features = ["pilot"]
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

@@ -13,6 +13,8 @@ pub fn overview() -> String {
     text.push_str(
         "  session   List, inspect, follow and wait on local Claude Code and Codex sessions.\n",
     );
+    #[cfg(feature = "pilot")]
+    text.push_str("  pilot     Drive a provider TUI that a person can watch or take over.\n");
     text.push_str(
         "\nPROFILES\n  Reuse JSON defaults, then supply the assignment separately:\n    printf '%s\\n' '{\"schema_version\":1,\"provider\":\"claude\"}' > worker.json\n    due run --request worker.json -p 'Review the parser.' --dry-run --output json\n    due skills show profiles\n\nDISCOVER OFFLINE\n    due skills list --output json        List guides in this installed build\n    due skills show overview             Choose a workflow and get started\n    due skills show use-cases            Decide whether Due fits; pick a pattern\n    due skills show run                  Prepare and verify one-shot assignments\n    due skills show contracts            Interpret results and structured answers\n    due skills show observe              Monitor and summarize progress\n",
     );
@@ -22,6 +24,8 @@ pub fn overview() -> String {
     text.push_str(
         "    due skills show mcp                  Configure an MCP client and manage workers\n",
     );
+    #[cfg(feature = "pilot")]
+    text.push_str("    due skills show pilot                Drive or take over a provider TUI\n");
     text.push_str(
         "    due schema request                  Export the request JSON Schema\n    due build-info --output json        Report this binary's revision and features\n    due run --help                      Examples and options for a command\n\nSETUP\n    due plugin install --dry-run        Preview local plugin setup\n    due plugin install                  Register the bundled plugin in both hosts\n    due plugin status                   Report where the plugin is installed\n  Due must be on PATH. Install and authenticate Claude Code or Codex separately.\n  Guides, schemas and help work without a provider or source checkout.\n\nRESULTS\n  Due owns execution and process cleanup; the caller owns the assignment, native\n  permission policy, independent acceptance checks and authorized follow-ups.\n  A successful worker turn does not establish that its changes were accepted.\n  Run answers/results use stdout; progress and diagnostics use stderr.\n  Read a command's --help for its output, timeout and exit-code contract.",
     );
@@ -36,8 +40,8 @@ pub const SESSION: &str = r#"EXAMPLES
   due session wait --timeout 30s 019ac2f4
 
 FIND A SESSION
-  A pilot session is a provider TUI run inside tmux by the pilot tool from
-  the agent-rungs experiment.
+  A pilot session is a provider TUI run inside tmux by due pilot or by the
+  pilot script from the agent-rungs experiment.
   List pilot sessions first, then up to 20 other sessions written in the last
   24 hours, newest first. The -n limit counts only other sessions.
   Use --here to filter by working directory and --all to include every
@@ -67,6 +71,41 @@ OUTPUT AND EXIT CODES
 
 LEARN MORE
   due skills show session"#;
+
+#[cfg(feature = "pilot")]
+pub const PILOT: &str = r#"EXAMPLES
+  due pilot start claude --edit -m sonnet -e medium
+  due pilot start codex -r ID
+  due pilot say 'Review this diff.'
+  printf '%s\n' 'Explain the result.' | due pilot say
+  due pilot wait --timeout 30s --output json
+  due pilot screen
+  due pilot key Escape
+  due pilot watch
+  due pilot take
+  due pilot stop
+  due pilot list
+
+DRIVING A SESSION
+  Pilot requires tmux 3.7 or newer and runs one provider TUI per working directory.
+  Use due run for a headless turn and pilot for a session a person can
+  watch or take over. Use one driver at a time. Stop the pilot before
+  running due run --resume ID. To move back, use due pilot start PROVIDER -r ID.
+  Say and key yield to any writable client. Watch is read-only. Detach
+  from take with C-b d to give the keyboard back. Say and wait read answers
+  and turn endings from the session file. Both accept --timeout DURATION.
+  Claude gets the due run access policy, read by default. --manual lets
+  Claude ask for permission. --net lets commands reach any host. A Codex
+  TUI loads user configuration and allow rules, which can bypass the sandbox.
+
+OUTPUT AND EXIT CODES
+  Start, say, wait, list and stop accept --output json. 0 means done,
+  1 means failure or a lost or interrupted turn, and 2 means usage error.
+  3 means refused. The refusal gives a reason and describes what to do.
+  127 means tmux or the provider is missing. 124 means the wait timed out.
+
+LEARN MORE
+  due skills show pilot"#;
 
 pub const RUN: &str = r#"GETTING STARTED
   One invocation executes one foreground provider turn:
@@ -414,7 +453,7 @@ pub const BUILD_INFO: &str = r#"EXAMPLES
 WHAT IT REPORTS
   The package version, the source revision and working tree state recorded
   when this binary was built, and the enabled Due feature flags (for example
-  mcp-stdio and rpc). Values are fixed at compile time. Nothing is read from a
+  mcp-stdio, pilot and rpc). Values are fixed at compile time. Nothing is read from a
   checkout, the environment or the network when the command runs, so the
   current directory never changes the answer. due --version is unchanged.
 

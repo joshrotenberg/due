@@ -10,8 +10,11 @@
 use std::env;
 use std::fmt;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde_json::Value;
 
 use crate::Provider;
 
@@ -184,15 +187,23 @@ pub fn all(roots: &Roots) -> Vec<SessionFile> {
     for project in entries(&roots.claude_projects).0 {
         collect(&project, Provider::Claude, &mut found);
     }
-    for year in entries(&roots.codex_sessions).0 {
-        for month in entries(&year).0 {
-            for day in entries(&month).0 {
-                collect(&day, Provider::Codex, &mut found);
-            }
-        }
+    for day in codex_days(roots) {
+        collect(&day, Provider::Codex, &mut found);
     }
     collect(&roots.codex_archived, Provider::Codex, &mut found);
     found
+}
+
+fn codex_days(roots: &Roots) -> impl Iterator<Item = PathBuf> {
+    entries(&roots.codex_sessions)
+        .0
+        .into_iter()
+        .flat_map(|year| {
+            entries(&year)
+                .0
+                .into_iter()
+                .flat_map(|month| entries(&month).0)
+        })
 }
 
 /// No single session has this id: none starts with it, or more than one
@@ -222,8 +233,33 @@ impl std::error::Error for NoSession {}
 /// copy before it removes the plain one. The first in the order of [`all`]
 /// is the session's file, which is the plain one.
 pub fn find(roots: &Roots, id: &str) -> Result<SessionFile, NoSession> {
+    find_in(all(roots), id)
+}
+
+/// Resolve an id or unique prefix among one provider's plain, active files.
+pub fn find_active(roots: &Roots, provider: Provider, id: &str) -> Result<SessionFile, NoSession> {
+    let mut files = Vec::new();
+    match provider {
+        Provider::Claude => {
+            for project in entries(&roots.claude_projects).0 {
+                collect(&project, provider, &mut files);
+            }
+        }
+        Provider::Codex => {
+            for day in codex_days(roots) {
+                collect(&day, provider, &mut files);
+            }
+        }
+    }
+    find_in(files.into_iter().filter(|file| !file.compressed), id)
+}
+
+fn find_in(
+    files: impl IntoIterator<Item = SessionFile>,
+    id: &str,
+) -> Result<SessionFile, NoSession> {
     let mut sessions: Vec<SessionFile> = Vec::new();
-    for file in all(roots) {
+    for file in files.into_iter().filter(|file| file.id.starts_with(id)) {
         let same = |known: &SessionFile| known.provider == file.provider && known.id == file.id;
         if !sessions.iter().any(same) {
             sessions.push(file);
@@ -244,6 +280,90 @@ pub fn find(roots: &Roots, id: &str) -> Result<SessionFile, NoSession> {
         id: id.to_owned(),
         matches: matches.into_iter().map(|file| file.id).collect(),
     })
+}
+
+/// Find a new Codex TUI after it records its first prompt. Match the start
+/// time, working directory and full prompt to distinguish other rollouts.
+/// Without a prompt, return a possible match based on metadata alone.
+pub fn find_new_codex_tui(
+    roots: &Roots,
+    cwd: &Path,
+    started: SystemTime,
+    prompt: Option<&str>,
+) -> Option<SessionFile> {
+    let earliest = started.checked_sub(Duration::from_secs(2))?;
+    let since_epoch = earliest.duration_since(UNIX_EPOCH).ok()?.as_millis();
+    // Codex names its folders by local day. Include adjacent UTC days so
+    // a rollout started around midnight is visible in every time zone.
+    let day = Duration::from_secs(86_400);
+    let first = crate::json::iso(earliest.checked_sub(day)?);
+    let last = crate::json::iso(SystemTime::now().checked_add(day)?);
+    let mut newest = None;
+    for folder in codex_days(roots) {
+        let relative = folder.strip_prefix(&roots.codex_sessions).ok()?;
+        let date = relative.to_string_lossy().replace(['/', '\\'], "-");
+        if date.as_str() < &first[..10] || date.as_str() > &last[..10] {
+            continue;
+        }
+        let mut files = Vec::new();
+        collect(&folder, Provider::Codex, &mut files);
+        for file in files.into_iter().filter(|file| !file.compressed) {
+            let Some(written) = file.written() else {
+                continue;
+            };
+            if written >= earliest
+                && newest.as_ref().is_none_or(|(last, _)| written >= *last)
+                && matches_new_tui(&file, cwd, since_epoch, prompt)
+            {
+                newest = Some((written, file));
+            }
+        }
+    }
+    newest.map(|(_, file)| file)
+}
+
+fn matches_new_tui(file: &SessionFile, cwd: &Path, earliest: u128, prompt: Option<&str>) -> bool {
+    let Ok(source) = fs::File::open(&file.path) else {
+        return false;
+    };
+    let mut records = BufReader::new(source).lines().map_while(Result::ok);
+    let Some(meta) = records
+        .next()
+        .and_then(|line| serde_json::from_str::<Value>(&line).ok())
+    else {
+        return false;
+    };
+    let payload = &meta["payload"];
+    meta["type"] == "session_meta"
+        && payload["originator"] == "codex-tui"
+        && payload["timestamp"]
+            .as_str()
+            .and_then(crate::events::instant)
+            .and_then(|time| u128::try_from(time).ok())
+            .is_some_and(|time| time >= earliest)
+        && payload["cwd"].as_str().is_some_and(|dir| {
+            let path = Path::new(dir);
+            path == cwd || path.canonicalize().is_ok_and(|path| path == cwd)
+        })
+        && prompt.is_none_or(|prompt| {
+            records
+                .filter_map(|line| serde_json::from_str::<Value>(&line).ok())
+                .any(|item| {
+                    let payload = &item["payload"];
+                    item["type"] == "response_item"
+                        && payload["type"] == "message"
+                        && payload["role"] == "user"
+                        && payload["content"].as_array().is_some_and(|content| {
+                            let text = content
+                                .iter()
+                                .filter(|block| block["type"] == "input_text")
+                                .filter_map(|block| block["text"].as_str())
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            text.trim() == prompt.trim()
+                        })
+                })
+        })
 }
 
 #[cfg(test)]
