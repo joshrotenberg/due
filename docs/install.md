@@ -50,7 +50,8 @@ Recall caches its index at `~/.cache/due/recall/index.db`. With an absolute
 `XDG_CACHE_HOME`, it lives at `$XDG_CACHE_HOME/due/recall/index.db`.
 Set `DUE_RECALL_HOME` to override the cache directory. You can safely delete
 the Recall cache directory. The next `due recall search` or `due recall index`
-rebuilds it. Recall ignores `TROVADOR_HOME`. Set `DUE_RECALL_*` for tunables.
+rebuilds it. Recall uses `TROVADOR_HOME` only to protect trovador's index
+directory from being used as its cache. Set `DUE_RECALL_*` for tunables.
 Matching `TROVADOR_*` tunables still work as fallbacks.
 
 The `due rpc` command is opt-in. Add it to the default build, or select a

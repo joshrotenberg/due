@@ -250,3 +250,44 @@ async fn mcp_text_content_is_compact_json_equal_to_the_structured_content() {
         assert_eq!(text, serde_json::to_string(&parsed).unwrap(), "{tool}");
     }
 }
+
+#[cfg(feature = "mcp")]
+#[tokio::test]
+async fn mcp_truncation_names_the_original_limits() {
+    let f = fixture(2, 2);
+    let ctx = ctx(&f, |limits| {
+        limits.list_max = 1;
+        limits.search_max = 1;
+        limits.per_session_max = 1;
+        limits.response_max_chars = 100;
+    });
+    let mut client = TestClient::from_router(due_recall::mcp::router(ctx));
+    client.initialize().await;
+    let list = client
+        .call_tool_json("sessions", json!({"action": "list", "limit": 10}))
+        .await;
+    assert_eq!(
+        list["truncated_by"],
+        "limit 10 is above TROVADOR_LIST_MAX (1)"
+    );
+    let search = client
+        .call_tool_json(
+            "search",
+            json!({"query": NEEDLE, "limit": 10, "per_session": 10}),
+        )
+        .await;
+    assert_eq!(
+        search["truncated_by"],
+        "limit 10 is above TROVADOR_SEARCH_MAX (1); per_session 10 is above TROVADOR_PER_SESSION_MAX (1)"
+    );
+    let page = client
+        .call_tool_json(
+            "sessions",
+            json!({"action": "transcript", "session_id": id(0)}),
+        )
+        .await;
+    assert_eq!(
+        page["truncated_by"],
+        "TROVADOR_RESPONSE_MAX_CHARS (100); continue from next_offset"
+    );
+}

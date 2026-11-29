@@ -93,6 +93,8 @@ FIND PAST SESSIONS
 
 READ PAST SESSIONS
   Show, transcript and text accept a full session ID or an unambiguous prefix.
+  Show's resumable field reflects transcript size only. Use due session show ID
+  to see who holds the session. Due run --resume ID refuses a held session.
   Transcript offsets count records. Text offsets count characters. For
   continuations, pass the returned revision as --expected-revision.
 
@@ -101,16 +103,17 @@ INDEX AND SETTINGS
   $XDG_CACHE_HOME/due/recall/index.db with an absolute XDG_CACHE_HOME.
   DUE_RECALL_HOME overrides the cache directory. You can safely delete the
   Recall cache directory. The next search or index command rebuilds it.
-  Set DUE_RECALL_* to configure Recall. TROVADOR_* works as a fallback
-  except TROVADOR_HOME, which is ignored. Doctor reports the cache directory
-  and effective limits.
+  Set DUE_RECALL_* to configure Recall. TROVADOR_* works as a tunable fallback.
+  Recall uses TROVADOR_HOME only to reject an index path that points there.
+  Doctor reports the cache directory and effective limits.
 
 OUTPUT AND EXIT CODES
   Each result is one JSON document on stdout. Diagnostics go to stderr.
   Output redacts recognized secrets by default. --no-redact shows them.
   0 means success. 1 means an operation failed, including session lookup
   and query errors. Doctor can print a report with errors and exit 1.
-  2 means a command-line argument error.
+  2 means a command-line argument error or refusal to use trovador's index
+  directory.
 
 LEARN MORE
   due skills show recall"#;

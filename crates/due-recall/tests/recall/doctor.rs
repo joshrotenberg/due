@@ -2,7 +2,7 @@ use crate::common::*;
 use due_recall::doctor::{self, Severity};
 
 fn report(f: &Fixture) -> doctor::Report {
-    doctor::report(&f.ctx())
+    doctor::report(&f.ctx()).unwrap()
 }
 
 #[test]

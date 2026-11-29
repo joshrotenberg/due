@@ -151,6 +151,21 @@ fn error_result(msg: impl std::fmt::Display, opts: ServeOpts) -> tower_mcp::Resu
     }))
 }
 
+fn session_error(error: sessions::Error) -> String {
+    match error {
+        sessions::Error::Offset(_) => error
+            .to_string()
+            .replace("DUE_RECALL_OFFSET_MAX", "TROVADOR_OFFSET_MAX"),
+        _ => error.to_string(),
+    }
+}
+
+fn truncation_hint(hint: &mut Option<String>) {
+    if let Some(hint) = hint {
+        *hint = hint.replace("DUE_RECALL_", "TROVADOR_");
+    }
+}
+
 fn sessions_call(
     ctx: &Ctx,
     input: SessionsInput,
@@ -178,14 +193,17 @@ fn sessions_call(
                 until: input.until.clone(),
             };
             return match sessions::list(ctx, &list) {
-                Ok(r) => json_result(&r, opts),
-                Err(e) => error_result(e, opts),
+                Ok(mut r) => {
+                    truncation_hint(&mut r.truncated_by);
+                    json_result(&r, opts)
+                }
+                Err(e) => error_result(session_error(e), opts),
             };
         }
         SessionsAction::Show => need_id().and_then(|id| {
             sessions::show_with_resumability(ctx, id, input.provider, archive::resumability)
                 .map(|d| json_result(&d, opts))
-                .map_err(|e| e.to_string())
+                .map_err(session_error)
         }),
         SessionsAction::Transcript => need_id().and_then(|id| {
             sessions::transcript_at(
@@ -196,8 +214,11 @@ fn sessions_call(
                 input.limit,
                 input.expected_revision.as_deref(),
             )
-            .map(|t| json_result(&t, opts))
-            .map_err(|e| e.to_string())
+            .map(|mut t| {
+                truncation_hint(&mut t.page.truncated_by);
+                json_result(&t, opts)
+            })
+            .map_err(session_error)
         }),
         SessionsAction::Text => need_id().and_then(|id| {
             sessions::text_at(
@@ -208,18 +229,15 @@ fn sessions_call(
                 input.expected_revision.as_deref(),
             )
             .map(|mut t| {
-                if let Some(truncated) = &mut t.truncated
-                    && let (Some(offset), Some(cli)) =
-                        (truncated.next_offset, &mut truncated.continue_with)
-                {
-                    *cli = format!(
-                        "sessions action=text session_id={} provider={} offset={offset} expected_revision={}; CLI: {cli}",
-                        t.session_id, t.provider, t.revision,
-                    );
+                if let Some(truncated) = &mut t.truncated {
+                    let (id, provider, revision) = (&t.session_id, t.provider, &t.revision);
+                    truncated.continue_with = truncated.next_offset.map(|offset| format!(
+                        "sessions action=text session_id={id} provider={provider} offset={offset} expected_revision={revision}; CLI: due recall text {id} --provider {provider} --offset {offset} --expected-revision {revision}"
+                    ));
                 }
                 json_result(&t, opts)
             })
-            .map_err(|e| e.to_string())
+            .map_err(session_error)
         }),
     };
     // A lookup miss is the caller's to fix, so it comes back as a tool error they can read
@@ -320,8 +338,11 @@ pub fn router_with(mut ctx: Ctx, opts: ServeOpts) -> McpRouter {
             let ctx = c.clone();
             async move {
                 blocking("search", move || match sessions::search(&ctx, &input) {
-                    Ok(r) => json_result(&r, opts),
-                    Err(e) => error_result(e, opts),
+                    Ok(mut r) => {
+                        truncation_hint(&mut r.truncated_by);
+                        json_result(&r, opts)
+                    }
+                    Err(e) => error_result(session_error(e), opts),
                 })
                 .await?
             }
@@ -362,8 +383,11 @@ pub fn router_with(mut ctx: Ctx, opts: ServeOpts) -> McpRouter {
                 })
                 .await?;
                 match page {
-                    Ok(p) => resource_json(uri, &p, opts),
-                    Err(e) => Err(tower_mcp::Error::invalid_params(e.to_string())),
+                    Ok(mut p) => {
+                        truncation_hint(&mut p.page.truncated_by);
+                        resource_json(uri, &p, opts)
+                    }
+                    Err(e) => Err(tower_mcp::Error::invalid_params(session_error(e))),
                 }
             }
         });

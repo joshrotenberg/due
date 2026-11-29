@@ -18,10 +18,10 @@
 use std::io::BufRead;
 
 /// Bumped whenever the projection changes what it emits, which invalidates every index row.
-/// A change to the redaction rules in `redact.rs` must bump it too: the revision of a
-/// session (`revision.rs`) holds this number and not the rules, so two builds with
-/// different rules would otherwise share a revision for `text`.
 pub const PROJECTION_VERSION: i64 = 12;
+
+/// Versions the text of display reads independently of the persisted index projection.
+pub(crate) const TOOL_REDACTION_VERSION: u8 = 2;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -362,14 +362,80 @@ fn cap(s: &str, n: usize) -> String {
     }
 }
 
+struct ToolOutput {
+    limit: usize,
+    redact: bool,
+}
+
+impl ToolOutput {
+    fn unbounded_text<'a>(&self, value: &'a str) -> std::borrow::Cow<'a, str> {
+        if self.redact
+            && let Some(redacted) = redact_json_text(value, 0)
+        {
+            return redacted.into();
+        }
+        value.into()
+    }
+
+    fn text(&self, value: &str) -> String {
+        cap(&self.unbounded_text(value), self.limit)
+    }
+
+    fn value(&self, value: &Value) -> String {
+        if self.redact {
+            let mut value = value.clone();
+            redact_nested_json(&mut value, 0);
+            crate::redact::redact_value(&mut value);
+            return cap(&value.to_string(), self.limit);
+        }
+        cap(&value.to_string(), self.limit)
+    }
+
+    fn blocks(&self, value: &Value) -> String {
+        self.text(&crate::archive::block_text_with(value, |text| {
+            self.unbounded_text(text)
+        }))
+    }
+}
+
+// Tool results can contain content blocks whose text is itself a JSON document.
+// Preserve ordinary strings and the formatting of JSON that needed no redaction.
+fn redact_json_text(text: &str, depth: usize) -> Option<String> {
+    if depth >= 32 || !text.trim_start().starts_with(['{', '[']) {
+        return None;
+    }
+    let original = serde_json::from_str::<Value>(text).ok()?;
+    let mut value = original.clone();
+    redact_nested_json(&mut value, depth + 1);
+    crate::redact::redact_value(&mut value);
+    (value != original).then(|| value.to_string())
+}
+
+fn redact_nested_json(value: &mut Value, depth: usize) {
+    match value {
+        Value::String(text) => {
+            if let Some(redacted) = redact_json_text(text, depth) {
+                *text = redacted;
+            }
+        }
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|item| redact_nested_json(item, depth)),
+        Value::Object(map) => map
+            .values_mut()
+            .for_each(|item| redact_nested_json(item, depth)),
+        _ => {}
+    }
+}
+
 fn str_at<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str)
 }
 
 // --- claude ----------------------------------------------------------------
 
-fn project_claude(r: &Value, limits: &Limits, out: &mut Vec<Draft>) {
-    let (rc, tc) = (limits.record_chars, limits.tool_chars);
+fn project_claude(r: &Value, limits: &Limits, tool: &ToolOutput, out: &mut Vec<Draft>) {
+    let rc = limits.record_chars;
     match str_at(r, "type") {
         // Issue #38: client-generated context is not a user turn. Keep compact
         // summaries readable even when Claude also marks them as meta.
@@ -396,7 +462,7 @@ fn project_claude(r: &Value, limits: &Limits, out: &mut Vec<Draft>) {
                         }
                         Some("tool_result") => out.push(Draft::new(
                             RecordKind::ToolResult,
-                            cap(&block_text(b.get("content").unwrap_or(&Value::Null)), tc),
+                            tool.blocks(b.get("content").unwrap_or(&Value::Null)),
                         )),
                         other => claude_block_fallback(other, b, limits, out),
                     }
@@ -420,7 +486,7 @@ fn project_claude(r: &Value, limits: &Limits, out: &mut Vec<Draft>) {
                     Some("tool_use") => out.push(Draft::named(
                         RecordKind::ToolCall,
                         str_at(b, "name").unwrap_or("tool"),
-                        cap(&b.get("input").unwrap_or(&Value::Null).to_string(), tc),
+                        tool.value(b.get("input").unwrap_or(&Value::Null)),
                     )),
                     // About three quarters of thinking blocks carry only a signature.
                     Some("thinking") => {
@@ -565,8 +631,14 @@ pub(crate) fn codex_mode_signal(r: &Value) -> Option<CodexMode> {
     }
 }
 
-pub(crate) fn project_codex(r: &Value, mode: CodexMode, limits: &Limits, out: &mut Vec<Draft>) {
-    let (rc, tc) = (limits.record_chars, limits.tool_chars);
+fn project_codex(
+    r: &Value,
+    mode: CodexMode,
+    limits: &Limits,
+    tool: &ToolOutput,
+    out: &mut Vec<Draft>,
+) {
+    let rc = limits.record_chars;
     let outer = str_at(r, "type");
     // The oldest files have no envelope: the record is its own payload. Bare `reasoning`
     // records were dropped without a trace until unrecognized records surfaced 583 of them
@@ -593,7 +665,7 @@ pub(crate) fn project_codex(r: &Value, mode: CodexMode, limits: &Limits, out: &m
     match (outer, inner) {
         (_, Some("item_completed")) => {
             if mode == CodexMode::Items {
-                project_codex_item(p.get("item").unwrap_or(&Value::Null), limits, out);
+                project_codex_item(p.get("item").unwrap_or(&Value::Null), limits, tool, out);
             }
         }
         (Some("event_msg"), Some("user_message")) => {
@@ -656,18 +728,14 @@ pub(crate) fn project_codex(r: &Value, mode: CodexMode, limits: &Limits, out: &m
                 out.push(Draft::named(
                     RecordKind::ToolCall,
                     str_at(p, "name").unwrap_or("tool"),
-                    cap(args, tc),
+                    tool.text(args),
                 ));
             }
         }
         (_, Some("function_call_output" | "custom_tool_call_output")) => {
             if mode != CodexMode::Items {
-                let output = match p.get("output") {
-                    Some(Value::String(s)) => s.clone(),
-                    Some(other) => other.to_string(),
-                    None => String::new(),
-                };
-                out.push(Draft::new(RecordKind::ToolResult, cap(&output, tc)));
+                let output = tool_payload(p.get("output"), tool);
+                out.push(Draft::new(RecordKind::ToolResult, output));
             }
         }
         // Reasoning, as summary headings. The full reasoning is encrypted; about four in
@@ -697,10 +765,7 @@ pub(crate) fn project_codex(r: &Value, mode: CodexMode, limits: &Limits, out: &m
                 out.push(Draft::named(
                     RecordKind::ToolCall,
                     "web_search",
-                    cap(
-                        &search_queries(p.get("action").unwrap_or(&Value::Null), p),
-                        tc,
-                    ),
+                    tool.text(&search_queries(p.get("action").unwrap_or(&Value::Null), p)),
                 ));
             } else {
                 out.push(Draft::omitted("web_search_call"));
@@ -710,11 +775,10 @@ pub(crate) fn project_codex(r: &Value, mode: CodexMode, limits: &Limits, out: &m
         (Some("response_item"), Some("tool_search_call")) => out.push(Draft::named(
             RecordKind::ToolCall,
             "tool_search",
-            cap(
+            tool.text(
                 p.pointer("/arguments/query")
                     .and_then(Value::as_str)
                     .unwrap_or(""),
-                tc,
             ),
         )),
         (Some("response_item"), Some("tool_search_output")) => {
@@ -731,7 +795,7 @@ pub(crate) fn project_codex(r: &Value, mode: CodexMode, limits: &Limits, out: &m
             out.push(Draft::named(
                 RecordKind::ToolResult,
                 "tool_search",
-                cap(&found, tc),
+                tool.text(&found),
             ));
         }
         // A compaction replaces earlier history with a copy of it; only a written summary
@@ -763,7 +827,15 @@ pub(crate) fn project_codex(r: &Value, mode: CodexMode, limits: &Limits, out: &m
     }
 }
 
-fn project_codex_item(item: &Value, limits: &Limits, out: &mut Vec<Draft>) {
+fn tool_payload(value: Option<&Value>, tool: &ToolOutput) -> String {
+    match value {
+        Some(Value::String(text)) => tool.text(text),
+        Some(value) => tool.value(value),
+        None => String::new(),
+    }
+}
+
+fn project_codex_item(item: &Value, limits: &Limits, tool: &ToolOutput, out: &mut Vec<Draft>) {
     let (rc, tc) = (limits.record_chars, limits.tool_chars);
     let content = || block_text(item.get("content").unwrap_or(&Value::Null));
     match str_at(item, "type") {
@@ -796,7 +868,7 @@ fn project_codex_item(item: &Value, limits: &Limits, out: &mut Vec<Draft>) {
                 })
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| block_text(item.get("command").unwrap_or(&Value::Null)));
-            out.push(Draft::named(RecordKind::ToolCall, "exec", cap(&cmd, tc)));
+            out.push(Draft::named(RecordKind::ToolCall, "exec", tool.text(&cmd)));
             // Codex 0.162.0 stopped writing stdout and stderr and keeps only
             // aggregated_output, so reading stdout alone left every later command's result
             // empty. Earlier versions wrote all three, with aggregated_output equal to
@@ -810,11 +882,15 @@ fn project_codex_item(item: &Value, limits: &Limits, out: &mut Vec<Draft>) {
                     if stderr.is_empty() {
                         stdout.to_string()
                     } else {
-                        format!("{stdout}\n[stderr] {stderr}")
+                        format!(
+                            "{}\n[stderr] {}",
+                            tool.unbounded_text(stdout),
+                            tool.unbounded_text(stderr)
+                        )
                     }
                 }
             };
-            out.push(Draft::new(RecordKind::ToolResult, cap(&result, tc)));
+            out.push(Draft::new(RecordKind::ToolResult, tool.text(&result)));
         }
         Some("McpToolCall") => {
             let name = format!(
@@ -824,19 +900,16 @@ fn project_codex_item(item: &Value, limits: &Limits, out: &mut Vec<Draft>) {
             );
             let args = item
                 .get("arguments")
-                .map(Value::to_string)
+                .map(|value| tool.value(value))
                 .unwrap_or_default();
-            out.push(Draft::named(RecordKind::ToolCall, name, cap(&args, tc)));
+            out.push(Draft::named(RecordKind::ToolCall, name, args));
             if let Some(err) = item.pointer("/error/message").and_then(Value::as_str) {
                 out.push(Draft::new(
                     RecordKind::ToolResult,
-                    cap(&format!("error: {err}"), tc),
+                    cap(&format!("error: {}", tool.unbounded_text(err)), tool.limit),
                 ));
             } else if let Some(res) = item.get("result") {
-                out.push(Draft::new(
-                    RecordKind::ToolResult,
-                    cap(&res.to_string(), tc),
-                ));
+                out.push(Draft::new(RecordKind::ToolResult, tool.value(res)));
             }
         }
         Some("FileChange") => {
@@ -855,7 +928,7 @@ fn project_codex_item(item: &Value, limits: &Limits, out: &mut Vec<Draft>) {
             out.push(Draft::named(
                 RecordKind::ToolCall,
                 "file_change",
-                cap(&changes, tc),
+                tool.text(&changes),
             ));
         }
         Some("Extension") => {
@@ -865,7 +938,7 @@ fn project_codex_item(item: &Value, limits: &Limits, out: &mut Vec<Draft>) {
             out.push(Draft::named(
                 RecordKind::ToolCall,
                 str_at(item, "kind").unwrap_or("extension"),
-                cap(&what, tc),
+                tool.text(&what),
             ));
         }
         Some("SubAgentActivity") => out.push(Draft::new(
@@ -898,10 +971,10 @@ fn project_codex_item(item: &Value, limits: &Limits, out: &mut Vec<Draft>) {
             out.push(Draft::named(
                 RecordKind::ToolCall,
                 "web_search",
-                cap(
-                    &search_queries(item.get("action").unwrap_or(&Value::Null), item),
-                    tc,
-                ),
+                tool.text(&search_queries(
+                    item.get("action").unwrap_or(&Value::Null),
+                    item,
+                )),
             ));
             let results = item
                 .get("results")
@@ -926,7 +999,7 @@ fn project_codex_item(item: &Value, limits: &Limits, out: &mut Vec<Draft>) {
                 out.push(Draft::named(
                     RecordKind::ToolResult,
                     "web_search",
-                    cap(&results, tc),
+                    tool.text(&results),
                 ));
             }
         }
@@ -936,17 +1009,13 @@ fn project_codex_item(item: &Value, limits: &Limits, out: &mut Vec<Draft>) {
                 (None, Some(n)) => n.to_string(),
                 _ => "function".to_string(),
             };
-            let output = match item.get("output") {
-                Some(Value::String(s)) => s.clone(),
-                Some(other) => other.to_string(),
-                None => String::new(),
-            };
-            out.push(Draft::named(RecordKind::ToolResult, name, cap(&output, tc)));
+            let output = tool_payload(item.get("output"), tool);
+            out.push(Draft::named(RecordKind::ToolResult, name, output));
         }
         Some("ImageView") => out.push(Draft::named(
             RecordKind::ToolCall,
             "view_image",
-            cap(str_at(item, "path").unwrap_or(""), tc),
+            tool.text(str_at(item, "path").unwrap_or("")),
         )),
         // A call to a tool the Codex app registers at run time (`codex_app/read_thread`,
         // `codex_app/open_in_codex`), with its result in `content_items`. All 9 local
@@ -959,16 +1028,12 @@ fn project_codex_item(item: &Value, limits: &Limits, out: &mut Vec<Draft>) {
             };
             let args = item
                 .get("arguments")
-                .map(Value::to_string)
+                .map(|value| tool.value(value))
                 .unwrap_or_default();
-            out.push(Draft::named(
-                RecordKind::ToolCall,
-                name.clone(),
-                cap(&args, tc),
-            ));
-            let result = block_text(item.get("content_items").unwrap_or(&Value::Null));
+            out.push(Draft::named(RecordKind::ToolCall, name.clone(), args));
+            let result = tool.blocks(item.get("content_items").unwrap_or(&Value::Null));
             if !result.is_empty() {
-                out.push(Draft::named(RecordKind::ToolResult, name, cap(&result, tc)));
+                out.push(Draft::named(RecordKind::ToolResult, name, result));
             }
         }
         // Every one seen was the parent waiting on its subagents with none named; one that
@@ -1211,6 +1276,7 @@ pub struct Projection {
     /// Indexing reads only whole lines and leaves an open run open at the end; a transcript
     /// page reads whatever is there and closes the run.
     for_index: bool,
+    tool: ToolOutput,
     done: bool,
     read_error: Option<std::io::Error>,
     line: Vec<u8>,
@@ -1222,7 +1288,7 @@ impl Projection {
     /// for callers that compare a projection with other reads of the whole file, such as
     /// the live-archive tests.
     pub fn open(e: &ArchiveEntry, limits: &Limits) -> std::io::Result<Self> {
-        Self::start(e, limits, None, false, None)
+        Self::start(e, limits, None, false, None, false)
     }
 
     /// A full read of a plain file as it was when `e` was scanned: both the fork-boundary
@@ -1236,7 +1302,7 @@ impl Projection {
     /// a replacement with the same size and mtime would go unnoticed, as the README says.
     pub fn open_snapshot(e: &ArchiveEntry, limits: &Limits) -> std::io::Result<Self> {
         let bound = (!is_compressed(&e.file)).then_some(e.size_bytes);
-        Self::start(e, limits, None, false, bound)
+        Self::start(e, limits, None, false, bound, limits.redact)
     }
 
     /// A read for the index: from `resume` when given, whole lines only, with the final
@@ -1246,7 +1312,7 @@ impl Projection {
         limits: &Limits,
         resume: Option<ProjectionState>,
     ) -> std::io::Result<Self> {
-        Self::start(e, limits, resume, true, None)
+        Self::start(e, limits, resume, true, None, false)
     }
 
     fn start(
@@ -1255,6 +1321,7 @@ impl Projection {
         resume: Option<ProjectionState>,
         for_index: bool,
         bound: Option<u64>,
+        redact_tools: bool,
     ) -> std::io::Result<Self> {
         let bounded = |reader: Box<dyn BufRead + Send>| -> Box<dyn BufRead + Send> {
             match bound {
@@ -1299,6 +1366,10 @@ impl Projection {
             state,
             pending: Default::default(),
             for_index,
+            tool: ToolOutput {
+                limit: limits.tool_chars,
+                redact: redact_tools,
+            },
             done: false,
             read_error: None,
             line: Vec::new(),
@@ -1380,7 +1451,7 @@ impl Projection {
             }
             let mut drafts = Vec::new();
             match self.provider {
-                Provider::Claude => project_claude(&r, &self.limits, &mut drafts),
+                Provider::Claude => project_claude(&r, &self.limits, &self.tool, &mut drafts),
                 Provider::Codex => {
                     // A stream seen later than the pre-scan reached still takes over from
                     // that point on.
@@ -1401,7 +1472,7 @@ impl Projection {
                     if let Some(m) = codex_mode_signal(&r) {
                         self.state.mode = self.state.mode.max(m);
                     }
-                    project_codex(&r, self.state.mode, &self.limits, &mut drafts);
+                    project_codex(&r, self.state.mode, &self.limits, &self.tool, &mut drafts);
                     // Issues #19 and #34: copies may span all three streams. Remember
                     // which streams matched instead of consuming eligibility at the first
                     // switch. A repeated stream starts a new turn, so consecutive identical

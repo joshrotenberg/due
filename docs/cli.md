@@ -400,13 +400,17 @@ Recall through the `recall` Cargo feature.
 
 | Command | Behavior |
 | --- | --- |
-| `due recall search QUERY` | Search sessions matching the filters and refresh the index within the search time budget. Pass the query as one argument. In default mode all terms must match. Keep double quotes inside the query to match a phrase, as in `due recall search '"connection reset" retry'`. |
+| `due recall search QUERY` | Refresh the index and search sessions matching the filters. Pass the query as one argument. In default mode all terms must match. Keep double quotes inside the query to match a phrase, as in `due recall search '"connection reset" retry'`. |
 | `due recall list` | Browse sessions newest first. |
 | `due recall show ID` | Show metadata, resumability, and the resume command. |
 | `due recall transcript ID` | Read one transcript page. Accepts `--offset`, `--limit`, and `--expected-revision`. |
 | `due recall text ID` | Read the session as plain text inside JSON. Accepts `--offset` and `--expected-revision`. |
 | `due recall index [--rebuild]` | Refresh the entire index without a time budget. `--rebuild` discards and recreates it. |
 | `due recall doctor` | Report archive paths and counts, index status, and settings. |
+
+The `resumable` field in `due recall show` reflects transcript size only.
+`due session show ID` reports who holds the session. `due run --resume ID`
+refuses a held session.
 
 | List and search filter | Meaning |
 | --- | --- |
@@ -436,15 +440,29 @@ ID for `show`, `transcript`, and `text` accepts an unambiguous prefix.
 
 Results are JSON only. A result uses one JSON document on stdout, with
 diagnostics and progress on stderr. Exit status 0 means success, 1 means
-an operation failed, and 2 means a command-line usage error. Session lookup
-and query errors exit 1. Doctor can print a report with errors and exit 1.
+an operation failed, and 2 means a command-line usage error or refusal to use
+trovador's index directory. Session lookup and query errors exit 1. Doctor
+can print a report with errors and exit 1.
 
 JSON results and errors reported by the command replace recognized secrets
 with `[redacted:<kind>]` by default. The group-level `--no-redact` disables
 that output redaction. The index stores original text by default. Set
 `DUE_RECALL_INDEX_REDACT=1` to redact indexed text and free-text metadata
 before writing. Excerpts and metadata read from that index stay redacted
-with `--no-redact`. Transcript and text commands read the provider files.
+with `--no-redact`.
+
+Search reads excerpts from SQLite and redacts them by pattern only. Unlike
+trovador, `transcript` and `text` also redact structured tool arguments and
+results by JSON key. Key redaction applies to parsed JSON and to tool strings
+that parse as a whole JSON object or array. Key names match case-insensitively
+when they end in `token`, `secret`, `password`, `passwd`, `api_key`,
+`access_key`, `private_key`, or their plurals. The key endings with an
+underscore also accept a hyphen or no separator. A string under a matching
+key, including within a nested array or object, is replaced if it has at least
+six characters, contains no whitespace, is more than ASCII digits alone, and
+does not already start with `[redacted:`. This can hide ordinary values such
+as a `nextPageToken` cursor or design tokens. Use `--no-redact` to see the
+original transcript and text content within the usual output limits.
 
 Recall caches its index at `~/.cache/due/recall/index.db`, or
 `$XDG_CACHE_HOME/due/recall/index.db` when `XDG_CACHE_HOME` is absolute.
@@ -454,8 +472,22 @@ rebuilds the index from the provider archives. Trovador's default index is
 separate at `~/.trovador/index.db`.
 `due recall doctor` reports the configured home and effective limits.
 
+On an empty cache, the first `due recall search` builds the index before
+printing its one JSON result. `DUE_RECALL_INDEX_BUDGET_MS` defaults to
+15000 ms. Once the budget expires, workers stop starting new files and
+finish work already in progress, which can run past the budget.
+`due recall index` builds the whole index without a time budget.
+On a terminal, progress on stderr starts after `DUE_RECALL_PROGRESS_AFTER_MS`
+(default 1000 ms), when a worker returns. With stderr redirected,
+progress is off unless enabled by `DUE_RECALL_PROGRESS`.
+
+On a fresh cache, `due recall doctor` creates no index, omits the `index`
+field, reports the warning `no search index yet`, and exits 0 if an archive
+is readable. With no readable archive, it reports an error and exits 1.
+
 For tunables, Recall checks `DUE_RECALL_*` first and falls back to matching
-`TROVADOR_*` names. Recall ignores `TROVADOR_HOME`. Log filters retain the
+`TROVADOR_*` names. Recall uses `TROVADOR_HOME` only to reject a cache path
+that points to trovador's home. Log filters retain the
 original target names, as in `DUE_RECALL_LOG=trovador=debug`.
 
 | Environment variables | Settings |

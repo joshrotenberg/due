@@ -109,6 +109,9 @@ enum Command {
         until: Option<String>,
     },
     /// One session's metadata, resumability, and resume command.
+    ///
+    /// The resumable field reflects transcript size only. Use due session show ID
+    /// to see who holds the session. Due run --resume ID refuses a held session.
     #[command(after_help = crate::help::SHORT, after_long_help = crate::help::RECALL)]
     Show {
         /// Session id or unambiguous prefix.
@@ -181,6 +184,23 @@ impl Output {
     }
 
     fn fail(&self, e: impl std::fmt::Display) -> ExitCode {
+        self.error(e);
+        ExitCode::FAILURE
+    }
+
+    fn session_failure(&self, error: sessions::Error) -> ExitCode {
+        if matches!(
+            error,
+            sessions::Error::Index(due_recall::index::IndexError::HomeConflict(_))
+        ) {
+            self.error(error);
+            ExitCode::from(2)
+        } else {
+            self.fail(error)
+        }
+    }
+
+    fn error(&self, e: impl std::fmt::Display) {
         let msg = e.to_string();
         let msg = if self.redact {
             due_recall::redact::redact_str(&msg).into_owned()
@@ -188,7 +208,6 @@ impl Output {
             msg
         };
         eprintln!("due recall: {msg}");
-        ExitCode::FAILURE
     }
 }
 
@@ -298,11 +317,11 @@ fn run(args: RecallArgs) -> ExitCode {
             },
         ) {
             Ok(r) => output.print(&r),
-            Err(e) => output.fail(e),
+            Err(e) => output.session_failure(e),
         },
         Command::Show { id, provider } => match sessions::show(&ctx, &id, provider) {
             Ok(d) => output.print(&d),
-            Err(e) => output.fail(e),
+            Err(e) => output.session_failure(e),
         },
         Command::Transcript {
             id,
@@ -319,7 +338,7 @@ fn run(args: RecallArgs) -> ExitCode {
             expected_revision.as_deref(),
         ) {
             Ok(t) => output.print(&t),
-            Err(e) => output.fail(e),
+            Err(e) => output.session_failure(e),
         },
         Command::Text {
             id,
@@ -328,7 +347,7 @@ fn run(args: RecallArgs) -> ExitCode {
             expected_revision,
         } => match sessions::text_at(&ctx, &id, provider, offset, expected_revision.as_deref()) {
             Ok(t) => output.print(&t),
-            Err(e) => output.fail(e),
+            Err(e) => output.session_failure(e),
         },
         Command::Search {
             query,
@@ -374,17 +393,22 @@ fn run(args: RecallArgs) -> ExitCode {
             };
             match sessions::search(&ctx, &opts) {
                 Ok(r) => output.print(&r),
-                Err(e) => output.fail(e),
+                Err(e) => output.session_failure(e),
             }
         }
         Command::Index { rebuild } => match sessions::reindex(&ctx, rebuild) {
-            Ok(r) => output.print(&json!({ "refresh": r, "index": sessions::index_status(&ctx) })),
-            Err(e) => output.fail(e),
+            Ok(r) => match sessions::index_status(&ctx) {
+                Ok(index) => output.print(&json!({ "refresh": r, "index": index })),
+                Err(e) => output.session_failure(e),
+            },
+            Err(e) => output.session_failure(e),
         },
-        Command::Doctor => {
-            let report = due_recall::doctor::report(&ctx);
-            let code = output.print(&report);
-            if report.ok { code } else { ExitCode::FAILURE }
-        }
+        Command::Doctor => match due_recall::doctor::report(&ctx) {
+            Ok(report) => {
+                let code = output.print(&report);
+                if report.ok { code } else { ExitCode::FAILURE }
+            }
+            Err(e) => output.session_failure(e),
+        },
     }
 }

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::archive;
 use crate::index::{self, IndexStatus};
 use crate::limits::Limits;
-use crate::sessions::Ctx;
+use crate::sessions::{Ctx, Error};
 
 /// Printed by the CLI only, so it is serialized but never read back.
 #[derive(Clone, Debug, Serialize)]
@@ -46,7 +46,8 @@ pub struct Archive {
     pub sessions: usize,
 }
 
-pub fn report(ctx: &Ctx) -> Report {
+pub fn report(ctx: &Ctx) -> Result<Report, Error> {
+    let index = crate::sessions::index_status(ctx)?;
     let mut problems = Vec::new();
     let p = &ctx.paths;
     let archives: Vec<Archive> = [
@@ -82,7 +83,6 @@ pub fn report(ctx: &Ctx) -> Report {
         });
     }
 
-    let index = crate::sessions::index_status(ctx);
     if index.is_none() {
         problems.push(Problem {
             severity: Severity::Warn,
@@ -95,7 +95,7 @@ pub fn report(ctx: &Ctx) -> Report {
         });
     }
 
-    Report {
+    Ok(Report {
         version: env!("CARGO_PKG_VERSION").into(),
         ok: !problems.iter().any(|p| p.severity == Severity::Error),
         problems,
@@ -103,5 +103,5 @@ pub fn report(ctx: &Ctx) -> Report {
         index,
         home: p.home.display().to_string(),
         limits: ctx.limits.clone(),
-    }
+    })
 }

@@ -14,8 +14,8 @@
 //! a rewrite, #25), a kind (plain, plain with an unresolved fork, compressed) and a hash
 //! of everything else that shapes the projection. That hash covers the provider, session id,
 //! file path, the archived flag, `PROJECTION_VERSION`, the record and tool character caps
-//! and the redact setting. The redaction rules are not versioned separately: they are
-//! covered only through `PROJECTION_VERSION`, so a change to them must bump it. Producing a
+//! and the redact setting. Redacted display revisions also cover the tool redaction version.
+//! Producing a
 //! token reads two 4 KB regions plus, for a Codex file, a classification read: the first line
 //! of an unforked file, the lines up to the history boundary of a fork, and all `S` bytes
 //! of a fork whose boundary is not reached. On a 208 MB unresolved fork (release build,
@@ -74,7 +74,7 @@ use serde::{Deserialize, Serialize};
 use crate::archive::{self, ArchiveEntry, Provider};
 use crate::index::{bytes_hash, region_hashes};
 use crate::limits::Limits;
-use crate::transcript::PROJECTION_VERSION;
+use crate::transcript::{PROJECTION_VERSION, TOOL_REDACTION_VERSION};
 
 /// Set on a page read under a revision the session has since grown past.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -171,20 +171,21 @@ fn settings_hash(e: &ArchiveEntry, limits: &Limits, compressed: bool) -> u64 {
     // The settings are in because text offsets count characters of the rendered, redacted
     // text, which changes when any of them does. Another server with different limits
     // would otherwise accept a continuation and cut the text somewhere else.
-    bytes_hash(
-        format!(
-            "{}/{}|file={}|archived={}|projection={PROJECTION_VERSION}|record_chars={}|tool_chars={}|unrecognized_chars={}|redact={}|compressed={compressed}",
-            e.provider,
-            e.session_id,
-            e.file.display(),
-            e.archived,
-            limits.record_chars,
-            limits.tool_chars,
-            limits.unrecognized_chars,
-            limits.redact,
-        )
-        .as_bytes(),
-    )
+    let mut settings = format!(
+        "{}/{}|file={}|archived={}|projection={PROJECTION_VERSION}|record_chars={}|tool_chars={}|unrecognized_chars={}|redact={}|compressed={compressed}",
+        e.provider,
+        e.session_id,
+        e.file.display(),
+        e.archived,
+        limits.record_chars,
+        limits.tool_chars,
+        limits.unrecognized_chars,
+        limits.redact,
+    );
+    if limits.redact {
+        settings.push_str(&format!("|tool_redaction={TOOL_REDACTION_VERSION}"));
+    }
+    bytes_hash(settings.as_bytes())
 }
 
 /// Whether the first `e.size_bytes` bytes are a Codex fork whose boundary a later line

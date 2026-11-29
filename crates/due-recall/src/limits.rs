@@ -163,9 +163,7 @@ impl Limits {
     /// Defaults overridden by Recall's environment settings. Unparseable values keep
     /// the corresponding default.
     pub fn from_env() -> Self {
-        Self::from_lookup(|k| {
-            std::env::var_os(k).map(|value| value.into_string().unwrap_or_default())
-        })
+        Self::from_lookup(|k| std::env::var(k).ok())
     }
 
     /// Reads settings from an environment-style lookup using both supported prefixes.

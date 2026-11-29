@@ -94,6 +94,25 @@ fn missing_readonly_index_explains_how_the_host_can_build_it() {
     assert_build_advice(&f);
 }
 
+#[cfg(feature = "mcp")]
+#[tokio::test]
+async fn missing_readonly_index_from_mcp_names_the_cli_build_command() {
+    let f = Fixture::new();
+    fs::create_dir_all(&f.paths.home).unwrap();
+    let _readonly = ReadOnly::new(&f.paths.home);
+    let mut client = tower_mcp::TestClient::from_router(due_recall::mcp::router(f.ctx()));
+    client.initialize().await;
+    let result = client.call_tool("search", json!({"query": "needle"})).await;
+    assert!(result.is_error);
+    let message = result.all_text();
+    assert!(
+        message.contains("run `due recall index` outside the sandbox"),
+        "{message}"
+    );
+    assert!(!message.contains("MCP server"), "{message}");
+    assert!(!db_path(&f.paths).exists());
+}
+
 #[test]
 fn incompatible_readonly_index_never_serves_rows_from_another_build() {
     for key in ["schema", "projection", "settings"] {

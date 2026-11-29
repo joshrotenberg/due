@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::archive::{self, ArchiveEntry, Provider, SessionMeta};
 use crate::limits::Limits;
-use crate::paths::Paths;
+use crate::paths::{HomeConflict, Paths};
 use crate::transcript::{CodexMode, PROJECTION_VERSION, Projection, ProjectionState, RecordKind};
 
 // 4: the `backend` columns were renamed `provider`.
@@ -39,6 +39,8 @@ const TEXT_EXCLUDED_ORIGINS: &[&str] = &["guardian"];
 
 #[derive(Debug, thiserror::Error)]
 pub enum IndexError {
+    #[error(transparent)]
+    HomeConflict(#[from] HomeConflict),
     #[error("invalid query: {0}")]
     Query(String),
     #[error("index database: {0}")]
@@ -94,6 +96,11 @@ pub struct Index {
 
 pub fn db_path(paths: &Paths) -> PathBuf {
     paths.home.join("index.db")
+}
+
+pub(crate) fn checked_db_path(paths: &Paths) -> Result<PathBuf> {
+    paths.validate_recall_home()?;
+    Ok(db_path(paths))
 }
 
 /// What a file's rows were built with: schema, projection, and every setting that shapes
@@ -305,7 +312,7 @@ fn key(provider: Provider, id: &str) -> (Provider, String) {
 impl Index {
     /// Opens the index, creating it and its directory if needed.
     pub fn open(paths: &Paths, limits: &Limits) -> Result<Self> {
-        let path = db_path(paths);
+        let path = checked_db_path(paths)?;
         require_writable(&paths.home)?;
         for suffix in ["", "-wal", "-shm"] {
             let mut p = path.clone().into_os_string();
@@ -365,21 +372,22 @@ impl Index {
     }
 
     /// Opens the index only if it already exists. Reading a list must not create state.
-    pub fn open_existing(paths: &Paths, limits: &Limits) -> Option<Self> {
-        let path = db_path(paths);
+    pub fn open_existing(paths: &Paths, limits: &Limits) -> Result<Option<Self>> {
+        let path = checked_db_path(paths)?;
         // An index from another version is about to be replaced; its rows describe a
         // projection this build would not produce, so it is treated as absent.
         if !path.is_file() || stored_versions(&path) != Some(built_with(limits)) {
-            return None;
+            return Ok(None);
         }
-        let conn = Connection::open(&path).ok()?;
+        let Ok(conn) = Connection::open(&path) else {
+            return Ok(None);
+        };
         let index = Self {
             conn,
             path,
             immutable_metadata: None,
         };
-        index.configure().ok()?;
-        Some(index)
+        Ok(index.configure().is_ok().then_some(index))
     }
 
     fn configure(&self) -> Result<()> {
@@ -428,7 +436,7 @@ impl Index {
     /// Opens read-only without migrating index files. Call `verify_snapshot` after
     /// all reads and before returning results, since an immutable reader takes no locks.
     pub fn open_read_only(paths: &Paths, limits: &Limits) -> Result<Self> {
-        let path = db_path(paths);
+        let path = checked_db_path(paths)?;
         match std::fs::metadata(&path) {
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

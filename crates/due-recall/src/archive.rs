@@ -554,12 +554,20 @@ fn str_at<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
 
 /// Text from either a bare string or an array of content blocks.
 pub(crate) fn block_text(content: &Value) -> String {
+    block_text_with(content, |text| std::borrow::Cow::Borrowed(text))
+}
+
+pub(crate) fn block_text_with(
+    content: &Value,
+    render: impl Fn(&str) -> std::borrow::Cow<'_, str>,
+) -> String {
     match content {
-        Value::String(s) => s.clone(),
+        Value::String(s) => render(s).into_owned(),
         Value::Array(blocks) => blocks
             .iter()
             .filter_map(|b| b.get("text").and_then(Value::as_str))
             .filter(|t| !t.is_empty())
+            .map(render)
             .collect::<Vec<_>>()
             .join(" "),
         _ => String::new(),

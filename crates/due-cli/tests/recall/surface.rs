@@ -5,7 +5,8 @@ use std::process::{Command, Output};
 use serde_json::{Value, json};
 
 use crate::common::{
-    Fixture, ID_A, ID_B, claude_assistant, claude_user, codex_meta, codex_user_item,
+    Fixture, ID_A, ID_B, claude_assistant, claude_tool_use, claude_user, codex_item, codex_meta,
+    codex_user_item,
 };
 
 fn command(f: &Fixture) -> Command {
@@ -51,6 +52,42 @@ fn recall_tunables_take_precedence_over_legacy_values() {
             .unwrap(),
     );
     assert_eq!(report["limits"]["record_chars"], 600);
+    assert_eq!(report["limits"]["include_automated"], false);
+}
+
+#[test]
+fn empty_recall_values_fall_back_to_legacy_values() {
+    assert_legacy_fallback(std::ffi::OsStr::new(""));
+}
+
+#[cfg(unix)]
+#[test]
+fn non_utf8_recall_values_fall_back_to_legacy_values() {
+    use std::os::unix::ffi::OsStrExt;
+
+    assert_legacy_fallback(std::ffi::OsStr::from_bytes(b"\xff"));
+}
+
+fn assert_legacy_fallback(unset: &std::ffi::OsStr) {
+    let f = Fixture::new();
+    f.claude("-w", ID_A, &[claude_user("/w", "hello")], 100);
+    let report = successful_json(
+        command(&f)
+            .arg("doctor")
+            .env("DUE_RECALL_CLAUDE_ARCHIVE", unset)
+            .env("DUE_RECALL_RECORD_CHARS", unset)
+            .env("TROVADOR_RECORD_CHARS", "678")
+            .env("DUE_RECALL_INCLUDE_AUTOMATED", unset)
+            .env("TROVADOR_INCLUDE_AUTOMATED", unset)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        report["archives"][0]["path"],
+        f.paths.claude_archive.to_str().unwrap()
+    );
+    assert_eq!(report["archives"][0]["sessions"], 1);
+    assert_eq!(report["limits"]["record_chars"], 678);
     assert_eq!(report["limits"]["include_automated"], false);
 }
 
@@ -113,6 +150,195 @@ fn recall_builds_its_index_only_in_the_resolved_cache_directory() {
             .collect();
         assert_eq!(entries, [legacy_index]);
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn recall_refuses_the_legacy_home_and_its_aliases_before_opening_the_index() {
+    use std::os::unix::fs::symlink;
+
+    let f = Fixture::new();
+    f.claude("-w", ID_A, &[claude_user("/w", "needle")], 100);
+    let home = f.dir.path();
+    let legacy = home.join(".trovador");
+    let configured = home.join("configured-legacy");
+    let case_variant = home.join(".TROVADOR");
+    let parent_alias = home.join("parent-alias");
+    symlink(home, &parent_alias).unwrap();
+    let through_parent = parent_alias.join(".trovador");
+    let missing_prefix = home.join("nope/../.trovador");
+    let case_insensitive = home.join(".CLAUDE").is_dir();
+    for path in [&missing_prefix, &through_parent, &case_variant] {
+        if path == &case_variant && !case_insensitive {
+            continue;
+        }
+        let out = command(&f)
+            .env("HOME", home)
+            .env("DUE_RECALL_HOME", path)
+            .args(["index", "--rebuild"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{path:?}: {out:?}");
+        assert!(!legacy.exists());
+        assert!(!home.join("nope").exists());
+    }
+    for path in [&legacy, &configured] {
+        fs::create_dir_all(path).unwrap();
+        fs::write(path.join("index.db"), b"existing trovador index").unwrap();
+    }
+    let alias = home.join("legacy-alias");
+    symlink(&legacy, &alias).unwrap();
+    fs::create_dir_all(f.paths.home.parent().unwrap()).unwrap();
+    symlink(&legacy, &f.paths.home).unwrap();
+
+    let mut cases = vec![
+        (Some(&legacy), None, &legacy, true),
+        (Some(&alias), None, &legacy, true),
+        (Some(&through_parent), None, &legacy, true),
+        (Some(&missing_prefix), None, &legacy, true),
+        (None, None, &legacy, true),
+        (Some(&configured), Some(&configured), &configured, false),
+        (None, Some(&f.paths.home), &legacy, true),
+    ];
+    if case_insensitive {
+        cases.push((Some(&case_variant), None, &legacy, true));
+    }
+    for (override_path, legacy_setting, protected, default_refused) in cases {
+        let index = protected.join("index.db");
+        let before = fs::read(&index).unwrap();
+        for args in [
+            &["doctor"][..],
+            &["search", "needle"],
+            &["index"],
+            &["index", "--rebuild"],
+            &["list"],
+            &["show", ID_A],
+            &["transcript", ID_A],
+            &["text", ID_A],
+        ] {
+            let mut cmd = command(&f);
+            cmd.env("HOME", home).env_remove("DUE_RECALL_HOME");
+            if let Some(path) = override_path {
+                cmd.env("DUE_RECALL_HOME", path);
+            }
+            if let Some(path) = legacy_setting {
+                cmd.env("TROVADOR_HOME", path);
+            }
+            let out = cmd.args(args).output().unwrap();
+            assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
+            assert!(out.stdout.is_empty());
+            let stderr = String::from_utf8(out.stderr).unwrap();
+            assert!(
+                stderr.contains("due recall keeps its own index"),
+                "{stderr}"
+            );
+            assert!(stderr.contains(f.paths.home.to_str().unwrap()), "{stderr}");
+            assert_eq!(
+                stderr.contains("points to trovador's home"),
+                default_refused,
+                "{stderr}"
+            );
+            assert!(stderr.contains("Set DUE_RECALL_HOME"), "{stderr}");
+            assert_eq!(fs::read(&index).unwrap(), before);
+        }
+    }
+}
+
+const TOOL_TOKEN: &str = "synthetic-access-token";
+const TOOL_PASSWORD: &str = "synthetic-result-password";
+
+fn structured_tools() -> Fixture {
+    let f = Fixture::new();
+    let input = json!({"tokens": [TOOL_TOKEN]});
+    let result = json!({"password": TOOL_PASSWORD});
+    f.claude(
+        "-w",
+        ID_A,
+        &[
+            claude_tool_use("fixture", input.clone()),
+            json!({"type": "user", "message": {"content": [{
+                "type": "tool_result", "content": [{"type": "text", "text": result.to_string()}]
+            }]}}),
+        ],
+        100,
+    );
+    f.codex(
+        ID_B,
+        &[
+            codex_meta("/w", json!("cli")),
+            codex_item(json!({
+                "type": "McpToolCall", "tool": "fixture", "arguments": input,
+                "result": {"content": [{"type": "text", "text": result.to_string()}]}
+            })),
+        ],
+        100,
+    );
+    f
+}
+
+fn assert_tool_redaction(value: &Value, redact: bool) {
+    let text = value.to_string();
+    for secret in [TOOL_TOKEN, TOOL_PASSWORD] {
+        assert_eq!(text.contains(secret), !redact, "{text}");
+    }
+    assert_eq!(text.contains("[redacted:assignment]"), redact, "{text}");
+}
+
+#[test]
+fn recall_redacts_structured_tool_calls_and_results_in_transcript_and_text() {
+    let f = structured_tools();
+    for id in [ID_A, ID_B] {
+        for redact in [true, false] {
+            for action in ["transcript", "text"] {
+                let mut cmd = command(&f);
+                if !redact {
+                    cmd.arg("--no-redact");
+                }
+                let result = successful_json(cmd.args([action, id]).output().unwrap());
+                let visible = &result[if action == "text" { "text" } else { "records" }];
+                assert_tool_redaction(visible, redact);
+            }
+        }
+    }
+}
+
+#[cfg(feature = "recall-mcp-tests")]
+#[tokio::test]
+async fn the_router_redacts_structured_tools_in_session_reads() {
+    let f = structured_tools();
+    for redact in [true, false] {
+        let mut client = tower_mcp::TestClient::from_router(due_recall::mcp::router_with(
+            f.ctx(),
+            due_recall::mcp::ServeOpts { redact },
+        ));
+        client.initialize().await;
+        for (provider, id) in [("claude", ID_A), ("codex", ID_B)] {
+            for action in ["transcript", "text"] {
+                let result = client
+                    .call_tool_json("sessions", json!({"action": action, "session_id": id}))
+                    .await;
+                assert_tool_redaction(&result, redact);
+            }
+            let resource = client
+                .read_resource(&format!("session://{provider}/{id}/transcript"))
+                .await;
+            let result =
+                serde_json::from_str(resource.contents[0].text.as_deref().unwrap()).unwrap();
+            assert_tool_redaction(&result, redact);
+        }
+    }
+}
+
+#[test]
+fn doctor_reports_a_missing_index_without_creating_it() {
+    let f = Fixture::new();
+    f.claude("-w", ID_A, &[claude_user("/w", "hello")], 100);
+    let report = success(&f, &["doctor"]);
+    assert_eq!(report["ok"], true);
+    assert!(report.get("index").is_none());
+    assert_eq!(report["problems"][0]["what"], "no search index yet");
+    assert_eq!(report["problems"][0]["severity"], "warn");
+    assert!(!f.paths.home.exists());
 }
 
 #[test]

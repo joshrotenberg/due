@@ -57,6 +57,8 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
       - run: cargo test --offline --locked -p due-cli --features recall-mcp-tests --test recall
+      - run: cargo clippy --offline --locked -p due-recall --all-targets --all-features -- -D warnings
+      - run: cargo test --offline --locked -p due-recall --all-features
       - run: cargo clippy --locked -p due-cli --all-targets --features rpc -- -D warnings
       - run: cargo test --locked -p due-cli --features rpc
       - name: Install from source and smoke-test offline commands

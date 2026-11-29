@@ -351,6 +351,9 @@ pub fn list(ctx: &Ctx, opts: &ListOpts) -> Result<ListResult, Error> {
 fn list_inner(ctx: &Ctx, opts: &ListOpts) -> Result<ListResult, Error> {
     let offset = check_offset(opts.offset, &ctx.limits)?;
     let (since, until) = window(opts.since.as_deref(), opts.until.as_deref())?;
+    // Metadata from the index where the file has not changed since it was indexed.
+    // Listing only opens an existing index.
+    let index = Index::open_existing(&ctx.paths, &ctx.limits)?;
     let all: Vec<ArchiveEntry> = archive::scan_all(&ctx.paths)
         .into_iter()
         .filter(|e| opts.provider.is_none_or(|b| e.provider == b))
@@ -363,9 +366,6 @@ fn list_inner(ctx: &Ctx, opts: &ListOpts) -> Result<ListResult, Error> {
         "limit",
         "DUE_RECALL_LIST_MAX",
     );
-    // Metadata from the index where the file has not changed since it was indexed. The
-    // index is only read here, never created: listing must not leave state behind.
-    let index = Index::open_existing(&ctx.paths, &ctx.limits);
     let cached = index
         .as_ref()
         .map(|i| i.meta_snapshot())
@@ -515,9 +515,10 @@ pub(crate) fn show_with_resumability(
     provider: Option<Provider>,
     resumability: impl FnOnce(&ArchiveEntry, &Limits) -> archive::Resumability,
 ) -> Result<SessionDetail, Error> {
+    let index = Index::open_existing(&ctx.paths, &ctx.limits)?;
     let e = archive::find_session(&ctx.paths, id, provider)?;
     tracing::debug!(target: "trovador::sessions", id, file = %e.file.display(), "show");
-    let meta = Index::open_existing(&ctx.paths, &ctx.limits)
+    let meta = index
         .and_then(|i| i.read_meta_entry(&e, &ctx.limits))
         .unwrap_or_else(|| archive::read_meta(&e, &ctx.limits));
     let r = row(&e, meta, &ctx.limits);
@@ -646,6 +647,7 @@ pub fn transcript_at_hooked(
     expected_revision: Option<&str>,
     after_read: impl FnOnce(),
 ) -> Result<TranscriptResult, Error> {
+    ctx.paths.validate_recall_home().map_err(IndexError::from)?;
     let e = archive::find_session(&ctx.paths, id, provider)?;
     let read = begin_read(ctx, &e, expected_revision)?;
     let page =
@@ -705,6 +707,7 @@ pub fn text_at_hooked(
     expected_revision: Option<&str>,
     after_read: impl FnOnce(),
 ) -> Result<crate::text::SessionText, Error> {
+    ctx.paths.validate_recall_home().map_err(IndexError::from)?;
     let e = archive::find_session(&ctx.paths, id, provider)?;
     let read = begin_read(ctx, &e, expected_revision)?;
     let mut part =
@@ -902,14 +905,13 @@ fn search_inner(ctx: &Ctx, opts: &SearchOpts) -> Result<SearchResult, Error> {
         hide_subagents: !include(opts.include_subagents, ctx.limits.include_subagents),
         archived_root: Some(ctx.paths.codex_archived.display().to_string()),
     };
-    let raw = idx
-        .search(opts, &vis, limit, per_session, ctx.limits.redact)
-        .map_err(|e| search_error(e, opts))?;
-
     let entries: HashMap<(Provider, String), ArchiveEntry> = archive::scan_all(&ctx.paths)
         .into_iter()
         .map(|e| ((e.provider, e.session_id.clone()), e))
         .collect();
+    let raw = idx
+        .search(opts, &vis, limit, per_session, ctx.limits.redact)
+        .map_err(|e| search_error(e, opts))?;
     if readonly_note.is_some() {
         refresh.sessions = entries.len();
     }
@@ -1101,7 +1103,7 @@ pub fn reindex(ctx: &Ctx, rebuild: bool) -> Result<RefreshReport, Error> {
     if rebuild {
         // Deleting every row leaves the file at its old size (378 MB against 287 MB fresh,
         // and 15 s against 9 s, on 2026-10-07), so a rebuild starts from no file at all.
-        let db = index::db_path(&ctx.paths);
+        let db = index::checked_db_path(&ctx.paths)?;
         for suffix in ["", "-wal", "-shm"] {
             let mut p = db.clone().into_os_string();
             p.push(suffix);
@@ -1121,8 +1123,8 @@ pub fn reindex(ctx: &Ctx, rebuild: bool) -> Result<RefreshReport, Error> {
     Ok(idx.refresh(&ctx.paths, &ctx.limits, &RefreshOpts::default())?)
 }
 
-pub fn index_status(ctx: &Ctx) -> Option<index::IndexStatus> {
-    Index::open_existing(&ctx.paths, &ctx.limits).and_then(|i| i.status().ok())
+pub fn index_status(ctx: &Ctx) -> Result<Option<index::IndexStatus>, Error> {
+    Ok(Index::open_existing(&ctx.paths, &ctx.limits)?.and_then(|i| i.status().ok()))
 }
 
 fn search_error(error: IndexError, opts: &SearchOpts) -> Error {
