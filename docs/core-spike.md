@@ -42,12 +42,13 @@ The crate's features select its execution model:
 
 The two features are independent, and you can enable both. The CLI declares
 only `oneshot` on its direct `due-core` dependency, which its foreground
-command uses. Its default `harness` feature enables `rpc`, which enables
-`core` (`due-core/resident`), so a default CLI build compiles both. The
+command uses. Its opt-in `harness` feature enables `rpc`, which enables
+`core` (`due-core/resident`). The default `mcp-stdio` feature reaches the
+resident engine through `due-mcp`, so a default CLI build compiles both. The
 crate's minimum Rust version is 1.90. To serve workers to an MCP client,
 depend on `due-mcp`
 from the same repository or run `due mcp`. The `due` executable includes that
-command when built with the `mcp-stdio` feature.
+command in its default build, through the `mcp-stdio` feature.
 
 Use `oneshot` for a foreground assignment or a later invocation with a saved
 native session ID. Its optional `RunOptions::timeout` must be positive and fit

@@ -10,8 +10,8 @@ its own, and cover a mixed-provider workflow where it adds value.
 | Surface | Current baseline | Acceptance before release |
 | --- | --- | --- |
 | Core | One-shot execution and a resident engine with run and session references, native interaction responses, cursor reads, and settlement. | Exercise the one-shot and resident entry points from a separate Cargo consumer. Cover both providers, stable results and errors, follow-up, interruption, cleanup on disconnect, and reuse of capacity after confirmed release. Keep the scope of any published Rust API a separate decision. |
-| MCP | Opt-in stdio server over the core, provider or named-profile selection, multiple live workers, approvals, item pages, and explicit release. | From an installed MCP-enabled binary, discover tools, spawn and follow up, read results and items, respond to approvals, and release a worker. Cover one-provider use and a mixed connection. Verify remaining workers survive release and settle on EOF. Keep profile selection under the server operator's control. |
-| CLI | `due run` with prompt or JSON profile, native resume, result and trace output, and offline discovery. The default build also ships RPC and JavaScript. | Verify current flags, versioned JSON, exit statuses, trace behavior, saved-session resume, and build identity. Smoke-test the minimal, default, and MCP-enabled builds. Run the current RPC and script compatibility suites on the build that ships them. |
+| MCP | Stdio server over the core, built by default, provider or named-profile selection, multiple live workers, approvals, item pages, and explicit release. | From an installed default binary, discover tools, spawn and follow up, read results and items, respond to approvals, and release a worker. Cover one-provider use and a mixed connection. Verify remaining workers survive release and settle on EOF. Keep profile selection under the server operator's control. |
+| CLI | `due run` with prompt or JSON profile, native resume, result and trace output, and offline discovery. The default build also ships `due mcp`; RPC and JavaScript are opt-in features. | Verify current flags, versioned JSON, exit statuses, trace behavior, saved-session resume, and build identity. Smoke-test the minimal, default, and harness-enabled builds. Run the current RPC and script compatibility suites on the build that ships them. |
 | Plugin | `due init` previews or manages the delegate skill for Claude Code and Codex, together or individually. The skill uses the CLI by default and can discover an explicitly configured Due MCP server. | Verify preview, install, refresh, partial failure recovery, and fresh-session discovery for each host. Check CLI fallback and the optional MCP route. Use fake hosts in CI and explicitly authorized disposable host configurations for native acceptance. |
 
 Parity means a user can still complete the same workflows and use the same
@@ -20,7 +20,7 @@ sequence of operations. Record which entry points support fresh work, native
 resume or fork, and live follow-up. The current MCP follow-up takes a live
 session reference, while the CLI can resume with a saved native ID.
 
-Start with an installed-binary acceptance check for the MCP-enabled build.
+Start with an installed-binary acceptance check for the default build.
 The default source install smoke and the MCP adapter tests already cover
 parts of this separately. Run the packaged binary from outside the checkout
 with no provider on PATH. Verify offline help, tool and profile discovery,
@@ -58,9 +58,9 @@ creation and tag handling are outside the rehearsal.
 
 Each smoke job verifies its host, downloaded tarball checksum, archive contents,
 build identity, and features. It runs offline help and loads the embedded MCP
-guide with an empty `PATH`. The binary includes the default RPC and JavaScript
-features and the stdio MCP adapter. The tarball also carries both licenses and
-the README.
+guide with an empty `PATH`. The packaged binary is the default build: it
+includes the stdio MCP adapter and omits the opt-in RPC and JavaScript features.
+The tarball also carries both licenses and the README.
 
 The installer smoke uses the same downloaded tarball through a local `file://`
 URL and an empty temporary home. It compares the installed `~/.local/bin/due`

@@ -3,8 +3,9 @@
 Install Due from its public source repository and use its
 embedded installer for the skills-only plugin on each machine. No plugin source
 checkout is needed after building the executable. The plugin does not install a
-binary, provider, or credentials. Normal builds include the resident RPC interface
-and embedded JavaScript harness; no Node runtime is needed.
+binary, provider, or credentials. Normal builds include the stdio MCP command.
+The resident RPC interface and embedded JavaScript harness are opt-in features;
+neither needs a Node runtime.
 
 For an existing broken setup, start with [troubleshooting](troubleshooting.md).
 It includes an [existing-build repair](troubleshooting.md#repair-a-frozen-checkout-build-through-its-existing-symlink)
@@ -13,7 +14,8 @@ task-permission failures.
 
 ## Prerequisites
 
-- Rust 1.90 or newer, Cargo, Git, and a native C compiler/linker for embedded JavaScript.
+- Rust 1.90 or newer, Cargo, and Git. The opt-in `harness` feature also needs a
+  native C compiler/linker for embedded JavaScript.
 - Claude Code or Codex installed and authenticated locally for whichever provider
   you will run. Check that it works directly before diagnosing Due.
 - A plugin-capable local host with permission to execute commands. Work-machine
@@ -38,21 +40,25 @@ due run --help
 ```
 
 The Cargo package lives in `crates/due-cli` and installs the `due` executable.
-Run the commands below from the workspace root. The default feature set includes the existing `due rpc` and `due script`
-commands. Select a smaller build if you only need the foreground CLI or RPC:
+Run the commands below from the workspace root. The default feature set is
+`mcp-stdio`, which adds the stdio MCP command and its embedded guide to the
+foreground CLI. Check that the installed binary exposes `due mcp --help` and
+`due skills show mcp`, then follow the
+[MCP setup guide](../crates/due-cli/embedded-skills/mcp/SKILL.md) to configure your client.
+
+The `due rpc` and `due script` commands are opt-in. Add them to the default
+build, or select a smaller build if you only need the foreground CLI or RPC:
 
 ```sh
+cargo install --path crates/due-cli --locked --features harness
+cargo build --locked -p due-cli --features rpc
 cargo build --locked -p due-cli --no-default-features
 cargo build --locked -p due-cli --no-default-features --features rpc
 ```
 
 The `harness` feature enables `script` and includes `rpc` for its resident
 session transport. The foreground `run` command is available in each build.
-
-To include the stdio MCP command and its embedded guide, install with
-`cargo install --path crates/due-cli --locked --features mcp-stdio`. Check that the installed
-binary exposes `due mcp --help` and `due skills show mcp`, then follow the
-[MCP setup guide](../crates/due-cli/embedded-skills/mcp/SKILL.md) to configure your client.
+`due build-info` lists the features of an installed binary.
 
 Cargo normally installs under `~/.cargo/bin`. Ensure the host's process environment
 can find that directory. A terminal finding `due` does not prove a desktop app has

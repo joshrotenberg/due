@@ -24,10 +24,10 @@ is required to use the raw protocol from another language or process.
 
 ## Run the same conversation
 
-Normal Due builds include RPC. Build Due, then the separate comparison runner:
+RPC is an opt-in Due feature. Build Due with it, then the separate comparison runner:
 
 ```sh
-cargo build --locked --release -p due-cli
+cargo build --locked --release -p due-cli --features rpc
 cargo build --locked --release --manifest-path examples/rpc-languages/Cargo.toml
 ```
 

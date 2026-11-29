@@ -60,10 +60,10 @@ if dist_version:
 else:
     assert archive == f"due-v{version}-{target}.tar.gz", (archive, info)
 assert info["source"] == {"status": "recorded", "revision": revision, "tree": "clean"}, info
-assert {"harness", "rpc", "mcp-stdio"} <= set(info["features"]), info
+assert info["features"] == ["mcp-stdio"], info
 print(json.dumps(info))
 PY
-for command in run init rpc script mcp; do
+for command in run init mcp; do
   PATH='' ./due "$command" --help > /dev/null
 done
 PATH='' ./due skills show mcp > /dev/null

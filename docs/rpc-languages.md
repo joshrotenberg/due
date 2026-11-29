@@ -15,7 +15,7 @@ Due's choice of scripting language.
 The [comparison runner](../examples/rpc-languages/README.md) implements that
 boundary with embedded Lua and QuickJS on the same Rust process/I/O bridge.
 The comparison was isolated in a separate private crate before the language
-decision. Production now includes JavaScript and RPC in normal builds, while
+decision. Production now ships JavaScript and RPC as opt-in features, while
 `due run` semantics, wrapper revisions and the separate MCP branch are preserved.
 Inputs remain JSON.
 
@@ -181,7 +181,7 @@ supervision contract. Neither result measures agent authoring quality or speed.
 
 JavaScript is selected. [`due script`](harness.md) is the supported command, with
 versioned JSON results, existing JSON profiles and embedded `supervise` guidance.
-Normal builds include it and raw RPC; the delegate plugin routes callers to the
+The opt-in `harness` feature builds it and raw RPC; the delegate plugin routes callers to the
 installed one-shot or supervision guidance. The shared private Rust harness
 crate owns the processes and limits beneath both the product and comparison tests.
 

@@ -6,7 +6,7 @@ with `due run` for one turn and use `due skills show overview` to discover other
 commands and installed guides.
 
 A host with a configured Due MCP connection can use the same skill for
-resident workers and follow-ups. Build Due with `mcp-stdio`, then configure the
+resident workers and follow-ups. The default Due build includes it; configure the
 host to launch `due mcp --cwd /path/to/workspace`. See `due skills show mcp` in
 that build for the tool lifecycle and named profiles. The plugin package
 contains the skill. The host operator configures MCP separately.
