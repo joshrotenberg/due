@@ -1,6 +1,6 @@
 ---
 name: mcp
-description: Configure a stdio MCP client to start Due workers, follow up, read session items, and reply to approvals.
+description: Run one turn, manage resident workers, or read local sessions from a stdio MCP client.
 ---
 
 # Due over MCP
@@ -13,15 +13,17 @@ your MCP client to start that executable with these arguments.
 mcp --cwd /path/to/authorized/workspace
 ```
 
-Use `due mcp --help` to check the command. Each connection owns a set of Claude
-or Codex workers. Choose either installed and authenticated provider for a worker.
-The workspace is set by the server operator. The provider CLI resolves its own
-settings and permissions. Plugin users can use the delegate skill with a Due
-connection configured by the host operator. For an ordinary one-turn task, use
-`due run`.
+Use `due mcp --help` to check the command. Use `run` for one turn with a stated
+access level. Use `spawn` and the resident tools for follow-ups, live items, or
+permission replies. The session tools read Claude Code and Codex sessions on
+this machine, including sessions Due did not start. Every session tool
+redacts its entire response. Where a tool takes an `id`, pass a full session
+ID or a unique prefix. Plugin users can use the delegate skill with a Due
+connection configured by the host operator.
 
 | Tool | Use |
 | --- | --- |
+| `run` | Run one turn with `provider` and `prompt`. An attempted run returns the same result object as `due run --output json`, with the answer as text content. |
 | `spawn` | Start a fresh worker with `prompt` and the selector in the tool schema. An optional `timeout_ms` sets the assignment deadline. |
 | `inspect` | Read the snapshot for a `run`, including terminal results and pending interactions. |
 | `wait` | Observe one or more `runs`. Use `any: true` to wait for the first to finish, or `timeout_ms: 0` to poll. A wait can return before the runs finish. |
@@ -31,6 +33,36 @@ connection configured by the host operator. For an ordinary one-turn task, use
 | `interrupt` | Interrupt the specified active `run` and wait for its outcome. |
 | `release_run` | Free a finished `run` slot and keep the live worker and session journal. |
 | `release_session` | Close an idle or ended `session` and free its session and retained run slots. |
+| `session_list` | List local session status. Defaults to 20 recent sessions within 24 hours. Use `here: true` for the server's working directory or `all: true` for every session file. |
+| `session_show` | Return the status of one local session by `id`. |
+| `session_last` | Read redacted turns by `id`, or select messages with a `types` array containing `prompt`, `answer`, `note`, or `tool`. |
+| `session_wait` | Observe a local session by `id`. The default wait is 1000 ms and the maximum is 10000 ms. Use `timeout_ms: 0` to poll. Expiry returns `end: open`. |
+
+## Run one turn
+
+`access` defaults to `read`, which allows file reads and sandboxed commands.
+`edit` also allows edits in the working directory. `inherit` uses the provider's
+own settings and permissions, as `due run` does when `--access` is omitted.
+Set `cwd` to select the server's working directory or a directory inside it.
+Relative paths resolve from the server's working directory, which is also the
+default. The boundary applies after resolving symlinks. To run in several
+worktrees, start the server in a directory that contains them. You can select
+`model` and `effort`, or pass a native session ID in `resume`.
+
+A plain tool call blocks until the provider settles. Check the client's own
+tool-call timeout for a blocking call (`tool_timeout_sec` in Codex or
+`MCP_TOOL_TIMEOUT` in Claude Code). A client that requests an MCP task receives
+a task handle and can retrieve the result later. The optional `timeout_ms`
+sets the provider execution deadline in either mode.
+
+Cancelling the request or its MCP task stops the provider. Server shutdown
+also stops active runs. A failed, timed out, or cancelled turn produces a
+tool error with the full result when the client retrieves it. A call rejected
+before execution returns a typed tool error with no run result. The connection
+allows up to eight active `run` calls across both modes. At capacity, another
+call returns `{"error":{"kind":"busy","message":"..."}}` as structured content.
+Session tools have their own four slots. Cancelling `session_wait` ends the
+observation as soon as the current poll or local I/O finishes.
 
 ## Run and release concurrent workers
 
@@ -101,6 +133,7 @@ defaults to `manual`. Use `reject` to stop a worker that requests an interaction
 The workspace and provider executable overrides come from server configuration.
 
 With a catalog, `tools/list` advertises the available profile names on
-`spawn`. For example, pass `{"profile":"reviewer","prompt":"Review the diff."}`.
+`spawn` and lists only the nine resident tools. For example, pass
+`{"profile":"reviewer","prompt":"Review the diff."}`.
 Without a catalog, pass `{"provider":"codex","prompt":"Review the diff."}`.
 Follow-ups use the original session and its selected settings.

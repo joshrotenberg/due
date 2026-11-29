@@ -1,6 +1,8 @@
 //! Host Due workers over one MCP connection using newline-delimited I/O.
 
 mod profiles;
+mod sessions;
+mod turn;
 
 use std::{collections::BTreeMap, future::Future, path::PathBuf, sync::Arc, time::Duration};
 
@@ -18,15 +20,20 @@ use tokio::{
     sync::Semaphore,
 };
 use tower_mcp::{
-    BoxError, CallToolResult, McpRouter, StdioPipes, StdioTransport, ToolBuilder,
+    BoxError, CallToolResult, LiveTaskExecutionHandle, McpRouter, ProtocolSupport, StdioPipes,
+    StdioTransport, ToolBuilder,
+    context::CancellationToken,
     extract::{Context, Json, State},
 };
 
 const MAX_CONCURRENT_REQUESTS: usize = 16;
+const MAX_CONCURRENT_RUNS: u32 = 8;
+const MAX_SESSION_QUERIES: usize = 4;
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Host-controlled settings shared by the workers on one connection.
+/// Host-controlled settings for one MCP connection.
 pub struct Config {
-    /// Working directory for native workers.
+    /// Working directory for workers and the default and boundary for one-shot runs.
     pub cwd: PathBuf,
     /// Claude executable override. The core otherwise resolves it from PATH.
     pub claude_binary: Option<PathBuf>,
@@ -52,11 +59,15 @@ impl Config {
 
     fn worker(&self, provider: Provider) -> WorkerOptions {
         let mut worker = WorkerOptions::new(provider, &self.cwd);
-        worker.binary = match provider {
+        worker.binary = self.binary(provider);
+        worker
+    }
+
+    fn binary(&self, provider: Provider) -> Option<PathBuf> {
+        match provider {
             Provider::Claude => self.claude_binary.clone(),
             Provider::Codex => self.codex_binary.clone(),
-        };
-        worker
+        }
     }
 }
 
@@ -66,6 +77,9 @@ struct App {
     profiles: Option<BTreeMap<String, WorkerOptions>>,
     wait_slots: Semaphore,
     blocking_slots: Semaphore,
+    run_slots: Semaphore,
+    session_slots: Arc<Semaphore>,
+    shutdown: CancellationToken,
 }
 
 impl App {
@@ -177,9 +191,15 @@ fn router(app: Arc<App>) -> McpRouter {
     };
     spawn_schema["required"] = json!(["prompt", selector]);
 
-    McpRouter::new()
+    let catalog_mode = app.profiles.is_some();
+    let instructions = if catalog_mode {
+        "Spawn a worker, then use its run and session references to inspect, wait, follow up, or read items. Release completed runs to free their slots while keeping the session. Use inspect to find pending interactions and respond with an explicit provider-native decision. Release idle sessions after collecting their results and items."
+    } else {
+        "For one turn with a stated access level, call run. Use spawn and the resident tools for a worker that needs follow-ups, live items, or permission replies. Inspect and wait using run references, and follow up or read items using session references. Release completed runs to free their slots. Use inspect to find pending interactions and respond with an explicit provider-native decision. Release idle sessions after collecting their results and items. The session tools return redacted documents from sessions on this machine, including ones Due did not start."
+    };
+    let router = McpRouter::new()
         .server_info("due-mcp", env!("CARGO_PKG_VERSION"))
-        .instructions("Spawn a worker, then use its run and session references to inspect, wait, follow up, or read items. Release completed runs to free their slots while keeping the session. Use inspect to find pending interactions and respond with an explicit provider-native decision. Release idle sessions after collecting their results and items.")
+        .instructions(instructions)
         .tool(
             ToolBuilder::new("spawn")
                 .description(format!("Start a worker in the server's working directory using {selector}."))
@@ -304,7 +324,7 @@ fn router(app: Arc<App>) -> McpRouter {
             ToolBuilder::new("read_items")
                 .description("Read an available page of full session items after a cursor. Use the returned cursor for the next page.")
                 .read_only()
-                .extractor_handler(app, |State(app): State<Arc<App>>, Json(input): Json<Read>| async move {
+                .extractor_handler(app.clone(), |State(app): State<Arc<App>>, Json(input): Json<Read>| async move {
                     let mut reader = match app.engine.subscribe(&input.session, input.after) {
                         Ok(reader) => reader,
                         Err(error) => return outcome::<due_core::SessionPage>(Err(error)),
@@ -315,7 +335,12 @@ fn router(app: Arc<App>) -> McpRouter {
                     }
                 })
                 .build(),
-        )
+        );
+    if catalog_mode {
+        router
+    } else {
+        sessions::add_tools(router.tool(turn::tool(app.clone())), app)
+    }
 }
 
 fn structured(value: impl Serialize) -> tower_mcp::Result<CallToolResult> {
@@ -331,6 +356,10 @@ fn tool_error(error: Value) -> tower_mcp::Result<CallToolResult> {
     Ok(result)
 }
 
+fn invalid_input(message: &str) -> tower_mcp::Result<CallToolResult> {
+    tool_error(json!({"kind":"invalid_input","message":message}))
+}
+
 fn outcome<T: Serialize>(result: Result<T, due_core::Error>) -> tower_mcp::Result<CallToolResult> {
     match result {
         Ok(value) => structured(value),
@@ -341,7 +370,7 @@ fn outcome<T: Serialize>(result: Result<T, due_core::Error>) -> tower_mcp::Resul
 /// Serve one MCP connection on caller-supplied streams.
 ///
 /// EOF, a transport error, or completion of `shutdown` ends the connection
-/// and settles its workers. Await this future through shutdown to receive
+/// and settles its runs and workers. Await this future through shutdown to receive
 /// cleanup errors.
 pub async fn serve<R, W>(
     config: Config,
@@ -353,10 +382,11 @@ where
     R: AsyncRead + Unpin + Send,
     W: AsyncWrite + Unpin + Send,
 {
-    let (app, mut transport) = connection(config)?;
+    let (app, mut transport, tasks) = connection(config)?;
     let handle = transport.handle();
-    run(
-        &app.engine,
+    serve_connection(
+        &app,
+        &tasks,
         transport.run_with_streams(reader, writer),
         handle.stopping(),
         shutdown,
@@ -372,13 +402,15 @@ pub async fn serve_stdio(
     config: Config,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), BoxError> {
-    let (app, transport) = connection(config)?;
+    let (app, transport, tasks) = connection(config)?;
     let mut transport = transport.pipes(StdioPipes::Shared);
     let handle = transport.handle();
-    run(&app.engine, transport.run(), handle.stopping(), shutdown).await
+    serve_connection(&app, &tasks, transport.run(), handle.stopping(), shutdown).await
 }
 
-fn connection(mut config: Config) -> Result<(Arc<App>, StdioTransport), BoxError> {
+fn connection(
+    mut config: Config,
+) -> Result<(Arc<App>, StdioTransport, LiveTaskExecutionHandle), BoxError> {
     let profiles = config
         .profiles
         .take()
@@ -392,15 +424,28 @@ fn connection(mut config: Config) -> Result<(Arc<App>, StdioTransport), BoxError
         // awaiting native settlement must also leave room for a response.
         wait_slots: Semaphore::new(MAX_CONCURRENT_REQUESTS - 2),
         blocking_slots: Semaphore::new(MAX_CONCURRENT_REQUESTS - 1),
+        run_slots: Semaphore::new(MAX_CONCURRENT_RUNS as usize),
+        session_slots: Arc::new(Semaphore::new(MAX_SESSION_QUERIES)),
+        shutdown: CancellationToken::new(),
     });
-    let transport = StdioTransport::without_server_notifications(router(app.clone()))
-        .max_concurrent_requests(MAX_CONCURRENT_REQUESTS)
-        .drain_timeout(Duration::from_secs(5));
-    Ok((app, transport))
+    // Leave the same request headroom for resident tools in both modes.
+    let request_limit = if app.profiles.is_some() {
+        MAX_CONCURRENT_REQUESTS
+    } else {
+        MAX_CONCURRENT_REQUESTS + MAX_CONCURRENT_RUNS as usize + MAX_SESSION_QUERIES
+    };
+    let router = router(app.clone());
+    let tasks = router.live_task_execution_handle();
+    let transport = StdioTransport::without_server_notifications(router)
+        .protocol_support(ProtocolSupport::stable())
+        .max_concurrent_requests(request_limit)
+        .drain_timeout(DRAIN_TIMEOUT);
+    Ok((app, transport, tasks))
 }
 
-async fn run(
-    engine: &Engine,
+async fn serve_connection(
+    app: &App,
+    tasks: &LiveTaskExecutionHandle,
     serving: impl Future<Output = tower_mcp::Result<()>>,
     stopping: impl Future<Output = ()>,
     shutdown: impl Future<Output = ()>,
@@ -413,24 +458,45 @@ async fn run(
             result = &mut serving => result,
             () = stopping => {
                 // EOF can arrive while a tool is still waiting on a worker.
-                let (transport, cleanup) = tokio::join!(serving, engine.shutdown());
+                let (transport, cleanup) = tokio::join!(serving, cleanup(app, tasks));
                 return settle(transport, cleanup);
             }
         }
     };
-    settle(transport, engine.shutdown().await)
+    settle(transport, cleanup(app, tasks).await)
 }
 
-fn settle(
-    transport: tower_mcp::Result<()>,
-    cleanup: Result<(), due_core::Error>,
-) -> Result<(), BoxError> {
+async fn cleanup(app: &App, tasks: &LiveTaskExecutionHandle) -> Result<(), BoxError> {
+    tasks.close_admission();
+    app.shutdown.cancel();
+    tasks.cancel_all("server shutdown");
+    let drain_runs = async {
+        // New calls see the shutdown signal after acquiring a slot and do not
+        // start a provider. Taking all slots waits for admitted runs to settle.
+        let (slots, ()) = tokio::join!(
+            app.run_slots.acquire_many(MAX_CONCURRENT_RUNS),
+            tasks.drained()
+        );
+        let _slots = slots.expect("run semaphore stays open");
+    };
+    let (workers, runs) = tokio::join!(
+        app.engine.shutdown(),
+        tokio::time::timeout(DRAIN_TIMEOUT, drain_runs)
+    );
+    let run_error = runs.is_err().then_some("one-shot runs did not settle");
+    match (workers, run_error) {
+        (Err(error), Some(runs)) => Err(format!("worker cleanup failed: {error}; {runs}").into()),
+        (Err(error), None) => Err(error.into()),
+        (Ok(()), Some(runs)) => Err(runs.into()),
+        (Ok(()), None) => Ok(()),
+    }
+}
+
+fn settle(transport: tower_mcp::Result<()>, cleanup: Result<(), BoxError>) -> Result<(), BoxError> {
     match (transport, cleanup) {
-        (Err(transport), Err(cleanup)) => {
-            Err(format!("{transport}; worker cleanup failed: {cleanup}").into())
-        }
+        (Err(transport), Err(cleanup)) => Err(format!("{transport}; {cleanup}").into()),
         (Err(error), _) => Err(error.into()),
-        (_, Err(error)) => Err(error.into()),
+        (_, Err(error)) => Err(error),
         _ => Ok(()),
     }
 }

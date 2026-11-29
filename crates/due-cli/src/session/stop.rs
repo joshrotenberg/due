@@ -2,24 +2,12 @@
 //! failure 1. With `--output json` one object goes to stdout, otherwise one line
 //! goes to stderr.
 
-use std::io;
-use std::process::ExitCode;
+use std::{io, process::ExitCode};
 
-use due_session::{NoSession, Roots, SessionFile, find};
-use serde_json::json;
+pub use due_session::SessionError as Stop;
+use due_session::{Roots, SessionFile, find};
 
 use crate::cli::Output;
-
-#[derive(Debug, PartialEq)]
-pub enum Stop {
-    /// No single session has the id that was given.
-    Refused(NoSession),
-    /// Something could not be read. The session is named when it is known.
-    Failed {
-        message: String,
-        session_id: Option<String>,
-    },
-}
 
 pub fn failed(message: String) -> Stop {
     Stop::Failed {
@@ -55,33 +43,15 @@ pub fn named(roots: &Roots, name: &str) -> Result<SessionFile, Stop> {
 }
 
 pub fn stopped(command: &str, stop: &Stop, output: Output) -> ExitCode {
-    let (status, object, line) = match stop {
+    let (status, line) = match stop {
         Stop::Refused(none) => (
             3,
-            json!({
-                "outcome": "refused",
-                "reason": "no-session",
-                "message": none.to_string(),
-                "matches": {
-                    "count": none.matches.len(),
-                    "session_ids": none.matches.iter().take(5).collect::<Vec<_>>(),
-                },
-            }),
             format!("due session {command}: refused (no-session): {none}"),
         ),
-        Stop::Failed {
-            message,
-            session_id,
-        } => {
-            let mut object = json!({ "outcome": "failed", "message": message });
-            if let Some(id) = session_id {
-                object["session_id"] = json!(id);
-            }
-            (1, object, format!("due session {command}: {message}"))
-        }
+        Stop::Failed { message, .. } => (1, format!("due session {command}: {message}")),
     };
     if output == Output::Json {
-        println!("{object}");
+        println!("{}", due_session::json::error(stop));
     } else {
         eprintln!("{line}");
     }

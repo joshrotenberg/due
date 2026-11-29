@@ -22,8 +22,10 @@ mod events;
 mod files;
 mod follow;
 mod holder;
+pub mod json;
 mod last;
 mod provider;
+mod query_error;
 pub mod redact;
 mod status;
 mod turn;
@@ -35,6 +37,7 @@ pub use follow::{Follow, Item, replay};
 pub use holder::{Host, Live, Machine, Pilot, claude_live, codex_live, pilots};
 pub use last::{End as TurnEnd, From, Kind, Message, PastTurn, last, messages};
 pub use provider::{Provider, UnknownProvider};
+pub use query_error::SessionError;
 pub use status::{
     Driver, Holders, Origin, Query, Refusal, State, Status, Unread, sessions, status_of,
 };
