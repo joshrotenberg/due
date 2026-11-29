@@ -12,6 +12,7 @@
 //! process, `lsof` for who holds a lock, `tmux` for a pilot's TUI. Those
 //! calls go through [`Host`], so the rules can be tested without them.
 
+use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::fs;
 use std::io;
@@ -27,10 +28,20 @@ pub trait Host {
     /// `utc` sets `TZ=UTC` for the program.
     fn run(&self, program: &str, args: &[&str], utc: bool) -> (bool, String);
 
+    /// Runs a probe, preserving errors starting or reading from the program.
+    fn try_run(&self, program: &str, args: &[&str], utc: bool) -> io::Result<(bool, String)> {
+        Ok(self.run(program, args, utc))
+    }
+
     /// Whether the program cannot be started at all. A probe that cannot
     /// run has not said "nobody".
     fn missing(&self, _program: &str) -> bool {
         false
+    }
+
+    /// Whether the process still exists, including a process we cannot signal.
+    fn pid_exists(&self, _pid: u32) -> io::Result<bool> {
+        Err(io::ErrorKind::Unsupported.into())
     }
 }
 
@@ -40,18 +51,20 @@ pub struct Machine;
 
 impl Host for Machine {
     fn run(&self, program: &str, args: &[&str], utc: bool) -> (bool, String) {
+        self.try_run(program, args, utc).unwrap_or_default()
+    }
+
+    fn try_run(&self, program: &str, args: &[&str], utc: bool) -> io::Result<(bool, String)> {
         let mut command = Command::new(program);
         command.args(args);
         if utc {
             command.env("TZ", "UTC");
         }
-        match command.output() {
-            Ok(output) => (
-                output.status.success(),
-                String::from_utf8_lossy(&output.stdout).into_owned(),
-            ),
-            Err(_) => (false, String::new()),
-        }
+        let output = command.output()?;
+        Ok((
+            output.status.success(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+        ))
     }
 
     fn missing(&self, program: &str) -> bool {
@@ -61,6 +74,24 @@ impl Host for Machine {
             .stderr(std::process::Stdio::null())
             .status()
             .is_err()
+    }
+
+    #[cfg(unix)]
+    fn pid_exists(&self, pid: u32) -> io::Result<bool> {
+        let pid = libc::pid_t::try_from(pid)
+            .ok()
+            .filter(|&pid| pid > 0)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        // SAFETY: A positive PID selects one process. Signal 0 checks its existence.
+        if unsafe { libc::kill(pid, 0) } == 0 {
+            return Ok(true);
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::ESRCH) => Ok(false),
+            Some(libc::EPERM) => Ok(true),
+            _ => Err(error),
+        }
     }
 }
 
@@ -88,9 +119,21 @@ fn squeeze(text: &str) -> String {
 /// record gives the start time of its process in UTC, and `ps` is asked for
 /// the same.
 pub fn claude_live(roots: &Roots, host: &dyn Host) -> HashMap<String, Live> {
+    claude_records(roots, host, None).unwrap_or_default()
+}
+
+pub(crate) fn claude_records(
+    roots: &Roots,
+    host: &dyn Host,
+    session: Option<&str>,
+) -> io::Result<HashMap<String, Live>> {
     let mut live = HashMap::new();
-    let Ok(read) = fs::read_dir(&roots.claude_records) else {
-        return live;
+    let read = match fs::read_dir(&roots.claude_records) {
+        Ok(read) => read,
+        Err(error) if session.is_none() || error.kind() == io::ErrorKind::NotFound => {
+            return Ok(live);
+        }
+        Err(error) => return Err(error),
     };
     for entry in read.flatten() {
         let path = entry.path();
@@ -113,8 +156,28 @@ pub fn claude_live(roots: &Roots, host: &dyn Host) -> HashMap<String, Live> {
         ) else {
             continue;
         };
-        let (found, started) = host.run("ps", &["-o", "lstart=", "-p", &pid.to_string()], true);
+        if session.is_some_and(|session| session != id || pid == 0 || i32::try_from(pid).is_err()) {
+            continue;
+        }
+        let args = ["-o", "lstart=", "-p", &pid.to_string()];
+        let (found, started) = if session.is_some() {
+            host.try_run("ps", &args, true)?
+        } else {
+            host.run("ps", &args, true)
+        };
         let started = squeeze(&started);
+        if session.is_some() && started.is_empty() {
+            let message = format!(
+                "ps could not see the process (PID {pid}) named by the Claude session record for {id}"
+            );
+            match host.pid_exists(pid) {
+                Ok(false) => continue,
+                Ok(true) => return Err(io::Error::other(message)),
+                Err(error) => {
+                    return Err(io::Error::new(error.kind(), format!("{message}: {error}")));
+                }
+            }
+        }
         let recorded = text("procStart").map(|start| squeeze(&start));
         if !found || started.is_empty() || recorded.as_deref() != Some(started.as_str()) {
             continue;
@@ -136,7 +199,7 @@ pub fn claude_live(roots: &Roots, host: &dyn Host) -> HashMap<String, Live> {
             },
         );
     }
-    live
+    Ok(live)
 }
 
 /// The session id in a lock's path: `.../<36 characters of an id>.lock`.
@@ -202,23 +265,50 @@ fn codex_kind(host: &dyn Host, pid: &str) -> String {
 /// says nothing: Codex leaves some behind. With locks to read and no `lsof`
 /// to read them, it is an error: "not known" must not read as "nobody".
 pub fn codex_live(roots: &Roots, host: &dyn Host) -> io::Result<HashMap<String, Live>> {
-    let mut live = HashMap::new();
     if !roots.codex_locks.is_dir() {
-        return Ok(live);
+        return Ok(HashMap::new());
     }
+    let directory = roots.codex_locks.to_string_lossy();
+    read_codex_locks(host, &["-F", "pn", "+D", &directory], None)
+}
+
+pub(crate) fn codex_lock(
+    roots: &Roots,
+    host: &dyn Host,
+    id: &str,
+) -> io::Result<HashMap<String, Live>> {
+    let filename = format!("{id}.lock");
+    if lock_id(&format!("/{filename}")) != Some(id) {
+        return Ok(HashMap::new());
+    }
+    let path = roots.codex_locks.join(filename);
+    if !path.try_exists()? {
+        return Ok(HashMap::new());
+    }
+    read_codex_locks(host, &["-F", "pn", "--", &path.to_string_lossy()], Some(id))
+}
+
+fn read_codex_locks(
+    host: &dyn Host,
+    args: &[&str],
+    session: Option<&str>,
+) -> io::Result<HashMap<String, Live>> {
     if host.missing("lsof") {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             "lsof is not installed, so who holds a Codex session is not known",
         ));
     }
-    let directory = roots.codex_locks.to_string_lossy();
-    let (_, listing) = host.run("lsof", &["-F", "pn", "+D", &directory], false);
+    let (_, listing) = host.run("lsof", args, false);
+    let mut live = HashMap::new();
     let mut pid: Option<&str> = None;
     for line in listing.lines() {
         if let Some(process) = line.strip_prefix('p') {
             pid = Some(process);
         } else if let (Some(process), Some(id)) = (pid, lock_id(line)) {
+            if session.is_some_and(|session| session != id) {
+                continue;
+            }
             let Ok(number) = process.parse::<u32>() else {
                 continue;
             };
@@ -302,13 +392,38 @@ pub(crate) fn at_prompt(screen: &str) -> bool {
     !numbered && !footer
 }
 
-fn pilot(directory: &Path, files: &[SessionFile], host: &dyn Host) -> Pilot {
-    let get = |name: &str| {
-        fs::read_to_string(directory.join(name))
-            .ok()
-            .map(|text| text.trim().to_owned())
-            .filter(|text| !text.is_empty())
+fn pilot_value(directory: &Path, name: &str) -> Option<String> {
+    fs::read_to_string(directory.join(name))
+        .ok()
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
+}
+
+fn file_of_pilot(files: &[SessionFile], id: &str, provider: Provider) -> Option<PathBuf> {
+    files
+        .iter()
+        .find(|file| file.provider == provider && file.id == id && !file.compressed)
+        .map(|file| file.path.clone())
+}
+
+fn pilot(
+    directory: &Path,
+    locate: impl FnOnce(&str, Provider) -> Option<PathBuf>,
+    host: &dyn Host,
+    session: Option<&SessionFile>,
+) -> Option<Pilot> {
+    let get = |name| pilot_value(directory, name);
+    let provider = get("provider").and_then(|name| name.parse::<Provider>().ok());
+    let id = get("session-id");
+    let by_id = || locate(id.as_deref()?, provider?);
+    let file = match provider {
+        Some(Provider::Codex) => get("session-file").map(PathBuf::from).or_else(by_id),
+        Some(Provider::Claude) => by_id(),
+        None => None,
     };
+    if session.is_some_and(|session| Some(session.path.as_path()) != file.as_deref()) {
+        return None;
+    }
     let socket = format!(
         "pilot-{}",
         directory.file_name().unwrap_or_default().to_string_lossy()
@@ -345,21 +460,7 @@ fn pilot(directory: &Path, files: &[SessionFile], host: &dyn Host) -> Pilot {
         (Some(pane), true) => Some(tmux(&["capture-pane", "-p", "-t", pane]).1),
         _ => None,
     };
-    let provider = get("provider").and_then(|name| name.parse::<Provider>().ok());
-    let id = get("session-id");
-    let by_id = || {
-        let (id, provider) = (id.as_deref()?, provider?);
-        files
-            .iter()
-            .find(|file| file.provider == provider && file.id == id && !file.compressed)
-            .map(|file| file.path.clone())
-    };
-    let file = match provider {
-        Some(Provider::Codex) => get("session-file").map(PathBuf::from).or_else(by_id),
-        Some(Provider::Claude) => by_id(),
-        None => None,
-    };
-    Pilot {
+    Some(Pilot {
         cwd: get("cwd"),
         provider,
         id,
@@ -369,14 +470,14 @@ fn pilot(directory: &Path, files: &[SessionFile], host: &dyn Host) -> Pilot {
         taken: !asked || clients.iter().any(|readonly| readonly == "0"),
         watching: clients.iter().filter(|readonly| *readonly == "1").count(),
         at_prompt: screen.as_deref().is_some_and(at_prompt),
-    }
+    })
 }
 
-/// One [`Pilot`] for each pilot state directory, in the order of their
-/// names, with what its tmux server says.
-pub fn pilots(roots: &Roots, host: &dyn Host) -> Vec<Pilot> {
-    let Ok(read) = fs::read_dir(&roots.pilot_state) else {
-        return Vec::new();
+fn pilot_directories(roots: &Roots) -> io::Result<Vec<PathBuf>> {
+    let read = match fs::read_dir(&roots.pilot_state) {
+        Ok(read) => read,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
     };
     let mut directories: Vec<PathBuf> = read
         .flatten()
@@ -384,14 +485,47 @@ pub fn pilots(roots: &Roots, host: &dyn Host) -> Vec<Pilot> {
         .filter(|path| path.is_dir())
         .collect();
     directories.sort();
+    Ok(directories)
+}
+
+/// One [`Pilot`] for each pilot state directory, in the order of their
+/// names, with what its tmux server says.
+pub fn pilots(roots: &Roots, host: &dyn Host) -> Vec<Pilot> {
+    let directories = pilot_directories(roots).unwrap_or_default();
     if directories.is_empty() {
         return Vec::new();
     }
     let files = all(roots);
     directories
         .iter()
-        .map(|directory| pilot(directory, &files, host))
+        .filter_map(|directory| {
+            pilot(
+                directory,
+                |id, provider| file_of_pilot(&files, id, provider),
+                host,
+                None,
+            )
+        })
         .collect()
+}
+
+pub(crate) fn pilots_for(
+    roots: &Roots,
+    host: &dyn Host,
+    file: &SessionFile,
+) -> io::Result<Vec<Pilot>> {
+    let files = OnceCell::new();
+    let locate = |id: &str, provider| {
+        if id != file.id || provider != file.provider || file.compressed {
+            return None;
+        }
+        // Resolve duplicate files in the same order as the full survey.
+        file_of_pilot(files.get_or_init(|| all(roots)), id, provider)
+    };
+    Ok(pilot_directories(roots)?
+        .iter()
+        .filter_map(|directory| pilot(directory, locate, host, Some(file)))
+        .collect())
 }
 
 #[cfg(test)]

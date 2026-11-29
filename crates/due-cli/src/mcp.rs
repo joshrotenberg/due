@@ -12,7 +12,8 @@ use clap::Args;
 
 #[derive(Debug, Args)]
 pub struct McpArgs {
-    /// Working directory for native workers. Defaults to the server working directory.
+    /// Directory for resident workers and session_list with here enabled.
+    /// It is also the default and boundary for run. Defaults to the process's working directory.
     #[arg(long, value_name = "DIR")]
     cwd: Option<PathBuf>,
     /// Require named workers from this version-1 JSON catalog.

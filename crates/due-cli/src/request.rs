@@ -2,6 +2,7 @@
 
 use std::{io, path::PathBuf};
 
+use due_core::oneshot::ResumeCheck;
 use serde::{Deserialize, Deserializer};
 
 use crate::{
@@ -108,6 +109,11 @@ pub fn resolve(input: RunCommand) -> Result<RunArgs, RunError> {
             "resume conflicts with ephemeral after merging the request and CLI options; use --no-ephemeral",
         ));
     }
+    if input.no_resume_check && resume.is_none() {
+        return Err(RunError::invalid(
+            "--no-resume-check requires a resume ID after merging the request and CLI options",
+        ));
+    }
     let effort = match input.effort {
         Some(effort) => Some(effort),
         None => request
@@ -153,6 +159,11 @@ pub fn resolve(input: RunCommand) -> Result<RunArgs, RunError> {
         output: input.output,
         schema: input.schema.or(request.schema),
         resume,
+        resume_check: if input.no_resume_check {
+            ResumeCheck::Skip
+        } else {
+            ResumeCheck::Enforce
+        },
         ephemeral,
         dry_run: input.dry_run,
         binary: input.binary,

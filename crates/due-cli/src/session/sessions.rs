@@ -1,11 +1,10 @@
 //! List local sessions and show the status of one session.
 
 use std::process::ExitCode;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use clap::Args;
-use due_session::{Holders, Machine, Query, Roots, Status, Turn, sessions, status_of};
-use serde_json::{Value, json};
+use due_session::{Holders, Machine, Query, Roots, Status, json, sessions, status_of};
 
 use crate::cli::Output;
 
@@ -164,77 +163,6 @@ fn table(rows: &[Status]) -> String {
     text
 }
 
-/// A time as ISO 8601 in UTC, to the millisecond.
-pub fn iso(time: SystemTime) -> String {
-    let since = time.duration_since(UNIX_EPOCH).unwrap_or_default();
-    let (days, seconds) = (since.as_secs() / 86400, since.as_secs() % 86400);
-    // Days since 1970-01-01 to a date, by Howard Hinnant's algorithm.
-    let z = days as i64 + 719_468;
-    let era = z.div_euclid(146_097);
-    let day_of_era = z.rem_euclid(146_097);
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let shifted_month = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
-    let month = if shifted_month < 10 {
-        shifted_month + 3
-    } else {
-        shifted_month - 9
-    };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
-        seconds / 3600,
-        seconds % 3600 / 60,
-        seconds % 60,
-        since.subsec_millis()
-    )
-}
-
-fn object(rows: &[Status]) -> Value {
-    let sessions: Vec<Value> = rows
-        .iter()
-        .map(|row| {
-            let file = row.file.as_ref();
-            let mut session = json!({
-                "session_id": row.id,
-                "provider": row.provider.map(|provider| provider.name()),
-                "cwd": row.cwd,
-                "file": file.map(|file| file.path.to_string_lossy()),
-                "origin": row.origin.name(),
-                "state": row.state.name(),
-                "turn": row.turn.map(Turn::name),
-                "holder": row.holder_kind().map(|kind| json!({
-                    "kind": kind,
-                    "pid": row.live.as_ref().map(|live| live.pid),
-                })),
-                "accepts": row.accepts.ok().map(|driver| driver.name()),
-                "refusal": row.accepts.err().map(|refusal| refusal.name()),
-                "age_s": row.age.map(|age| age.as_secs()),
-                "written_at": row.written.map(iso),
-                "last_prompt": row.last_prompt,
-                "compressed": file.is_some_and(|file| file.compressed),
-                "archived": file.is_some_and(|file| file.archived),
-            });
-            if let Some(live) = &row.live {
-                session["waiting_for"] = json!(live.waiting_for);
-            }
-            if let Some(pilot) = &row.pilot {
-                session["pilot"] = json!({
-                    "live": pilot.live,
-                    "dead": pilot.dead,
-                    "taken": pilot.taken,
-                    "watching": pilot.watching,
-                    "at_prompt": pilot.at_prompt,
-                });
-            }
-            session
-        })
-        .collect();
-    json!({ "outcome": "ok", "sessions": sessions })
-}
-
 pub fn list(args: &ListArgs, output: Output) -> ExitCode {
     print_rows(
         "list",
@@ -258,7 +186,7 @@ fn print_rows(command: &str, rows: Result<Vec<Status>, Stop>, output: Output) ->
     match rows {
         Ok(rows) => {
             if output == Output::Json {
-                println!("{}", object(&rows));
+                println!("{}", json::status(&rows));
             } else {
                 print!("{}", table(&rows));
             }
@@ -288,16 +216,6 @@ mod tests {
         assert_eq!(age_text(Some(Duration::from_secs(60))), "1 m");
         assert_eq!(age_text(Some(Duration::from_secs(7199))), "1 h");
         assert_eq!(age_text(Some(Duration::from_secs(3 * 86400))), "3 d");
-    }
-
-    #[test]
-    fn a_time_is_written_in_utc_to_the_millisecond() {
-        let at =
-            |seconds: u64, millis: u32| UNIX_EPOCH + Duration::new(seconds, millis * 1_000_000);
-        assert_eq!(iso(at(0, 0)), "1970-01-01T00:00:00.000Z");
-        assert_eq!(iso(at(951_782_400, 7)), "2000-02-29T00:00:00.007Z");
-        assert_eq!(iso(at(1_795_826_186, 631)), "2026-11-28T00:36:26.631Z");
-        assert_eq!(iso(at(1_798_761_599, 999)), "2026-12-31T23:59:59.999Z");
     }
 
     #[test]

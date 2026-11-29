@@ -83,6 +83,23 @@ It follows the [Agent Plugins package format](https://agent-plugins.org/plugin-a
 The package does not install Due or a provider and does not change the caller's
 authorization. See [install.md](install.md) for installation steps.
 
+## `due mcp`
+
+`due mcp` serves tools over stdio. Use `due skills show mcp` for client setup
+and tool arguments.
+
+| Tools | Use |
+| --- | --- |
+| `run` | Run one turn with an access level and return its result. |
+| `spawn`, `follow_up` | Start a resident worker or send it another turn. |
+| `inspect`, `wait`, `read_items` | Observe resident runs and read their item journals. |
+| `interrupt`, `respond` | Stop a resident run or answer a pending provider interaction. |
+| `release_run`, `release_session` | Free resident run or session slots after collecting results. |
+| `session_list`, `session_show`, `session_last`, `session_wait` | Read or observe local sessions, including sessions Due did not start. |
+
+With `--profiles`, the server exposes only the nine resident tools and
+`spawn` selects a named worker from the catalog.
+
 ## Build dependencies
 
 Due uses wrapper versions with passthrough support
@@ -110,6 +127,7 @@ committed for reproducible application builds.
 | `--output text\|json` | Final answer text by default, or one versioned JSON result. |
 | `--schema FILE` | Request a structured answer using a JSON Schema; preserve it as a JSON value in the result. |
 | `--resume ID` | Continue a native session/thread with the supplied prompt. |
+| `--no-resume-check` | Skip the session check. Requires a resume ID from the CLI or profile. |
 | `--ephemeral` / `--no-ephemeral` | Explicitly disable / allow native session persistence, overriding the profile. Ephemeral conflicts with resume. |
 | `--clear-native-args` | Replace profile native arguments with an empty list. Conflicts with arguments after `--`. |
 | `--dry-run` | Validate the merged request and show executable, argv, cwd, and stdin size without launching a provider. |
@@ -287,6 +305,35 @@ workspace on resume. Verify the intended session and workspace before follow-up;
 Due's `--cwd` sets the child process directory and does not promise to relocate
 historical native sessions. See the [persistent profile recipe](#reusable-codex-workspace-profile).
 
+Due checks the full local session ID before starting the provider or reporting
+a dry-run plan. UUIDs match regardless of letter case. This protects against
+Claude Code silently forking a held session. Codex refuses a second writer on
+its own.
+
+If the check refuses the resume, no provider starts. The result describes the
+reason and the action depends on it.
+
+| Reason | Action |
+| --- | --- |
+| `turn-open` | A turn is open. Run `due session wait ID`, then retry. |
+| `open-elsewhere` with holder `server` | Retry after a minute. A Codex app-server without a client can keep the lock briefly before it exits. |
+| `open-elsewhere`, `taken`, `not-at-prompt`, `exited` with a TUI, desktop app, or pilot | Close the session there or continue it there. |
+
+If a headless client holds the session between turns, resume through that
+client or end it before retrying.
+
+If the outcome is `unavailable`, the run went ahead unchecked.
+`resume_check.detail` says why. This usually happens when Due runs in a
+sandbox that hides other processes or denies `ps` or `lsof`. An ID found
+under another provider is invalid input. If no single local session matches
+the full ID, Due lets the provider decide. Use `--no-resume-check` to skip
+the check.
+
+When retrying after a refusal, use a new `--trace-file` path if you trace to a
+file. The refused run already created the trace file and Due never overwrites
+it. The check and provider start are not atomic. Another process can take the
+session between them.
+
 ## Sessions
 
 `due session` reads local Claude Code and Codex session files from
@@ -335,9 +382,11 @@ to see the original content. The other commands print content as recorded.
 | 0 | The command completed successfully. |
 | 1 | The command failed, wait detected an interrupted or lost turn, or follow with `--once` detected an interrupted turn. |
 | 2 | Usage error. |
-| 3 | An ID lookup found zero or multiple matches. Live follow waits for a possible ID with zero matches. |
+| 3 | Refused, nothing was done, for a reason the caller can act on. |
 | 124 | The wait deadline passed with the turn still open. |
 
+A `due session` lookup refuses when it finds zero or multiple matches. Live
+follow waits for a possible ID with zero matches.
 A lookup refusal or read failure prints one stderr line in text mode. In
 JSON mode it emits an object with `outcome` set to `refused` or `failed`.
 
@@ -1068,8 +1117,13 @@ available session, cost, and partial-text data; availability depends on what the
 provider and wrapper returned. Request intake failures have `provider: null`;
 results after provider resolution identify `claude` or `codex`.
 
+After a resume check, `resume_check.outcome` is `clear`, `refused`, `not_found`,
+`unavailable`, or `skipped`. Refusals include the session's `reason`, `state`,
+and `holder` kind when known. With `unavailable`, the run went ahead unchecked
+and `detail` says why. Dry runs report the same outcomes.
+
 Error kinds are `invalid_input`, `authentication`, `max_turns`, `max_budget`,
-`configuration`, `session_not_found`, `unsupported`, `provider`, `protocol`, `io`,
+`configuration`, `session_not_found`, `session_busy`, `unsupported`, `provider`, `protocol`, `io`,
 `timeout`, `cancelled`, and `not_found`. Typed wrapper failures and verified
 native error codes supply these categories; unrecognized native failures remain
 `provider`. No message parsing is added by Due. `unsupported` covers a reported
@@ -1089,9 +1143,13 @@ is always null. `duration_ms` is Due's elapsed time, including input/setup/clean
 | `0` | Successful turn or dry run |
 | `1` | Provider, protocol, or I/O failure |
 | `2` | Invalid invocation, input, or conflicting options |
+| `3` | Refused, nothing was done, for a reason the caller can act on. |
 | `124` | Execution timeout |
 | `127` | Provider executable not found |
 | `130` | Cancelled by Ctrl-C or Unix SIGTERM/SIGHUP |
+
+A `due run` refusal means the session check blocked resume before the provider
+started. See [resuming sessions](#resuming-sessions) for the actions by reason.
 
 ## Scope and tests
 

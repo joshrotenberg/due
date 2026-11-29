@@ -30,6 +30,7 @@ pub struct RunResult {
     /// Due does not independently validate answers against the requested schema.
     pub answer_schema_validation: AnswerSchemaValidation,
     pub session_id: Option<String>,
+    pub resume_check: Option<ResumeCheckResult>,
     pub usage: Option<Usage>,
     pub cost_usd: Option<f64>,
     pub duration_ms: u64,
@@ -128,6 +129,7 @@ impl Serialize for RunResult {
             + usize::from(has_denials)
             + usize::from(self.run_id.is_some())
             + usize::from(self.trace.is_some())
+            + usize::from(self.resume_check.is_some())
             + usize::from(self.invocation.is_some());
         let mut fields = serializer.serialize_struct("RunResult", count)?;
         fields.serialize_field("schema_version", &self.schema_version)?;
@@ -153,6 +155,9 @@ impl Serialize for RunResult {
         )?;
         fields.serialize_field("answer_schema_validation", &self.answer_schema_validation)?;
         fields.serialize_field("session_id", &self.session_id)?;
+        if let Some(resume_check) = &self.resume_check {
+            fields.serialize_field("resume_check", resume_check)?;
+        }
         fields.serialize_field("usage", &self.usage)?;
         fields.serialize_field("cost_usd", &self.cost_usd)?;
         fields.serialize_field("duration_ms", &self.duration_ms)?;
@@ -162,6 +167,24 @@ impl Serialize for RunResult {
         }
         fields.end()
     }
+}
+
+/// The local session check for a one-shot resume.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum ResumeCheckResult {
+    Clear,
+    Refused {
+        reason: &'static str,
+        state: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        holder: Option<String>,
+    },
+    NotFound,
+    Unavailable {
+        detail: String,
+    },
+    Skipped,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -207,6 +230,7 @@ pub enum ErrorKind {
     MaxBudget,
     Configuration,
     SessionNotFound,
+    SessionBusy,
     Unsupported,
     Provider,
     Protocol,
@@ -252,6 +276,7 @@ impl RunError {
     pub fn exit_code(&self) -> u8 {
         match self.kind {
             ErrorKind::InvalidInput => 2,
+            ErrorKind::SessionBusy => 3,
             ErrorKind::Timeout => 124,
             ErrorKind::Cancelled => 130,
             ErrorKind::NotFound => 127,
@@ -289,6 +314,7 @@ impl RunResult {
             structured_output: None,
             answer_schema_validation: AnswerSchemaValidation::NotRequested,
             session_id: None,
+            resume_check: None,
             usage: None,
             cost_usd: None,
             duration_ms: 0,
