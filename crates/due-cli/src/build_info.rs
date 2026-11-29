@@ -31,6 +31,7 @@ pub struct BuildInfoArgs {
 const FEATURES: &[(&str, bool)] = &[
     ("core", cfg!(feature = "core")),
     ("mcp-stdio", cfg!(feature = "mcp-stdio")),
+    ("recall", cfg!(feature = "recall")),
     ("rpc", cfg!(feature = "rpc")),
 ];
 

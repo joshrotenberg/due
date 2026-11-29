@@ -35,6 +35,8 @@ const SKILLS: &[&str] = &[
     "contracts",
     "observe",
     "session",
+    #[cfg(feature = "recall")]
+    "recall",
     #[cfg(feature = "rpc")]
     "rpc",
 ];
@@ -314,6 +316,10 @@ fn help_exposes_run_and_skills_routes_without_a_provider() {
                 help.contains("due skills show mcp"),
                 cfg!(feature = "mcp-stdio")
             );
+            assert_eq!(
+                help.contains("due skills show recall"),
+                cfg!(feature = "recall")
+            );
         }
         for command in discoverable {
             assert!(
@@ -322,6 +328,25 @@ fn help_exposes_run_and_skills_routes_without_a_provider() {
             );
         }
     }
+    standalone.assert_no_files_written();
+}
+
+#[cfg(not(feature = "recall"))]
+#[test]
+fn recall_is_absent_without_the_feature() {
+    let standalone = Standalone::new();
+    let help = standalone.run(&["--help"]);
+    success(&help);
+    assert!(!String::from_utf8(help.stdout).unwrap().contains("recall"));
+
+    let out = standalone.run(&["recall", "list"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    assert!(
+        String::from_utf8(out.stderr)
+            .unwrap()
+            .contains("unrecognized subcommand 'recall'")
+    );
     standalone.assert_no_files_written();
 }
 
@@ -378,6 +403,20 @@ fn short_and_long_help_are_distinct_offline_for_each_command() {
     }
     if cfg!(feature = "mcp-stdio") {
         commands.push(vec!["mcp"]);
+    }
+    if cfg!(feature = "recall") {
+        for action in [
+            "search",
+            "list",
+            "show",
+            "transcript",
+            "text",
+            "index",
+            "doctor",
+        ] {
+            commands.push(vec!["recall", action]);
+        }
+        commands.push(vec!["recall"]);
     }
     for command in commands {
         let invoke = |help: &str| {
