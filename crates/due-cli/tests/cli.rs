@@ -967,6 +967,42 @@ fn claude_auth_terminal_results_preserve_metadata_with_or_without_trace() {
 }
 
 #[test]
+fn claude_expired_login_reports_the_provider_sentence() {
+    const CAPTURE: &str = include_str!("../../due-core/tests/fixtures/claude-login-expired.json");
+    const MESSAGE: &str =
+        "Login expired · Run /login to sign in again, or re-authenticate your Anthropic profile";
+    let fixture = Fixture::new("claude");
+    let capture = fixture.root.path().join("claude-login-expired.json");
+    fs::write(&capture, CAPTURE).unwrap();
+    let command = || {
+        let mut command = fixture.command("login_expired");
+        command.env("DUE_TEST_CLAUDE_CAPTURE", &capture);
+        command
+    };
+
+    let output = run(command().args(["--prompt", "x", "--output", "json"]));
+    let value = json(&output, 1, "failed");
+    assert_eq!(value["error"]["kind"], "authentication");
+    assert_eq!(value["error"]["message"], MESSAGE);
+
+    let output = run(command().args(["--prompt", "x"]));
+    assert_eq!(output.status.code(), Some(1), "{}", describe(&output));
+    assert!(output.stdout.is_empty());
+    assert_eq!(output.stderr, format!("due: {MESSAGE}\n").as_bytes());
+
+    let records: Vec<Value> = serde_json::from_str(CAPTURE).unwrap();
+    let stream = records
+        .iter()
+        .map(|record| format!("{record}\n"))
+        .collect::<String>();
+    fs::write(&capture, stream).unwrap();
+    let output = run(command().args(["--prompt", "x", "--output", "json", "--trace=json"]));
+    let value = json(&output, 1, "failed");
+    assert_eq!(value["error"]["kind"], "authentication");
+    assert_eq!(value["error"]["message"], MESSAGE);
+}
+
+#[test]
 fn codex_classified_failures_use_shared_error_categories() {
     for (mode, kind) in [
         ("codex_auth", "authentication"),
