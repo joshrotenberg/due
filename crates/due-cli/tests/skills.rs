@@ -357,7 +357,10 @@ fn short_and_long_help_are_distinct_offline_for_each_command() {
     let mut commands: Vec<Vec<&str>> = vec![
         vec![],
         vec!["run"],
-        vec!["init"],
+        vec!["plugin"],
+        vec!["plugin", "install"],
+        vec!["plugin", "uninstall"],
+        vec!["plugin", "status"],
         vec!["skills"],
         vec!["skills", "list"],
         vec!["skills", "show"],

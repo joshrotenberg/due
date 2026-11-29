@@ -1,11 +1,21 @@
 # Due plugin installer
 
 `due-plugin` renders the local delegate package, prepares the host command
-plan, and manages installation. The source assets live in
-[`plugin/due`](../../plugin/due). The library returns a versioned setup report
+plans, and manages installation, removal and inspection. The source assets live
+in [`plugin/due`](../../plugin/due). Each operation returns a versioned report
 for an embedding application to present. The Due executable owns argument
 parsing, OS signal registration, and exit codes.
 
-Call `install` with `InstallOptions`, the Due executable path and version, and
-a factory for the caller's cancellation future. For a dry run, set
-`InstallOptions::dry_run` to preview package paths and native commands.
+- `install` with `InstallOptions`, the Due executable path and version, writes
+  the package and registers it in the selected hosts. Set
+  `InstallOptions::dry_run` to preview package paths and native commands.
+- `uninstall` with `UninstallOptions` removes the plugin and the marketplace
+  registration from the selected hosts, then deletes the managed directory once
+  no host is recorded as using it. A host that fails does not stop the next
+  one. `UninstallOptions::dry_run` previews the commands and removals.
+- `status` with `StatusOptions` runs only the hosts' listing commands and
+  reports, for each host, whether the plugin is installed, its version, and
+  where the marketplace is registered.
+
+Each function takes a factory for the caller's cancellation future. A dry run
+never calls it.

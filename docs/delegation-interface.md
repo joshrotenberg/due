@@ -70,7 +70,7 @@ library. Each exposes the operations and lifecycle its interface can support.
 | `due-mcp` | A reusable library that maps MCP tools and schemas onto the core. The CLI exposes its stdio server through the default `mcp-stdio` feature. |
 | `due-rpc` | A proposed reusable JSON-RPC library with caller-supplied I/O. A future extraction starts with the shipped `due rpc` protocol and its compatibility tests. |
 | `due-harness` | The embedded language runtime and workflow API. Today JavaScript launches a Due RPC child. A future in-process core backend could make the CLI's harness feature independent of RPC. |
-| `due-plugin` | Library for package assets and managed installation. The CLI exposes `due init` and its setup report. |
+| `due-plugin` | Library for package assets and managed installation, removal and inspection. The CLI exposes `due plugin install`, `due plugin uninstall` and `due plugin status` and their reports. |
 
 The root Cargo manifest defines the workspace and shares dependency
 declarations. The executable, embedded guides, schemas, and CLI integration
@@ -117,7 +117,7 @@ the executable path and shutdown signal and presents the existing setup report.
 
 | Configuration | Behavior |
 | --- | --- |
-| Minimal CLI | `due init` installs the delegate skill. Ordinary assignments use `due run`. |
+| Minimal CLI | `due plugin install` installs the delegate skill. Ordinary assignments use `due run`. |
 | Default CLI (`mcp-stdio`) | Adds `due mcp` for an explicitly configured host. |
 | Proposed optional `due-plugin/mcp` | Adds MCP package rendering alongside the delegate skill for a host and workspace the operator selects. A Due binary that packages its own server also needs `mcp-stdio`. |
 

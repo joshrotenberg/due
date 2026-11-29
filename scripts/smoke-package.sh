@@ -63,7 +63,10 @@ assert info["source"] == {"status": "recorded", "revision": revision, "tree": "c
 assert info["features"] == ["mcp-stdio"], info
 print(json.dumps(info))
 PY
-for command in run init mcp; do
+for command in run plugin mcp; do
   PATH='' ./due "$command" --help > /dev/null
+done
+for command in install uninstall status; do
+  PATH='' ./due plugin "$command" --help > /dev/null
 done
 PATH='' ./due skills show mcp > /dev/null

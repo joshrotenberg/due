@@ -117,16 +117,17 @@ The binary embeds the portable manifest, host compatibility manifests, and
 delegate skill through the [`due-plugin` library](../crates/due-plugin/README.md). Once `due` is on PATH, run from any directory:
 
 ```sh
-due init --dry-run
-due init
+due plugin install --dry-run
+due plugin install
+due plugin status
 ```
 
 The default is both Claude Code and Codex. Select one if only one host is present:
 
 ```sh
-due init --host codex --dry-run --output json
-due init --host codex
-# Or: due init --host claude
+due plugin install --host codex --dry-run --output json
+due plugin install --host codex
+# Or: due plugin install --host claude
 ```
 
 Both hosts use the same local `due-local` marketplace. Its default root is
@@ -139,7 +140,7 @@ acceptance, launch Due with a temporary child-process home and separate native
 `CLAUDE_CONFIG_DIR` / `CODEX_HOME` directories, and inspect those hosts' inventories.
 
 Keep the managed directory in place; it replaces the checkout as the plugin's
-source. `init` neither copies nor replaces the Due binary, which must remain on
+source. `plugin install` neither copies nor replaces the Due binary, which must remain on
 PATH in the host's process environment.
 
 Dry-run reads local filesystem metadata and resolves executables, but writes no
@@ -171,7 +172,7 @@ a fresh session. Codex uses the [official local-plugin workflow](https://develop
 
 ### Updating and recovering setup
 
-Rebuild/install Due, then repeat `due init` with the same host and directory
+Rebuild/install Due, then repeat `due plugin install` with the same host and directory
 options. Package files come from that exact binary, with no runtime checkout reads
 or downloads by Due. Verify the delegate skill in a fresh host session. On a
 same-version rebuild, Claude Code 2.1.317 reported the plugin was already up
@@ -190,8 +191,10 @@ nonempty unmanaged directory, symlinked package entries or unexpected files,
 so choose an empty directory rather than pointing it at a repository or an
 existing host configuration directory. Managed package files are refreshed;
 customize a separate copy rather than editing them. A `.due-init.lock` prevents
-concurrent apply operations. After an interrupted operation, confirm no setup
-process is active before inspecting/removing a stale lock and re-running.
+concurrent install and uninstall operations. After an interrupted operation,
+confirm no plugin command is active before inspecting/removing a stale lock and
+re-running. `.due-install.json` also records which hosts were registered against
+the directory, which decides when an uninstall may delete it.
 
 JSON output includes `status`, `plan`, `files_written`, `completed_steps`,
 `skipped_steps`, `failed_step` and `error`, with `schema_version` and `cli_version`.
@@ -208,12 +211,12 @@ re-run setup. Due does not roll back or automatically retry host operations.
 installer uses `due-local`; it does not remove an existing `due-dev` registration.
 Avoid two active copies by explicitly migrating the old registration. Inspect the current host plugin
 list, remove the old Due plugin and marketplace when no longer needed, then run
-`due init` and verify only the intended delegate skill is enabled. For Codex:
+`due plugin install` and verify only the intended delegate skill is enabled. For Codex:
 
 ```sh
 codex plugin remove due@due-dev
 codex plugin marketplace remove due-dev
-due init --host codex
+due plugin install --host codex
 ```
 
 Use the Claude plugin manager's equivalent commands for a legacy Claude setup.
@@ -282,8 +285,8 @@ For a **checkout symlink**, use the pull-and-build procedure in
 [checkout installation](#run-the-release-binary-from-the-checkout). Do not run
 `cargo install --force` in that mode.
 
-After updating the binary, refresh its managed plugin with `due init` using the
-same host and directory options.
+After updating the binary, refresh its managed plugin with `due plugin install`
+using the same host and directory options.
 
 ### Roll back the binary and plugin
 
@@ -292,27 +295,69 @@ that executable or repoint your checkout symlink to the saved build. Check
 `command -v due` and `due build-info --output json` from the environment where
 your host launches Due.
 
-Run `due init` with the restored executable and the same host and install
-directory options. It writes the plugin bundled with that build. Confirm the
+Run `due plugin install` with the restored executable and the same host and
+install directory options. It writes the plugin bundled with that build. Confirm the
 restored `due:delegate` skill in a fresh host session. This procedure restored
 both the CLI and the skill in disposable Claude Code 2.1.317 and Codex CLI
 0.165.0 configurations on macOS.
 
 ### Remove the plugin or CLI
 
-To remove the plugin, use the native host commands for your setup:
+To remove the plugin, preview and then apply the uninstall with the same host
+and directory options you installed with:
 
 ```sh
-codex plugin remove due@due-local
-codex plugin marketplace remove due-local
-claude plugin uninstall due@due-local --scope user
-claude plugin marketplace remove due-local --scope user
+due plugin uninstall --dry-run
+due plugin uninstall
+due plugin status
 ```
 
-Run only the commands for hosts you configured. Once neither host registration
-uses the managed directory, it can be removed. No `due init` uninstall command or
-background cleanup is installed. For a legacy `due-dev` registration, follow the
-[migration](#migrating-a-checkout-based-installation) instructions instead.
+For each selected host, `uninstall` reads the host's marketplace and plugin
+listings, uninstalls `due@due-local` when it is installed, and removes the
+`due-local` marketplace when it is registered at the managed directory. These
+are the host's own commands:
+
+```sh
+codex plugin remove due@due-local --json
+codex plugin marketplace remove due-local --json
+claude plugin uninstall due@due-local --json --scope user
+claude plugin marketplace remove due-local --json --scope user
+```
+
+Steps with nothing to remove are skipped, so repeating an uninstall succeeds.
+A `due-local` marketplace registered at another location is reported and left
+in place: pass that location as `--install-dir`, or remove it with the host
+commands above. A host that fails does not stop the next host; its earlier
+steps stay applied, the directory is kept, and the same command can be re-run.
+
+The managed directory is deleted once every selected host is uninstalled and
+no other host is recorded as using it. With the default of both hosts it is
+always deleted on success. With `--host claude` or `--host codex` it is kept
+while the other host is recorded in `.due-install.json`, or when that file was
+written by a Due version that did not record hosts; uninstall both hosts to
+delete it then. Only the files Due wrote are deleted, and a directory holding
+anything else is refused before any host command runs.
+
+`--dry-run` resolves the selected host executables and reads the directory's
+metadata, but starts no host process and changes nothing. The JSON report has
+`status`, `plan`, `hosts` (one `plugin` and `marketplace` outcome for each
+host: `removed`, `absent`, `failed`, `not_attempted`, or `planned` in a dry
+run), `directory` (`removed`, `kept`, `absent` or `failed`, with a `reason`),
+`files_removed`, `completed_steps`, `skipped_steps`, `failed_steps` and
+`error`. `planned` and `uninstalled` exit 0; `not_ready` and
+`partial_uninstall` exit 1; cancellation exits 130.
+
+`due plugin status` changes nothing. It runs each selected host's `plugin list`
+and `plugin marketplace list` commands and reports, for each host, a `state`
+(`installed`, `not_installed`, `unavailable` when the host CLI is not found, or
+`unknown` when the listing failed), the `version` and `enabled` values the host
+reports, and whether the marketplace is `registered` at the managed directory,
+`elsewhere` or `absent`. It also reports the managed directory's package and
+`bundled_version`, the plugin version in the running binary. It exits 0 when
+every selected host was inspected or is unavailable, and 1 otherwise.
+
+No background cleanup is installed. For a legacy `due-dev` registration, follow
+the [migration](#migrating-a-checkout-based-installation) instructions instead.
 
 To remove a Cargo-installed binary, use `cargo uninstall due-cli`. If you
 installed with `--root`, pass the same root when uninstalling. For a checkout
