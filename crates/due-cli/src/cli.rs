@@ -32,6 +32,10 @@ pub enum Command {
         after_long_help = "Configure your MCP client to launch `due mcp` with the intended working directory. See `due skills show mcp` for the tool and session lifecycle."
     )]
     Mcp(crate::mcp::McpArgs),
+    /// Open an interactive mcp-repl session with Due.
+    #[cfg(all(unix, feature = "mcp-stdio"))]
+    #[command(after_help = crate::help::SHORT, after_long_help = crate::help::REPL)]
+    Repl(crate::repl::ReplArgs),
     /// Install, remove or inspect the bundled plugin in local agent hosts.
     Plugin(crate::plugin::PluginArgs),
     /// Discover and read the guides embedded in this binary.
