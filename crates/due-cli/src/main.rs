@@ -196,6 +196,11 @@ fn render(output: Output, result: &RunResult, diagnostics: bool) -> io::Result<(
         Output::Text => {
             if let Some(invocation) = &result.invocation {
                 writeln!(stdout, "cwd: {}", invocation.cwd.display())?;
+                if let Some(env) = &invocation.env {
+                    write!(stdout, "env: ")?;
+                    serde_json::to_writer(&mut stdout, env)?;
+                    writeln!(stdout)?;
+                }
                 let args = invocation
                     .args
                     .iter()

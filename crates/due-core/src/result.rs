@@ -183,11 +183,19 @@ pub struct Usage {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct InvocationEnv {
+    pub set: std::collections::BTreeMap<String, String>,
+    pub removed: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct Invocation {
     pub binary: PathBuf,
     pub cwd: PathBuf,
     pub args: Vec<String>,
     pub stdin_bytes: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env: Option<InvocationEnv>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

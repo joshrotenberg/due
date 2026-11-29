@@ -935,3 +935,86 @@ fn oversized_timeout_is_rejected_after_overlay_without_spawning() {
         assert!(!fixture.was_spawned());
     }
 }
+
+#[test]
+fn access_is_validated_after_overlay_and_reported_in_the_plan() {
+    let fixture = Fixture::new("codex");
+    for (profile_mode, flag, expected) in [
+        (None, Some("read"), Some("read-only")),
+        (Some("edit"), None, Some("workspace-write")),
+        (Some("edit"), Some("read"), Some("read-only")),
+        (Some("invalid"), Some("edit"), Some("workspace-write")),
+        (Some("invalid"), None, None),
+    ] {
+        let mut profile = json!({"schema_version":1, "provider":"codex", "prompt":"plan"});
+        if let Some(mode) = profile_mode {
+            profile["access"] = json!(mode);
+        }
+        let mut command = fixture.command("success");
+        command
+            .args(["--request"])
+            .arg(fixture.request(&profile))
+            .args(["--dry-run", "--output", "json"])
+            .env_clear()
+            .env("CODEX_THREAD_ID", "private-marker");
+        if let Some(mode) = flag {
+            command.args(["--access", mode]);
+        }
+        let output = run(&mut command);
+        if let Some(mode) = expected {
+            let value = result(&output, 0, "planned");
+            assert_eq!(
+                value["invocation"]["env"],
+                json!({"set":{}, "removed":["CODEX_THREAD_ID"]})
+            );
+            assert!(!value.to_string().contains("private-marker"));
+            assert!(
+                value["invocation"]["args"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(format!("sandbox_mode=\"{mode}\"")))
+            );
+        } else {
+            let value = result(&output, 2, "failed");
+            assert!(
+                value["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("invalid request access:")
+            );
+        }
+    }
+}
+
+#[test]
+fn spawned_children_receive_the_planned_environment() {
+    let script = r#"#!/bin/sh
+printf '%s\n' "${CODEX_THREAD_ID-unset}" "${ANTHROPIC_MODEL-unset}" "${CLAUDE_CODE_DISABLE_AUTO_MEMORY-unset}" > "$DUE_TEST_DIR/environment"
+"#.to_owned() + include_str!("fixtures/fake-agent.sh");
+    for provider in ["claude", "codex"] {
+        for traced in [false, true] {
+            let fixture = Fixture::with_script(provider, script.as_bytes());
+            for access in [false, true] {
+                let mut command = fixture.command("success");
+                command
+                    .args(["--provider", provider, "-p", "test", "--output", "json"])
+                    .env("CODEX_THREAD_ID", "parent")
+                    .env("ANTHROPIC_MODEL", "model")
+                    .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "0");
+                if access {
+                    command.args(["--access", "read"]);
+                }
+                if traced {
+                    command.args(["--trace-file", &format!("trace-{access}.jsonl")]);
+                }
+                result(&run(&mut command), 0, "succeeded");
+                let expected = match (access, provider) {
+                    (false, _) => "parent\nmodel\n0\n",
+                    (true, "claude") => "unset\nunset\n1\n",
+                    _ => "unset\nmodel\n0\n",
+                };
+                assert_eq!(fixture.capture("environment"), expected.as_bytes());
+            }
+        }
+    }
+}

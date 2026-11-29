@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Due partial run request/profile version 1",
   "description": "Defaults for one foreground Claude Code or Codex run. Explicit CLI execution options override these fields; validate the merged invocation before execution. Output, tracing, binary, and dry-run controls stay on the CLI.",
-  "$comment": "This schema checks document shape before CLI overlay. Due also rejects duplicate keys and validates the final provider, nonempty prompt/model/resume, effort, positive duration, resume/ephemeral combination, paths and native argument conflicts after merging. An overwritten semantic value need not be valid, but bad JSON types, unknown keys and unsupported schema_version always fail. This schema does not validate provider answer-schema constraints.",
+  "$comment": "This schema checks document shape before CLI overlay. Due also rejects duplicate keys and validates the final provider, nonempty prompt/model/resume, effort, access, positive duration, resume/ephemeral combination, paths and native argument conflicts after merging. An overwritten semantic value need not be valid, but bad JSON types, unknown keys and unsupported schema_version always fail. This schema does not validate provider answer-schema constraints.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -34,6 +34,11 @@
         "null"
       ],
       "description": "Final merged effort is low, medium or high. Omitted or null keeps the provider default."
+    },
+    "access": {
+      "type": "string",
+      "enum": ["read", "edit"],
+      "description": "Apply the selected sandboxed access policy to a foreground run. Omit to use native defaults."
     },
     "cwd": {
       "type": [

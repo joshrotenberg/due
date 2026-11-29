@@ -11,7 +11,7 @@ pub mod provenance;
 pub mod result;
 pub mod types;
 
-pub use types::{Effort, Provider};
+pub use types::{Access, Effort, Provider};
 
 #[cfg(feature = "oneshot")]
 pub mod oneshot;

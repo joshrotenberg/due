@@ -22,7 +22,7 @@ fan-out or extraction patterns, read `due skills show use-cases`.
 Use stdin for longer prompts and JSON for programmatic results:
 
 ```sh
-due run --provider claude --cwd "$PWD" --stdin --output json <<'PROMPT'
+due run --provider claude --access read --cwd "$PWD" --stdin --output json <<'PROMPT'
 Read README.md and the parser implementation. Explain the main edge cases and
 relevant tests. Do not change files or delegate. Stop after diagnosis.
 PROMPT
@@ -128,6 +128,15 @@ IDs, but cannot be resumed; later disabling ephemeral mode cannot recover them.
 Due has no implicit last-session selection or private session database.
 
 ## Native permissions and options
+
+Select `--access read` to read files and run sandboxed commands, or `--access edit`
+to also allow working-directory changes. Neither mode allows network access from
+commands. Claude denies writes to Git directories. Codex relies on their location
+outside its writable roots. Git directories under the caller's `TMPDIR` are
+writable in Codex edit mode. The caller reviews and commits. Include
+required context in the prompt because the policy suppresses caller settings and
+project instruction files. Codex still loads `~/.codex/AGENTS.md`. Use
+`due run --help` for the conflicting native options and sandbox limits.
 
 By default, the worker starts with the provider's ordinary user, project and
 managed settings for the selected cwd and noninteractive mode. Leave native

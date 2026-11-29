@@ -34,6 +34,36 @@ impl Provider {
     }
 }
 
+/// Sandboxed access for a one-shot worker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Access {
+    /// Read files and run sandboxed commands.
+    Read,
+    /// Also edit files in the working directory.
+    Edit,
+}
+
+impl Access {
+    /// Shared native-independent spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Edit => "edit",
+        }
+    }
+
+    /// Parse the shared spelling, optionally ignoring ASCII case.
+    pub fn from_str(value: &str, ignore_case: bool) -> Result<Self, String> {
+        [Self::Read, Self::Edit]
+            .into_iter()
+            .find(|mode| {
+                mode.as_str() == value || (ignore_case && mode.as_str().eq_ignore_ascii_case(value))
+            })
+            .ok_or_else(|| format!("invalid access {value:?}, expected read or edit"))
+    }
+}
+
 /// Shared requested effort; native support depends on provider and model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
