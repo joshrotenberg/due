@@ -8,8 +8,7 @@ caller supplies the assignment and verifies the result.
 
 ## Install and run
 
-Build from source with Rust 1.90 or newer and a native C toolchain for the
-embedded JavaScript runtime.
+Build from source with Rust 1.90 or newer.
 
 ```sh
 git clone https://github.com/joshrotenberg/due.git
@@ -44,15 +43,16 @@ plugin setup, updates, and rollback.
 | --- | --- |
 | `due run` | Run one foreground assignment. Use `--resume ID` to continue saved native history in a later invocation. See the [CLI reference](docs/cli.md). |
 | `due mcp` | Give an MCP client multiple live workers, named profiles, follow-ups, session items, and approval handling over stdio. See the [MCP guide](crates/due-cli/embedded-skills/mcp/SKILL.md). |
-| `due rpc` | Control a single resident worker from a custom JSON-RPC stdio client. See the [wire reference](docs/rpc.md). |
-| `due script` | Supervise resident assignments, permission requests, and independent checks in JavaScript. See the [harness guide](docs/harness.md) and [runnable example](examples/harness/supervision.js). |
+| `due rpc` | Control a single resident worker from a custom JSON-RPC stdio client. Needs the `rpc` feature. See the [wire reference](docs/rpc.md). |
+| `due script` | Supervise resident assignments, permission requests, and independent checks in JavaScript. Needs the `harness` feature. See the [harness guide](docs/harness.md) and [runnable example](examples/harness/supervision.js). |
 | `due init` | Install the bundled `due:delegate` and `due:work-loop` skills in Claude Code, Codex, or both. See the [plugin setup guide](docs/install.md#install-the-bundled-plugin). |
 
-The default build includes RPC and JavaScript. To add the stdio MCP command,
-install with `cargo install --path crates/due-cli --locked --features mcp-stdio`,
-then configure the MCP client to launch `due mcp --cwd /path/to/workspace`.
-The delegate skill uses the CLI by default and can use a Due MCP server
-configured by the host operator.
+The default build includes `due run` and `due mcp`. Configure the MCP client
+to launch `due mcp --cwd /path/to/workspace`. The delegate skill uses the CLI
+by default and can use a Due MCP server configured by the host operator. To
+add `due rpc` and `due script`, install with
+`cargo install --path crates/due-cli --locked --features harness`, which also
+needs a native C toolchain for the embedded JavaScript runtime.
 
 Preview plugin setup with `due init --dry-run`. Select one host with
 `due init --host claude` or `due init --host codex`. The installed skill

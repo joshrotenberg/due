@@ -57,6 +57,8 @@ jobs:
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
+      - run: cargo clippy --locked -p due-cli --all-targets --features harness -- -D warnings
+      - run: cargo test --locked -p due-cli --features harness
       - name: Install from source and smoke-test offline commands
         shell: bash
         env:
@@ -67,14 +69,34 @@ jobs:
           cd "$RUNNER_TEMP"
           binary="$install_root/bin/due"
           PATH='' "$binary" --version
+          PATH='' "$binary" build-info --output json > due-installed-build-info.json
           PATH='' "$binary" skills list --output json > due-installed-skills.json
           PATH='' "$binary" skills show run --output json > due-installed-run-guide.json
-          PATH='' "$binary" skills show supervise --output json > due-installed-supervise-guide.json
+          PATH='' "$binary" skills show mcp --output json > due-installed-mcp-guide.json
+          PATH='' "$binary" mcp --help > /dev/null
           PATH='' "$binary" schema request > due-installed-request.schema.json
           PATH='' "$binary" schema trace-summary > due-installed-summary.schema.json
-          PATH='' "$binary" schema script-result > due-installed-script.schema.json
           : > due-empty-trace.jsonl
           PATH='' "$binary" trace summarize due-empty-trace.jsonl --output json > due-installed-summary.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          info = json.loads(Path('due-installed-build-info.json').read_text())
+          assert info['features'] == ['mcp-stdio'], info
+          PY
+      - name: Install with the harness feature and smoke-test its commands
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: |
+          install_root="$RUNNER_TEMP/due-harness-install"
+          cargo install --path crates/due-cli --locked --offline --debug --features harness --root "$install_root"
+          cd "$RUNNER_TEMP"
+          binary="$install_root/bin/due"
+          PATH='' "$binary" build-info --output json > due-harness-build-info.json
+          PATH='' "$binary" skills show supervise --output json > due-installed-supervise-guide.json
+          PATH='' "$binary" skills show rpc --output json > due-installed-rpc-guide.json
+          PATH='' "$binary" schema script-result > due-installed-script.schema.json
           PATH='' "$binary" rpc < /dev/null > due-empty-rpc.jsonl
           cat > due-installed-workflow.js <<'JS'
           Due.run(async scope => {
@@ -96,6 +118,8 @@ jobs:
           assert receipt['settled'] and receipt['exit_code'] == 0
           assert not receipt['forced_kill']
           assert not Path('due-empty-rpc.jsonl').read_bytes()
+          info = json.loads(Path('due-harness-build-info.json').read_text())
+          assert info['features'] == ['core', 'harness', 'mcp-stdio', 'rpc'], info
           PY
   compatibility:
     strategy:
@@ -126,8 +150,10 @@ jobs:
       - run: cargo test --locked --manifest-path examples/rpc-languages/Cargo.toml --test native -- --ignored
         env:
           DUE_RPC_BINARY: ${{ github.workspace }}/target/debug/due
-      - run: cargo clippy --locked -p due-cli --all-targets --no-default-features --features mcp-stdio -- -D warnings
-      - run: cargo test --locked -p due-cli --no-default-features --features mcp-stdio --test mcp --test skills --test build_info
+      - run: cargo clippy --locked -p due-cli --all-targets --no-default-features --features harness -- -D warnings
+      - run: cargo test --locked -p due-cli --no-default-features --features harness --test script --test provenance --test contracts --test skills --test build_info
+      - run: cargo clippy --locked -p due-cli --all-targets -- -D warnings
+      - run: cargo test --locked -p due-cli --test mcp --test skills --test build_info
       - name: Smoke-test installed MCP command
         shell: bash
         env:
@@ -135,14 +161,14 @@ jobs:
         run: |
           install_root=$(mktemp -d "$RUNNER_TEMP/due-mcp-install.XXXXXX")
           trap 'rm -rf "$install_root"' EXIT
-          cargo install --path crates/due-cli --locked --offline --debug --no-default-features --features mcp-stdio --root "$install_root"
+          cargo install --path crates/due-cli --locked --offline --debug --root "$install_root"
           binary="$install_root/bin/due"
           (
             cd "$install_root"
             PATH='' "$binary" mcp --help
             PATH='' "$binary" skills show mcp
           )
-          DUE_MCP_TEST_BINARY="$binary" cargo test --locked -p due-cli --no-default-features --features mcp-stdio --test mcp
+          DUE_MCP_TEST_BINARY="$binary" cargo test --locked -p due-cli --test mcp
   msrv:
     runs-on: ubuntu-latest
     steps:
@@ -153,4 +179,6 @@ jobs:
       - run: cargo check --locked -p due-cli --no-default-features
       - run: cargo check --locked -p due-cli --no-default-features --features core
       - run: cargo check --locked -p due-cli --no-default-features --features rpc
-      - run: cargo check --locked -p due-cli --no-default-features --features mcp-stdio
+      - run: cargo check --locked -p due-cli
+      - run: cargo check --locked -p due-cli --no-default-features --features harness
+      - run: cargo check --locked -p due-cli --features harness
