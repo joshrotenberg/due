@@ -82,6 +82,23 @@ It follows the [Agent Plugins package format](https://agent-plugins.org/plugin-a
 The package does not install Due or a provider and does not change the caller's
 authorization. See [install.md](install.md) for installation steps.
 
+## `due mcp`
+
+`due mcp` serves tools over stdio. Use `due skills show mcp` for client setup
+and tool arguments.
+
+| Tools | Use |
+| --- | --- |
+| `run` | Run one turn with an access level and return its result. |
+| `spawn`, `follow_up` | Start a resident worker or send it another turn. |
+| `inspect`, `wait`, `read_items` | Observe resident runs and read their item journals. |
+| `interrupt`, `respond` | Stop a resident run or answer a pending provider interaction. |
+| `release_run`, `release_session` | Free resident run or session slots after collecting results. |
+| `session_list`, `session_show`, `session_last`, `session_wait` | Read or observe local sessions, including sessions Due did not start. |
+
+With `--profiles`, the server exposes only the nine resident tools and
+`spawn` selects a named worker from the catalog.
+
 ## Build dependencies
 
 Due uses wrapper versions with passthrough support

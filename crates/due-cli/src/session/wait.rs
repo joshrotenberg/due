@@ -4,11 +4,10 @@
 //! The answer goes to stdout as recorded and the closing lines go to stderr.
 
 use std::process::ExitCode;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use clap::Args;
-use due_session::{Machine, Roots, SessionFile, TurnEnd, Wait, Waited};
-use serde_json::{Value, json};
+use due_session::{Machine, Roots, TurnEnd, Wait, json};
 
 use crate::cli::Output;
 
@@ -31,35 +30,6 @@ fn parse_timeout(text: &str) -> Result<Duration, String> {
         return Err("duration exceeds this platform's scheduling range".to_owned());
     }
     Ok(duration)
-}
-
-fn iso(at: Option<i64>) -> Option<String> {
-    at.map(|at| super::sessions::iso(UNIX_EPOCH + Duration::from_millis(at.max(0) as u64)))
-}
-
-/// To a tenth of a second.
-fn tenths(time: Duration) -> f64 {
-    (time.as_secs_f64() * 10.0).round() / 10.0
-}
-
-fn object(file: &SessionFile, done: &Waited, waited: Duration) -> Value {
-    let turn = done.turn.as_ref();
-    json!({
-        "outcome": "ok",
-        "session_id": file.id,
-        "provider": file.provider.name(),
-        "end": done.end.name(),
-        // Only a turn that ended has an answer.
-        "text": turn
-            .filter(|_| done.end == TurnEnd::Ended)
-            .and_then(|turn| turn.answer.as_deref()),
-        "from": turn.and_then(|turn| turn.from.as_ref()).map(|from| from.name()),
-        "started_at": iso(turn.and_then(|turn| turn.started)),
-        "ended_at": iso(turn.and_then(|turn| turn.ended)),
-        "took_s": turn.and_then(|turn| turn.took_s).map(|took| took.round() as i64),
-        "waited": done.waited,
-        "waited_s": tenths(waited),
-    })
 }
 
 pub fn run(args: &WaitArgs, output: Output) -> ExitCode {
@@ -91,7 +61,7 @@ pub fn run(args: &WaitArgs, output: Output) -> ExitCode {
         Ok(done) => done,
         Err(error) => return stopped("wait", &unread(&file, &error), output),
     };
-    let result = object(&file, &done, began.elapsed());
+    let result = json::wait(&file, &done, began.elapsed());
     if output == Output::Json {
         println!("{result}");
     } else {
@@ -106,16 +76,5 @@ pub fn run(args: &WaitArgs, output: Output) -> ExitCode {
         TurnEnd::Ended => ExitCode::SUCCESS,
         TurnEnd::Open => ExitCode::from(124),
         _ => ExitCode::from(1),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_wait_is_reported_to_a_tenth_of_a_second() {
-        assert_eq!(tenths(Duration::from_millis(3449)), 3.4);
-        assert_eq!(tenths(Duration::from_millis(40)), 0.0);
     }
 }

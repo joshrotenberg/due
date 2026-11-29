@@ -139,7 +139,7 @@ fn line(event: &Event, offset: i64, now: Option<SystemTime>) -> Option<String> {
 
 /// A time on a record as ISO 8601 in UTC.
 fn iso(at: Option<i64>) -> Option<String> {
-    at.map(|at| super::sessions::iso(UNIX_EPOCH + Duration::from_millis(at.max(0) as u64)))
+    at.map(|at| due_session::json::iso(UNIX_EPOCH + Duration::from_millis(at.max(0) as u64)))
 }
 
 fn object(event: &Event) -> Option<Value> {
