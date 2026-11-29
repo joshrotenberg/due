@@ -1,4 +1,10 @@
-//! Package and install the local Due delegate plugin.
+//! Package, install, inspect and remove the local Due delegate plugin.
+
+mod inspect;
+mod remove;
+
+pub use inspect::{HostStatus, PackageStatus, StatusOptions, StatusReport, status};
+pub use remove::{DirectoryOutcome, HostRemoval, UninstallOptions, UninstallReport, uninstall};
 
 use std::{
     fs::{self, OpenOptions},
@@ -16,6 +22,7 @@ use tokio::io::AsyncReadExt;
 const MARKER: &str = ".due-install.json";
 const LOCK: &str = ".due-init.lock";
 const MARKETPLACE: &str = "due-local";
+const PLUGIN_ID: &str = "due@due-local";
 const MANIFEST: &str = include_str!("../../../plugin/due/plugin.json");
 const SKILL: &[u8] = include_bytes!("../../../plugin/due/skills/delegate/SKILL.md");
 const WORK_LOOP_SKILL: &[u8] = include_bytes!("../../../plugin/due/skills/work-loop/SKILL.md");
@@ -24,7 +31,7 @@ const MAX_OUTPUT: u64 = 64 * 1024;
 const KILLED_OUTPUT_GRACE: Duration = Duration::from_secs(1);
 
 /// Native hosts whose local plugin registration is managed by the installer.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Host {
     /// Claude Code and Codex.
     Both,
@@ -66,9 +73,13 @@ pub enum Action {
     Install,
     /// Refresh an installed delegate plugin.
     Update,
+    /// Uninstall the delegate plugin.
+    Uninstall,
+    /// Remove the managed local marketplace registration.
+    RemoveMarketplace,
 }
 
-/// One native command in the installation plan.
+/// One native command in an installation, removal or inspection plan.
 #[derive(Debug, Clone, Serialize)]
 pub struct HostCommand {
     /// Role of this step.
@@ -87,8 +98,9 @@ pub struct Plan {
     ready: bool,
     /// Managed marketplace directory.
     pub install_dir: PathBuf,
-    binary: PathBuf,
-    /// Planned file paths.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    binary: Option<PathBuf>,
+    /// Files the plan writes, or removes for an uninstall.
     pub files: Vec<PathBuf>,
     /// Candidate native commands in execution order.
     pub commands: Vec<HostCommand>,
@@ -137,6 +149,77 @@ struct Metadata {
     format_version: u32,
     managed_by: String,
     cli_version: String,
+    /// Hosts whose registration uses this directory. Absent in metadata
+    /// written before host tracking, where the users are unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hosts: Option<Vec<String>>,
+}
+
+/// Host and path selection shared by install, uninstall and status.
+struct Selection<'a> {
+    host: Host,
+    install_dir: Option<&'a Path>,
+    claude_bin: Option<&'a Path>,
+    codex_bin: Option<&'a Path>,
+}
+
+/// A selected host and the executable its commands would start.
+struct ResolvedHost {
+    name: &'static str,
+    executable: PathBuf,
+    available: bool,
+}
+
+impl ResolvedHost {
+    fn command(&self, action: Action, args: &[&str]) -> HostCommand {
+        HostCommand {
+            action,
+            host: self.name.into(),
+            executable: self.executable.clone(),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        }
+    }
+}
+
+/// Resolves the selected hosts' executables without starting them.
+fn resolve_hosts(selection: &Selection) -> Result<Vec<ResolvedHost>> {
+    let mut hosts = Vec::new();
+    for (name, override_bin) in [
+        ("claude", selection.claude_bin),
+        ("codex", selection.codex_bin),
+    ] {
+        if !matches!(
+            (selection.host, name),
+            (Host::Both, _) | (Host::Claude, "claude") | (Host::Codex, "codex")
+        ) {
+            continue;
+        }
+        let requested = override_bin.unwrap_or(Path::new(name));
+        if requested.to_str().is_none() {
+            return Err("host executable path must be valid UTF-8".into());
+        }
+        let (executable, available) = match which::which(requested) {
+            Ok(path) => (fs::canonicalize(path).map_err(|e| e.to_string())?, true),
+            Err(_) => (requested.to_owned(), false),
+        };
+        if executable.to_str().is_none() {
+            return Err("resolved host executable path must be valid UTF-8".into());
+        }
+        hosts.push(ResolvedHost {
+            name,
+            executable,
+            available,
+        });
+    }
+    Ok(hosts)
+}
+
+fn unavailable(host: &ResolvedHost) -> String {
+    format!(
+        "{} CLI is unavailable: {}; install it or select --host",
+        host.name,
+        host.executable.display()
+    )
 }
 
 type Result<T> = std::result::Result<T, String>;
@@ -217,8 +300,8 @@ fn absolute(path: &Path) -> Result<PathBuf> {
     Ok(normalized)
 }
 
-fn directory(args: &InstallOptions) -> Result<PathBuf> {
-    if let Some(path) = &args.install_dir {
+fn directory(install_dir: Option<&Path>) -> Result<PathBuf> {
+    if let Some(path) = install_dir {
         return absolute(path);
     }
     if let Some(path) = std::env::var_os("XDG_DATA_HOME").filter(|p| !p.is_empty()) {
@@ -268,6 +351,18 @@ fn validate_tree(root: &Path, locked: bool) -> Result<()> {
     {
         return Ok(());
     }
+    read_metadata(root)?;
+    let mut allowed: Vec<_> = package()
+        .into_iter()
+        .map(|(name, _)| root.join(name))
+        .collect();
+    allowed.extend([marker, root.join(LOCK)]);
+    validate_entries(root, &allowed)
+}
+
+/// Reads the marker of a nonempty managed directory, refusing anything else.
+fn read_metadata(root: &Path) -> Result<Metadata> {
+    let marker = root.join(MARKER);
     regular(&marker).map_err(|_| {
         format!(
             "refusing unmanaged install directory {}; choose an empty directory",
@@ -285,12 +380,19 @@ fn validate_tree(root: &Path, locked: bool) -> Result<()> {
     if bytes.len() > 16 * 1024 || metadata.format_version != 1 || metadata.managed_by != "due" {
         return Err("unrecognized Due install metadata".into());
     }
-    let mut allowed: Vec<_> = package()
-        .into_iter()
-        .map(|(name, _)| root.join(name))
-        .collect();
-    allowed.extend([marker, root.join(LOCK)]);
-    validate_entries(root, &allowed)
+    Ok(metadata)
+}
+
+fn write_metadata(root: &Path, cli_version: &str, hosts: &Option<Vec<String>>) -> Result<()> {
+    atomic_write(
+        &root.join(MARKER),
+        &json_bytes(&Metadata {
+            format_version: 1,
+            managed_by: "due".into(),
+            cli_version: cli_version.into(),
+            hosts: hosts.clone(),
+        }),
+    )
 }
 
 fn validate_entries(dir: &Path, files: &[PathBuf]) -> Result<()> {
@@ -317,7 +419,7 @@ fn validate_entries(dir: &Path, files: &[PathBuf]) -> Result<()> {
 }
 
 fn plan(args: &InstallOptions) -> Result<Plan> {
-    let root = directory(args)?;
+    let root = directory(args.install_dir.as_deref())?;
     let current_binary = args.due_binary.clone();
     if current_binary.to_str().is_none() {
         return Err("current executable path must be valid UTF-8".into());
@@ -325,7 +427,7 @@ fn plan(args: &InstallOptions) -> Result<Plan> {
     let mut plan = Plan {
         ready: true,
         install_dir: root.clone(),
-        binary: current_binary,
+        binary: Some(current_binary),
         files: package()
             .iter()
             .map(|(name, _)| root.join(name))
@@ -337,39 +439,26 @@ fn plan(args: &InstallOptions) -> Result<Plan> {
     if let Err(error) = validate_tree(&root, false) {
         plan.issues.push(error);
     }
-    for (name, override_bin) in [("claude", &args.claude_bin), ("codex", &args.codex_bin)] {
-        if !matches!(
-            (args.host, name),
-            (Host::Both, _) | (Host::Claude, "claude") | (Host::Codex, "codex")
-        ) {
-            continue;
+    let selection = Selection {
+        host: args.host,
+        install_dir: args.install_dir.as_deref(),
+        claude_bin: args.claude_bin.as_deref(),
+        codex_bin: args.codex_bin.as_deref(),
+    };
+    for host in resolve_hosts(&selection)? {
+        if !host.available {
+            plan.issues.push(unavailable(&host));
         }
-        let requested = override_bin.as_deref().unwrap_or(Path::new(name));
-        if requested.to_str().is_none() {
-            return Err("host executable path must be valid UTF-8".into());
-        }
-        let binary = match which::which(requested) {
-            Ok(path) => fs::canonicalize(path).map_err(|e| e.to_string())?,
-            Err(_) => {
-                plan.issues.push(format!(
-                    "{name} CLI is unavailable: {}; install it or select --host",
-                    requested.display()
-                ));
-                requested.to_owned()
-            }
-        };
-        if binary.to_str().is_none() {
-            return Err("resolved host executable path must be valid UTF-8".into());
-        }
+        let claude = host.name == "claude";
         let root_text = root.to_str().expect("validated UTF-8");
         let mut add = vec!["plugin", "marketplace", "add", root_text, "--json"];
         let mut install = vec![
             "plugin",
-            if name == "claude" { "install" } else { "add" },
-            "due@due-local",
+            if claude { "install" } else { "add" },
+            PLUGIN_ID,
             "--json",
         ];
-        if name == "claude" {
+        if claude {
             add.extend(["--scope", "user"]);
             install.extend(["--scope", "user"]);
         }
@@ -380,30 +469,18 @@ fn plan(args: &InstallOptions) -> Result<Plan> {
             ),
             (Action::AddMarketplace, add),
         ];
-        if name == "claude" {
+        if claude {
             steps.push((Action::InspectPlugins, vec!["plugin", "list", "--json"]));
         }
         steps.push((Action::Install, install));
-        if name == "claude" {
+        if claude {
             steps.push((
                 Action::Update,
-                vec![
-                    "plugin",
-                    "update",
-                    "due@due-local",
-                    "--scope",
-                    "user",
-                    "--json",
-                ],
+                vec!["plugin", "update", PLUGIN_ID, "--scope", "user", "--json"],
             ));
         }
         for (action, args) in steps {
-            plan.commands.push(HostCommand {
-                action,
-                host: name.into(),
-                executable: binary.clone(),
-                args: args.into_iter().map(str::to_owned).collect(),
-            });
+            plan.commands.push(host.command(action, &args));
         }
     }
     plan.ready = plan.issues.is_empty();
@@ -426,31 +503,41 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn materialize(plan: &Plan, cli_version: &str, written: &mut Vec<PathBuf>) -> Result<InstallLock> {
-    validate_tree(&plan.install_dir, false)?;
-    fs::create_dir_all(&plan.install_dir).map_err(|e| e.to_string())?;
-    let lock_path = plan.install_dir.join(LOCK);
+fn acquire_lock(root: &Path) -> Result<InstallLock> {
+    let lock_path = root.join(LOCK);
     OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&lock_path)
         .map_err(|e| {
             format!(
-                "cannot acquire install lock {}: {e}; an active or interrupted init may own it",
+                "cannot acquire install lock {}: {e}; an active or interrupted plugin command may own it",
                 lock_path.display()
             )
         })?;
-    let lock = InstallLock(lock_path);
+    Ok(InstallLock(lock_path))
+}
+
+/// Writes the package under the install lock and returns the hosts recorded
+/// as using the directory before this run.
+fn materialize(
+    plan: &Plan,
+    cli_version: &str,
+    written: &mut Vec<PathBuf>,
+) -> Result<(InstallLock, Option<Vec<String>>)> {
+    validate_tree(&plan.install_dir, false)?;
+    fs::create_dir_all(&plan.install_dir).map_err(|e| e.to_string())?;
+    let lock = acquire_lock(&plan.install_dir)?;
     validate_tree(&plan.install_dir, true)?;
     let marker = plan.install_dir.join(MARKER);
-    atomic_write(
-        &marker,
-        &json_bytes(&Metadata {
-            format_version: 1,
-            managed_by: "due".into(),
-            cli_version: cli_version.into(),
-        }),
-    )?;
+    // A first install knows its users; an existing marker without the field
+    // predates host tracking and stays unknown until both hosts are installed.
+    let hosts = if marker.try_exists().map_err(|e| e.to_string())? {
+        read_metadata(&plan.install_dir)?.hosts
+    } else {
+        Some(Vec::new())
+    };
+    write_metadata(&plan.install_dir, cli_version, &hosts)?;
     written.push(marker);
     for (name, bytes) in package() {
         validate_tree(&plan.install_dir, true)?;
@@ -458,7 +545,7 @@ fn materialize(plan: &Plan, cli_version: &str, written: &mut Vec<PathBuf>) -> Re
         atomic_write(&path, &bytes)?;
         written.push(path);
     }
-    Ok(lock)
+    Ok((lock, hosts))
 }
 
 async fn bounded_output(
@@ -548,7 +635,7 @@ async fn run_host(
             result.success = status.success();
             result.exit_code = status.code();
             if !result.success {
-                result.error = Some("native plugin registration failed".into());
+                result.error = Some("native plugin command failed".into());
             }
         }
         failure => {
@@ -570,12 +657,12 @@ async fn run_host(
             .await;
             result.error = Some(match failure {
                 Some(Err(_)) => {
-                    format!("native setup command exceeded {} seconds", limit.as_secs())
+                    format!("native plugin command exceeded {} seconds", limit.as_secs())
                 }
                 Some(Ok(Err(error))) => error.to_string(),
                 None => {
                     result.cancelled = true;
-                    "native setup interrupted; partial effects remain".into()
+                    "native plugin command interrupted; partial effects remain".into()
                 }
                 _ => unreachable!(),
             });
@@ -592,11 +679,39 @@ async fn run_host(
     result
 }
 
+/// The `due-local` marketplace as one host lists it.
+struct Registration {
+    /// Local root the host recorded for the marketplace.
+    path: PathBuf,
+    /// Whether that root is the managed directory.
+    managed: bool,
+}
+
+/// Resolves a path through its nearest existing ancestor, so a location that
+/// has been deleted still compares equal to the same location spelled through a symlink.
+fn resolved(path: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut current = path;
+    loop {
+        if let Ok(real) = fs::canonicalize(current) {
+            return rest.iter().rev().fold(real, |base, part| base.join(part));
+        }
+        match (current.parent(), current.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_owned());
+                current = parent;
+            }
+            _ => return path.to_owned(),
+        }
+    }
+}
+
 // Apply inspects only native CLI JSON; dry-run never starts even these read-only commands.
-fn registered(step: &Step, root: &Path) -> Result<bool> {
+fn registration(step: &Step, root: &Path) -> Result<Option<Registration>> {
     let value: Value = serde_json::from_str(&step.stdout)
         .map_err(|_| "native marketplace listing was not JSON".to_owned())?;
-    let entries = if step.command.host == "claude" {
+    let claude = step.command.host == "claude";
+    let entries = if claude {
         value.as_array()
     } else {
         value.get("marketplaces").and_then(Value::as_array)
@@ -607,40 +722,75 @@ fn registered(step: &Step, root: &Path) -> Result<bool> {
         .filter(|v| v["name"] == MARKETPLACE)
         .collect();
     if entries.is_empty() {
-        return Ok(false);
+        return Ok(None);
     }
     if entries.len() != 1 {
         return Err(
-            "multiple due-local marketplaces; resolve the host registration before re-running init"
+            "multiple due-local marketplaces; resolve the host registration with its plugin commands first"
                 .into(),
         );
     }
     let entry = entries[0];
-    let path = entry[if step.command.host == "claude" {
-        "path"
-    } else {
-        "root"
-    }]
-    .as_str()
-    .ok_or_else(|| "due-local marketplace has no local root".to_owned())?;
-    if step.command.host == "claude" && entry["source"] != "directory" {
+    let path = entry[if claude { "path" } else { "root" }]
+        .as_str()
+        .ok_or_else(|| "due-local marketplace has no local root".to_owned())?;
+    if claude && entry["source"] != "directory" {
         return Err("due-local already names a different marketplace source".into());
     }
-    if fs::canonicalize(path).ok() != Some(fs::canonicalize(root).map_err(|e| e.to_string())?) {
-        return Err("due-local is registered at another location; inspect or remove that native marketplace before re-running init".into());
-    }
-    Ok(true)
+    Ok(Some(Registration {
+        path: PathBuf::from(path),
+        managed: resolved(Path::new(path)) == resolved(root),
+    }))
 }
 
-fn claude_installed(step: &Step) -> Result<bool> {
+/// Whether the managed marketplace is registered, refusing one at another location.
+fn registered(step: &Step, root: &Path) -> Result<bool> {
+    match registration(step, root)? {
+        None => Ok(false),
+        Some(found) if found.managed => Ok(true),
+        Some(found) => Err(format!(
+            "due-local is registered at another location ({}); pass it as --install-dir or remove that native marketplace first",
+            found.path.display()
+        )),
+    }
+}
+
+/// The delegate plugin as one host lists it.
+struct Installed {
+    version: Option<String>,
+    enabled: Option<bool>,
+}
+
+fn installed(step: &Step) -> Result<Option<Installed>> {
     let value: Value = serde_json::from_str(&step.stdout)
         .map_err(|_| "native plugin listing was not JSON".to_owned())?;
-    let entries = value
-        .as_array()
-        .ok_or_else(|| "unsupported native plugin listing format".to_owned())?;
-    Ok(entries
-        .iter()
-        .any(|entry| entry["id"] == "due@due-local" && entry["scope"] == "user"))
+    let entry = if step.command.host == "claude" {
+        value
+            .as_array()
+            .ok_or_else(|| "unsupported native plugin listing format".to_owned())?
+            .iter()
+            .find(|entry| entry["id"] == PLUGIN_ID && entry["scope"] == "user")
+    } else {
+        value
+            .get("installed")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "unsupported native plugin listing format".to_owned())?
+            .iter()
+            .find(|entry| entry["pluginId"] == PLUGIN_ID && entry["installed"] != false)
+    };
+    Ok(entry.map(|entry| Installed {
+        version: entry["version"].as_str().map(str::to_owned),
+        enabled: entry["enabled"].as_bool(),
+    }))
+}
+
+/// Arguments for the read-only plugin listing of one host.
+fn list_plugins(host: &ResolvedHost) -> Vec<&'static str> {
+    if host.name == "claude" {
+        vec!["plugin", "list", "--json"]
+    } else {
+        vec!["plugin", "list", "--marketplace", MARKETPLACE, "--json"]
+    }
 }
 
 impl Report {
@@ -696,8 +846,8 @@ where
         }
     };
     tokio::pin!(cancel);
-    let _lock = match materialize(plan, &args.cli_version, &mut report.files_written) {
-        Ok(lock) => lock,
+    let (_lock, mut users) = match materialize(plan, &args.cli_version, &mut report.files_written) {
+        Ok(prepared) => prepared,
         Err(error) => {
             report.status = "partial_install";
             report.error = Some(error);
@@ -706,40 +856,61 @@ where
     };
     let mut marketplace_present = false;
     let mut plugin_present = false;
-    for command in &plan.commands {
+    for (index, command) in plan.commands.iter().enumerate() {
         if (command.action == Action::AddMarketplace && marketplace_present)
             || (command.host == "claude" && command.action == Action::Install && plugin_present)
             || (command.action == Action::Update && !plugin_present)
         {
             report.skipped_steps.push(command.clone());
+        } else {
+            let mut step = run_host(command, HOST_TIMEOUT, cancel.as_mut()).await;
+            if step.success {
+                let observation = match command.action {
+                    Action::InspectMarketplace => registered(&step, &plan.install_dir)
+                        .map(|present| marketplace_present = present),
+                    Action::InspectPlugins => {
+                        installed(&step).map(|found| plugin_present = found.is_some())
+                    }
+                    _ => Ok(()),
+                };
+                if let Err(error) = observation {
+                    step.success = false;
+                    step.error = Some(error);
+                }
+            }
+            if !step.success {
+                report.status = if step.cancelled {
+                    "cancelled"
+                } else {
+                    "partial_install"
+                };
+                report.error = Some("Package files and earlier successful host steps remain applied. Inspect the failed step before re-running the install; host policy and credentials were not changed by Due.".into());
+                report.failed_step = Some(step);
+                return report;
+            }
+            report.completed_steps.push(step);
+        }
+        // Past the last command of a host, its registration is complete.
+        let last = index + 1 == plan.commands.len();
+        if !last && plan.commands[index + 1].host == command.host {
             continue;
         }
-        let mut step = run_host(command, HOST_TIMEOUT, cancel.as_mut()).await;
-        if step.success {
-            let observation = match command.action {
-                Action::InspectMarketplace => registered(&step, &plan.install_dir)
-                    .map(|present| marketplace_present = present),
-                Action::InspectPlugins => {
-                    claude_installed(&step).map(|present| plugin_present = present)
-                }
-                _ => Ok(()),
-            };
-            if let Err(error) = observation {
-                step.success = false;
-                step.error = Some(error);
+        marketplace_present = false;
+        plugin_present = false;
+        match &mut users {
+            Some(known) if known.contains(&command.host) => continue,
+            Some(known) => known.push(command.host.clone()),
+            // Metadata without host tracking becomes known once both hosts are installed.
+            None if last && args.host == Host::Both => {
+                users = Some(vec!["claude".into(), "codex".into()]);
             }
+            None => continue,
         }
-        if !step.success {
-            report.status = if step.cancelled {
-                "cancelled"
-            } else {
-                "partial_install"
-            };
-            report.error = Some("Package files and earlier successful host steps remain applied. Inspect the failed step before re-running init; host policy and credentials were not changed by Due.".into());
-            report.failed_step = Some(step);
+        if let Err(error) = write_metadata(&plan.install_dir, &args.cli_version, &users) {
+            report.status = "partial_install";
+            report.error = Some(format!("record host registration: {error}"));
             return report;
         }
-        report.completed_steps.push(step);
     }
     report.status = "installed";
     report
@@ -804,6 +975,46 @@ mod tests {
         assert!(
             source == packaged,
             "a packaged file differs from its source"
+        );
+    }
+
+    /// A registration recorded through a symlink still names the managed
+    /// directory, including after that directory has been deleted.
+    #[test]
+    fn locations_compare_through_symlinks_before_and_after_deletion() {
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().join("real");
+        fs::create_dir(&real).unwrap();
+        let link = temp.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let listing = |path: &Path| Step {
+            command: HostCommand {
+                action: Action::InspectMarketplace,
+                host: "codex".into(),
+                executable: "codex".into(),
+                args: Vec::new(),
+            },
+            success: true,
+            cancelled: false,
+            exit_code: Some(0),
+            stdout: json!({"marketplaces": [{"name": MARKETPLACE, "root": path}]}).to_string(),
+            stderr: String::new(),
+            stdout_truncated: false,
+            stderr_truncated: false,
+            error: None,
+        };
+        let managed = real.join("due");
+        fs::create_dir(&managed).unwrap();
+        let through_link = link.join("due");
+        assert!(registered(&listing(&through_link), &managed).unwrap());
+        fs::remove_dir(&managed).unwrap();
+        assert!(registered(&listing(&through_link), &managed).unwrap());
+        let error = registered(&listing(&real.join("other")), &managed).unwrap_err();
+        assert!(error.contains("another location"), "{error}");
+        assert!(
+            registration(&listing(&through_link), &managed)
+                .unwrap()
+                .is_some()
         );
     }
 

@@ -26,7 +26,7 @@ pub fn overview() -> String {
         "    due skills show mcp                  Configure an MCP client and manage workers\n",
     );
     text.push_str(
-        "    due schema request                  Export the request JSON Schema\n    due build-info --output json        Report this binary's revision and features\n    due run --help                      Examples and options for a command\n\nSETUP\n    due init --dry-run                   Preview local plugin setup\n    due init                            Register the bundled plugin in both hosts\n  Due must be on PATH. Install and authenticate Claude Code or Codex separately.\n  Guides, schemas and help work without a provider or source checkout.\n\nRESULTS\n  Due owns execution and process cleanup; the caller owns the assignment, native\n  permission policy, independent acceptance checks and authorized follow-ups.\n  A successful worker turn does not establish that its changes were accepted.\n  Run answers/results use stdout; progress and diagnostics use stderr.\n  Read a command's --help for its output, timeout and exit-code contract.",
+        "    due schema request                  Export the request JSON Schema\n    due build-info --output json        Report this binary's revision and features\n    due run --help                      Examples and options for a command\n\nSETUP\n    due plugin install --dry-run        Preview local plugin setup\n    due plugin install                  Register the bundled plugin in both hosts\n    due plugin status                   Report where the plugin is installed\n  Due must be on PATH. Install and authenticate Claude Code or Codex separately.\n  Guides, schemas and help work without a provider or source checkout.\n\nRESULTS\n  Due owns execution and process cleanup; the caller owns the assignment, native\n  permission policy, independent acceptance checks and authorized follow-ups.\n  A successful worker turn does not establish that its changes were accepted.\n  Run answers/results use stdout; progress and diagnostics use stderr.\n  Read a command's --help for its output, timeout and exit-code contract.",
     );
     text
 }
@@ -235,11 +235,33 @@ OUTPUT
   Unknown names exit 2; JSON mode returns a versioned error document.
   Help and guides describe this binary's supported commands and contracts."#;
 
-pub const INIT: &str = r#"GETTING STARTED
-  due init --dry-run                    Preview the default setup for both hosts
-  due init --host claude --dry-run --output json
-  due init --host claude                Install/update only Claude Code's plugin
-  due init --host codex                 Install/update only Codex's plugin
+pub const PLUGIN: &str = r#"GETTING STARTED
+  due plugin install --dry-run          Preview the default setup for both hosts
+  due plugin install                    Install or update the plugin in both hosts
+  due plugin status                     Report where the plugin is installed
+  due plugin uninstall --dry-run        Preview removal from both hosts
+  due plugin uninstall                  Remove the plugin and its package
+
+SCOPE
+  The plugin is the delegate and work-loop skills embedded in this binary. The
+  commands manage a local package and its registration through each selected
+  host CLI. They do not install or remove Due or provider binaries, manage
+  credentials, or start a model turn.
+  --host both|claude|codex selects hosts; the default is both.
+  --install-dir, --claude-bin and --codex-bin apply to every subcommand. Use the
+  same values for install, status and uninstall.
+
+LEARN MORE
+  due plugin install --help            Setup, preview and recovery
+  due plugin uninstall --help          What removal changes and keeps
+  due plugin status --help             Fields and exit codes of the report
+  due skills show overview             Setup, discovery and troubleshooting"#;
+
+pub const PLUGIN_INSTALL: &str = r#"GETTING STARTED
+  due plugin install --dry-run          Preview the default setup for both hosts
+  due plugin install --host claude --dry-run --output json
+  due plugin install --host claude      Install/update only Claude Code's plugin
+  due plugin install --host codex       Install/update only Codex's plugin
 
 WHAT SETUP DOES
   The binary embeds a small delegate skill and portable/native manifests.
@@ -266,8 +288,75 @@ OUTPUT AND EXIT CODES
   2: argument error. Setup starts no model work.
 
 LEARN MORE
+  due plugin status                    Check the result in each host
+  due plugin uninstall --help          Remove the plugin and its package
   due skills show overview             Setup, discovery and troubleshooting
   due -h                               Check commands in this installed build"#;
+
+pub const PLUGIN_UNINSTALL: &str = r#"GETTING STARTED
+  due plugin uninstall --dry-run        Preview removal from both hosts
+  due plugin uninstall                  Remove from both hosts and delete the package
+  due plugin uninstall --host codex     Remove only Codex's plugin
+  due plugin uninstall --dry-run --output json
+
+WHAT REMOVAL DOES
+  For each selected host, Due reads the host's marketplace and plugin listings,
+  uninstalls due@due-local when it is installed, and removes the due-local
+  marketplace when it is registered at the managed directory. Steps that have
+  nothing to remove are skipped, so a repeated uninstall succeeds.
+  A due-local marketplace registered at another location is reported and left
+  alone; pass that location as --install-dir or remove it with the host CLI.
+  The managed directory is deleted once every selected host is uninstalled and
+  no other host is recorded as using it. Only files Due wrote are deleted; a
+  directory with unexpected entries is refused. With one host selected, the
+  directory is kept while the other host is recorded as using it, or when its
+  metadata does not record its hosts; uninstall both hosts to remove it.
+  The due executable, provider CLIs, credentials and other plugins are untouched.
+
+PREVIEW AND RECOVERY
+  --dry-run reads local metadata and resolves selected host executables; it
+  changes nothing and starts no host process, so host outcomes read "planned".
+  A host that fails does not stop the next host. Earlier successful steps stay
+  applied and the directory is kept. Inspect hosts, failed_steps and error,
+  then rerun the same uninstall.
+
+OUTPUT AND EXIT CODES
+  Text is a removal summary; --output json returns one versioned removal report
+  with a result for each host and for the directory.
+  0: planned/uninstalled; 1: not ready or partial uninstall; 130: cancelled;
+  2: argument error. Removal starts no model work.
+
+LEARN MORE
+  due plugin status                    Confirm what remains in each host
+  due plugin install --help            Install the plugin again"#;
+
+pub const PLUGIN_STATUS: &str = r#"GETTING STARTED
+  due plugin status                     Inspect both hosts
+  due plugin status --host claude       Inspect only Claude Code
+  due plugin status --output json       One versioned report
+
+WHAT STATUS REPORTS
+  For each selected host: whether due@due-local is installed, the version and
+  enabled state the host reports, and whether the due-local marketplace is
+  registered at the managed directory, elsewhere, or absent.
+  For the managed directory: whether the package is present, its plugin
+  version, and the Due version that wrote it. bundled_version is the plugin
+  version in this binary; a host on another version needs `due plugin install`.
+  A selected host whose CLI is not found is reported as unavailable.
+
+READ-ONLY
+  Status runs only each host's `plugin list` and `plugin marketplace list`
+  commands, writes no file and changes no registration. It starts no model work
+  and does not verify skill discovery in a host session.
+
+OUTPUT AND EXIT CODES
+  Text is a summary; --output json returns one versioned status report.
+  0: every selected host was inspected or is unavailable; 1: a host could not
+  be inspected or the paths are invalid; 130: cancelled; 2: argument error.
+
+LEARN MORE
+  due plugin install --help            Install or refresh the plugin
+  due plugin uninstall --help          Remove the plugin and its package"#;
 
 pub const SCHEMA: &str = r#"EXAMPLES
   due schema request > worker.schema.json

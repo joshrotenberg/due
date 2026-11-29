@@ -2,9 +2,9 @@ mod build_info;
 mod cli;
 mod contracts;
 mod help;
-mod init;
 #[cfg(feature = "mcp-stdio")]
 mod mcp;
+mod plugin;
 mod request;
 use due::result;
 #[cfg(feature = "rpc")]
@@ -41,7 +41,7 @@ async fn main() -> ExitCode {
         Command::Run(run) => run_command(*run).await,
         #[cfg(feature = "mcp-stdio")]
         Command::Mcp(args) => mcp::execute(args).await,
-        Command::Init(args) => init::execute(args).await,
+        Command::Plugin(args) => plugin::execute(args).await,
         Command::Skills(args) => skills::execute(&args),
         Command::Schema(args) => contracts::execute(&args),
         Command::Trace(args) => trace_summary::execute(&args),
