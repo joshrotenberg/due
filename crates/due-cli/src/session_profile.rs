@@ -6,7 +6,6 @@ use serde::{Deserialize, Deserializer};
 
 use crate::request::Request;
 use due::session::OpenOptions;
-use due::types::{Effort, Provider};
 
 const MAX_PROFILE_BYTES: u64 = 1024 * 1024;
 
@@ -93,26 +92,27 @@ impl OpenInput {
             .provider
             .or(profile.provider)
             .ok_or("provider is required after merging request and session.open options")?;
-        let provider = Provider::from_str(&provider, false)
+        let provider = provider
+            .parse()
             .map_err(|error| format!("invalid provider: {error}"))?;
         let effort = self
             .effort
             .or(profile.effort)
-            .map(|value| Effort::from_str(&value, false))
+            .as_deref()
+            .map(str::parse)
             .transpose()
             .map_err(|error| format!("invalid effort: {error}"))?;
-        Ok(OpenOptions {
-            provider,
-            model: self.model.or(profile.model),
-            effort,
-            cwd: self.cwd.or(profile.cwd),
-            binary: self.binary,
-            resume: self.resume.or(profile.resume),
-            ephemeral: self.ephemeral.unwrap_or(profile.ephemeral),
-            stream: self.stream.unwrap_or(false),
-            timeout: self.timeout.or(profile.timeout),
-            native_args: self.native_args.unwrap_or(profile.native_args),
-        })
+        let mut options = OpenOptions::new(provider);
+        options.model = self.model.or(profile.model);
+        options.effort = effort;
+        options.cwd = self.cwd.or(profile.cwd);
+        options.binary = self.binary;
+        options.resume = self.resume.or(profile.resume);
+        options.ephemeral = self.ephemeral.unwrap_or(profile.ephemeral);
+        options.stream = self.stream.unwrap_or(false);
+        options.timeout = self.timeout.or(profile.timeout);
+        options.native_args = self.native_args.unwrap_or(profile.native_args);
+        Ok(options)
     }
 }
 

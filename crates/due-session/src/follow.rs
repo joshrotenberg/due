@@ -16,11 +16,15 @@ use crate::{Counts, Event, SessionFile};
 
 /// What a follower hands back.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Item {
+    /// A decoded event from the session file.
     Event(Event),
     /// A turn is open and nothing has been written for `idle`.
     Quiet {
+        /// Time since the last observed activity.
         idle: Duration,
+        /// Number of the turn that is still open.
         turn: usize,
     },
 }

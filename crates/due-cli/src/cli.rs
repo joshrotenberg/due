@@ -235,37 +235,36 @@ pub struct RunArgs {
 
 impl RunArgs {
     pub fn execution_options(&self) -> due_core::oneshot::RunOptions {
-        due_core::oneshot::RunOptions {
-            provider: self.provider,
-            model: self.model.clone(),
-            effort: self.effort,
-            access: self.access,
-            cwd: self.cwd.clone(),
-            timeout: self.timeout,
-            schema: self.schema.clone(),
-            resume: self.resume.clone(),
-            resume_check: self.resume_check,
-            ephemeral: self.ephemeral,
-            dry_run: self.dry_run,
-            binary: self.binary.clone(),
-            native_args: self.native_args.clone(),
-        }
+        let mut options = due_core::oneshot::RunOptions::new(self.provider);
+        options.model = self.model.clone();
+        options.effort = self.effort;
+        options.access = self.access;
+        options.cwd = self.cwd.clone();
+        options.timeout = self.timeout;
+        options.schema = self.schema.clone();
+        options.resume = self.resume.clone();
+        options.resume_check = self.resume_check;
+        options.ephemeral = self.ephemeral;
+        options.dry_run = self.dry_run;
+        options.binary = self.binary.clone();
+        options.native_args = self.native_args.clone();
+        options
     }
 }
 
 fn provider_parser() -> impl clap::builder::TypedValueParser<Value = Provider> {
     use clap::builder::TypedValueParser;
     clap::builder::PossibleValuesParser::new(["claude", "codex"])
-        .map(|value| Provider::from_str(&value, false).expect("validated provider"))
+        .map(|value| value.parse().expect("validated provider"))
 }
 fn access_parser() -> impl clap::builder::TypedValueParser<Value = Access> {
     use clap::builder::TypedValueParser;
     clap::builder::PossibleValuesParser::new(["read", "edit"])
-        .map(|value| Access::from_str(&value, false).expect("validated access"))
+        .map(|value| value.parse().expect("validated access"))
 }
 
 fn effort_parser() -> impl clap::builder::TypedValueParser<Value = Effort> {
     use clap::builder::TypedValueParser;
     clap::builder::PossibleValuesParser::new(["low", "medium", "high"])
-        .map(|value| Effort::from_str(&value, false).expect("validated effort"))
+        .map(|value| value.parse().expect("validated effort"))
 }

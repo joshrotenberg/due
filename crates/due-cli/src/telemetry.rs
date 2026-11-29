@@ -495,10 +495,10 @@ impl TraceGuard {
         let dropped_records = self.dropped.load(Ordering::Relaxed);
         // Never touch stderr here: the writer may hold its lock while blocked.
         // Report sink health in the final JSON result without changing its status.
-        TraceSummary {
-            incomplete: !drained || self.failed.load(Ordering::Relaxed) || dropped_records > 0,
+        TraceSummary::new(
+            !drained || self.failed.load(Ordering::Relaxed) || dropped_records > 0,
             dropped_records,
-        }
+        )
     }
 }
 

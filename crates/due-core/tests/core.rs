@@ -162,21 +162,15 @@ exec /bin/bash "$DUE_SESSION_FIXTURE_DIR/native" "$@"
     }
 }
 fn engine() -> Engine {
-    Engine::new(Limits {
-        settlement_timeout: Duration::from_secs(10),
-        ..Limits::default()
-    })
-    .unwrap()
+    let mut limits = Limits::default();
+    limits.settlement_timeout = Duration::from_secs(10);
+    Engine::new(limits).unwrap()
 }
 async fn finished(engine: &Engine, run: &RunRef) -> RunSnapshot {
+    let mut options = WaitOptions::default();
+    options.timeout = Some(Duration::from_secs(15));
     let waited = engine
-        .wait(
-            std::slice::from_ref(run),
-            WaitOptions {
-                until: WaitUntil::All,
-                timeout: Some(Duration::from_secs(15)),
-            },
-        )
+        .wait(std::slice::from_ref(run), options)
         .await
         .unwrap();
     assert!(waited.condition_met, "{waited:?}");
@@ -227,12 +221,10 @@ async fn reaped(pid: i32) {
 async fn release_reclaims_both_limits_without_affecting_another_worker() {
     let claude = Fixture::new(Provider::Claude);
     let codex = Fixture::new(Provider::Codex);
-    let engine = Engine::new(Limits {
-        max_sessions: 2,
-        max_runs: 3,
-        ..Limits::default()
-    })
-    .unwrap();
+    let mut limits = Limits::default();
+    limits.max_sessions = 2;
+    limits.max_runs = 3;
+    let engine = Engine::new(limits).unwrap();
 
     let first = engine.spawn(claude.assignment("first")).await.unwrap();
     let first_snapshot = finished(&engine, &first).await;
@@ -304,12 +296,10 @@ async fn release_reclaims_both_limits_without_affecting_another_worker() {
 #[tokio::test]
 async fn release_run_reclaims_retention_and_wakes_a_grouped_wait() {
     let fixture = Fixture::new(Provider::Codex);
-    let engine = Engine::new(Limits {
-        max_sessions: 1,
-        max_runs: 2,
-        ..Limits::default()
-    })
-    .unwrap();
+    let mut limits = Limits::default();
+    limits.max_sessions = 1;
+    limits.max_runs = 2;
+    let engine = Engine::new(limits).unwrap();
     let first = engine.spawn(fixture.assignment("first")).await.unwrap();
     let snapshot = finished(&engine, &first).await;
     let session = snapshot.session;
@@ -440,12 +430,11 @@ async fn release_reserves_the_session_and_survives_a_dropped_caller() {
 #[tokio::test]
 async fn release_keeps_capacity_reserved_if_settlement_times_out() {
     let fixture = Fixture::new(Provider::Claude);
-    let engine = Engine::new(Limits {
-        max_sessions: 1,
-        max_runs: 2,
-        settlement_timeout: Duration::from_millis(100),
-    })
-    .unwrap();
+    let mut limits = Limits::default();
+    limits.max_sessions = 1;
+    limits.max_runs = 2;
+    limits.settlement_timeout = Duration::from_millis(100);
+    let engine = Engine::new(limits).unwrap();
     let run = engine.spawn(fixture.assignment("first")).await.unwrap();
     let session = finished(&engine, &run).await.session;
     let dir = fixture.directory.path();
@@ -552,31 +541,18 @@ async fn concurrent_providers_wait_any_all_and_wait_timeout_leave_siblings_runni
     let a = engine.spawn(held.assignment("hold")).await.unwrap();
     let b = engine.spawn(quick.assignment("quick")).await.unwrap();
     let refs = [a.clone(), b.clone()];
-    let any = engine
-        .wait(
-            &refs,
-            WaitOptions {
-                until: WaitUntil::Any,
-                timeout: Some(Duration::from_secs(10)),
-            },
-        )
-        .await
-        .unwrap();
+    let mut options = WaitOptions::default();
+    options.until = WaitUntil::Any;
+    options.timeout = Some(Duration::from_secs(10));
+    let any = engine.wait(&refs, options).await.unwrap();
     assert!(any.condition_met);
     assert_eq!(any.runs[1].state, RunState::Finished);
     assert_eq!(any.runs[0].run, a);
     assert_ne!(any.runs[0].state, RunState::Finished);
     running(&engine, &a).await;
-    let all = engine
-        .wait(
-            &refs,
-            WaitOptions {
-                until: WaitUntil::All,
-                timeout: Some(Duration::from_millis(20)),
-            },
-        )
-        .await
-        .unwrap();
+    options.until = WaitUntil::All;
+    options.timeout = Some(Duration::from_millis(20));
+    let all = engine.wait(&refs, options).await.unwrap();
     assert!(!all.condition_met);
     assert_eq!(engine.inspect(&a).unwrap().state, RunState::Running);
     assert_eq!(
@@ -710,16 +686,9 @@ async fn execution_deadline_is_not_a_wait_deadline_and_other_workers_survive() {
         let engine = engine();
         let first = engine.spawn(fixture.assignment("first")).await.unwrap();
         let initial = finished(&engine, &first).await;
-        let run = engine
-            .follow_up(
-                initial.session,
-                FollowUp {
-                    prompt: "hold".into(),
-                    timeout: Some(Duration::from_millis(100)),
-                },
-            )
-            .await
-            .unwrap();
+        let mut follow_up = FollowUp::new("hold");
+        follow_up.timeout = Some(Duration::from_millis(100));
+        let run = engine.follow_up(initial.session, follow_up).await.unwrap();
         let result = finished(&engine, &run).await;
         assert!(
             matches!(result.result.as_ref().unwrap().status, Status::TimedOut),
@@ -778,12 +747,10 @@ async fn unsupported_interactions_fail_explicitly_without_approval_or_harming_si
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn validation_capacity_and_foreign_handles_are_rejected_without_launching() {
     let fixture = Fixture::new(Provider::Claude);
-    let engine = Engine::new(Limits {
-        max_runs: 1,
-        max_sessions: 1,
-        ..Limits::default()
-    })
-    .unwrap();
+    let mut limits = Limits::default();
+    limits.max_runs = 1;
+    limits.max_sessions = 1;
+    let engine = Engine::new(limits).unwrap();
     let other = self::engine();
     let mut bad = fixture.assignment("valid");
     bad.worker.native_args = vec!["--resume".into(), "smuggled".into()];
@@ -955,14 +922,10 @@ fn constructing_an_engine_requires_a_runtime_and_valid_limits() {
         Engine::new(Limits::default()).err().unwrap().kind,
         ErrorKind::Runtime
     );
+    let mut limits = Limits::default();
+    limits.max_runs = 0;
     assert_eq!(
-        Engine::new(Limits {
-            max_runs: 0,
-            ..Limits::default()
-        })
-        .err()
-        .unwrap()
-        .kind,
+        Engine::new(limits).err().unwrap().kind,
         ErrorKind::InvalidInput
     );
 }
@@ -1075,10 +1038,7 @@ async fn saved_sessions_reject_ids_parsed_as_native_options() {
         let fixture = Fixture::new(provider);
         let engine = engine();
         for native_id in ["--dangerously-skip-permissions", "-c", "native\nid", " "] {
-            let saved = SavedSession {
-                native_id: native_id.into(),
-                worker: fixture.options(),
-            };
+            let saved = SavedSession::new(native_id, fixture.options());
             for error in [
                 engine
                     .follow_up(saved.clone(), FollowUp::new("continue"))
@@ -1104,10 +1064,7 @@ async fn saved_sessions_reject_ids_parsed_as_native_options() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fork_rejects_an_alias_and_retains_native_unsupported_errors() {
     let fixture = Fixture::new(Provider::Claude);
-    let invalid = SavedSession {
-        native_id: "--continue".into(),
-        worker: fixture.options(),
-    };
+    let invalid = SavedSession::new("--continue", fixture.options());
     assert_eq!(
         engine()
             .fork(invalid, FollowUp::new("branch"))
@@ -1141,10 +1098,7 @@ async fn fork_rejects_an_alias_and_retains_native_unsupported_errors() {
     ] {
         let fixture = Fixture::new(provider);
         let engine = engine();
-        let saved = SavedSession {
-            native_id: "fixture-source".into(),
-            worker: fixture.options(),
-        };
+        let saved = SavedSession::new("fixture-source", fixture.options());
         let root = fixture.directory.path();
         fs::write(root.join("history-fixture-source"), "1").unwrap();
         fs::write(root.join(mode), "").unwrap();
@@ -1270,14 +1224,10 @@ async fn hostile_limits_inputs_and_ephemeral_resume_are_rejected_before_executio
     send_sync::<Engine>();
     send_sync::<RunSnapshot>();
     let fixture = Fixture::new(Provider::Claude);
+    let mut limits = Limits::default();
+    limits.settlement_timeout = Duration::MAX;
     assert_eq!(
-        Engine::new(Limits {
-            settlement_timeout: Duration::MAX,
-            ..Limits::default()
-        })
-        .err()
-        .unwrap()
-        .kind,
+        Engine::new(limits).err().unwrap().kind,
         ErrorKind::InvalidInput
     );
     let engine = engine();
@@ -1301,10 +1251,7 @@ async fn hostile_limits_inputs_and_ephemeral_resume_are_rejected_before_executio
         engine.spawn(assignment).await.unwrap_err().kind,
         ErrorKind::InvalidInput
     );
-    let mut saved = SavedSession {
-        native_id: "id".into(),
-        worker: fixture.options(),
-    };
+    let mut saved = SavedSession::new("id", fixture.options());
     saved.worker.ephemeral = true;
     assert_eq!(
         engine
@@ -1412,11 +1359,9 @@ async fn racing_followups_admit_exactly_one_turn_for_a_session() {
 async fn shutdown_closes_idle_siblings_when_startup_is_stuck() {
     let fixture = Fixture::new(Provider::Codex);
     let idle = Fixture::new(Provider::Codex);
-    let engine = Engine::new(Limits {
-        settlement_timeout: Duration::from_millis(500),
-        ..Limits::default()
-    })
-    .unwrap();
+    let mut limits = Limits::default();
+    limits.settlement_timeout = Duration::from_millis(500);
+    let engine = Engine::new(limits).unwrap();
     let idle_run = engine.spawn(idle.assignment("finish")).await.unwrap();
     let idle_snapshot = finished(&engine, &idle_run).await;
     assert!(matches!(
@@ -2061,12 +2006,10 @@ async fn confirmed_abnormal_exit_reclaims_session_and_run_capacity() {
     for provider in [Provider::Claude, Provider::Codex] {
         let crashed = Fixture::new(provider);
         let healthy = Fixture::new(Provider::Codex);
-        let engine = Engine::new(Limits {
-            max_sessions: 2,
-            max_runs: 2,
-            ..Limits::default()
-        })
-        .unwrap();
+        let mut limits = Limits::default();
+        limits.max_sessions = 2;
+        limits.max_runs = 2;
+        let engine = Engine::new(limits).unwrap();
         let first = engine
             .spawn(crashed.assignment("native-exit-error"))
             .await

@@ -259,6 +259,8 @@ impl PushQueue {
         self.changed.notify_one();
     }
 
+    /// Wait for and remove the next queued notification.
+    /// Returns None once the queue is closed and drained.
     pub async fn next(&self) -> Option<Value> {
         loop {
             let changed = self.changed.notified();
@@ -279,6 +281,7 @@ impl PushQueue {
         }
     }
 
+    /// Stop accepting notifications and wake waiting readers.
     pub fn close(&self) {
         self.pending.lock().unwrap().closed = true;
         self.changed.notify_waiters();

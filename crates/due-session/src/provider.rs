@@ -7,13 +7,17 @@ use std::str::FromStr;
 /// The CLI a session belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Provider {
+    /// Claude Code.
     Claude,
+    /// Codex.
     Codex,
 }
 
 impl Provider {
+    /// Providers whose local session files can be read.
     pub const ALL: [Provider; 2] = [Provider::Claude, Provider::Codex];
 
+    /// Return the provider's lowercase CLI name.
     pub fn name(self) -> &'static str {
         match self {
             Provider::Claude => "claude",
@@ -24,7 +28,11 @@ impl Provider {
 
 /// A name that is neither `claude` nor `codex`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UnknownProvider(pub String);
+#[non_exhaustive]
+pub struct UnknownProvider(
+    /// Input that did not match a provider name.
+    pub String,
+);
 
 impl fmt::Display for UnknownProvider {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

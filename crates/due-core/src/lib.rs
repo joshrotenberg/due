@@ -3,6 +3,45 @@
 //! The default `resident` feature provides an asynchronous engine. Disabling it
 //! leaves the shared provider and result types available. Enable `oneshot` to
 //! execute individual foreground turns through the native wrappers.
+//!
+//! Run a single turn on a Tokio runtime with I/O and time enabled.
+//!
+//! ```no_run
+//! # #[cfg(feature = "oneshot")]
+//! # {
+//! use std::{future::pending, sync::Arc};
+//! use due_core::{Provider, oneshot::{RunOptions, execute}};
+//!
+//! # async fn run() {
+//! let options = RunOptions::new(Provider::Claude);
+//! let result = execute(&options, "Summarize the project.", Arc::new(()), pending()).await;
+//! println!("{:?}: {}", result.status, result.text);
+//! # }
+//! # }
+//! ```
+//!
+//! Keep a resident worker under an engine, then shut down to settle it.
+//!
+//! ```no_run
+//! # #[cfg(feature = "resident")]
+//! # {
+//! use due_core::{Assignment, Engine, Limits, Provider, WaitOptions, WorkerOptions};
+//!
+//! # async fn run() -> Result<(), due_core::Error> {
+//! let engine = Engine::new(Limits::default())?;
+//! let worker = WorkerOptions::new(Provider::Codex, ".");
+//! let run = engine.spawn(Assignment::new(worker, "Summarize the project.")).await?;
+//! let done = engine.wait(&[run], WaitOptions::default()).await?;
+//! if let Some(result) = &done.runs[0].result {
+//!     println!("{}", result.text);
+//! }
+//! engine.shutdown().await?;
+//! # Ok(())
+//! # }
+//! # }
+//! ```
+
+#![warn(missing_docs)]
 
 #[doc(hidden)]
 pub mod diagnostics;
