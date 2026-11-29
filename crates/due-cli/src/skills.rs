@@ -25,9 +25,15 @@ const SKILLS: &[Skill] = &[
         description: "Configure a stdio MCP client to start Due workers, follow up, read session items, and reply to approvals.",
         content: include_str!("../embedded-skills/mcp/SKILL.md"),
     },
+    #[cfg(feature = "mcp-stdio")]
+    Skill {
+        name: "repl",
+        description: "Use Due's MCP tools interactively or run a single command with mcp-repl.",
+        content: include_str!("../embedded-skills/repl/SKILL.md"),
+    },
     Skill {
         name: "overview",
-        description: "Choose between Due's one-shot run, MCP and raw RPC interfaces, get started offline, discover installed help and guides, and troubleshoot or report problems.",
+        description: "Choose an interface, including REPL, MCP, and raw RPC in builds that provide them. Get started offline, find installed help and guides, and troubleshoot or report problems.",
         content: include_str!("../embedded-skills/overview/SKILL.md"),
     },
     Skill {
