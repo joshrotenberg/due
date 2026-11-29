@@ -11,6 +11,9 @@ pub fn overview() -> String {
     #[cfg(feature = "mcp-stdio")]
     text.push_str("  mcp       Serve multiple workers to one MCP client over stdio.\n");
     text.push_str(
+        "  session   List, inspect, follow and wait on local Claude Code and Codex sessions.\n",
+    );
+    text.push_str(
         "\nPROFILES\n  Reuse JSON defaults, then supply the assignment separately:\n    printf '%s\\n' '{\"schema_version\":1,\"provider\":\"claude\"}' > worker.json\n    due run --request worker.json -p 'Review the parser.' --dry-run --output json\n    due skills show profiles\n\nDISCOVER OFFLINE\n    due skills list --output json        List guides in this installed build\n    due skills show overview             Choose a workflow and get started\n    due skills show use-cases            Decide whether Due fits; pick a pattern\n    due skills show run                  Prepare and verify one-shot assignments\n    due skills show contracts            Interpret results and structured answers\n    due skills show observe              Monitor and summarize progress\n",
     );
     #[cfg(feature = "rpc")]
@@ -24,6 +27,45 @@ pub fn overview() -> String {
     );
     text
 }
+
+pub const SESSION: &str = r#"EXAMPLES
+  due session list --here -n 10
+  due session show 019ac2f4 --output json
+  due session last -n 3 --steps 019ac2f4
+  due session follow --replay -v session.jsonl
+  due session wait --timeout 30s 019ac2f4
+
+FIND A SESSION
+  A pilot session is a provider TUI run inside tmux by the pilot tool from
+  the agent-rungs experiment.
+  List pilot sessions first, then up to 20 other sessions written in the last
+  24 hours, newest first. The -n limit counts only other sessions.
+  Use --here to filter by working directory and --all to include every
+  session file. Show accepts a full ID, a unique prefix, or a session file.
+  It prints the same columns as list.
+
+READ HISTORY AND LIVE TURNS
+  Last prints one turn by default. Select message kinds with --types
+  prompt,answer,note,tool. History from last redacts recognized secrets unless
+  you pass --no-redact. Other session commands print content as recorded.
+  Follow prints answers to stdout and events to stderr in text mode.
+  A live follow waits for the file of a possible ID to appear. During an
+  open turn, --quiet-after SECS reports silence every SECS seconds (default 30).
+  Use --once --from BYTES with the file size before a prompt to wait for its
+  answer. Replay accepts multiple files or IDs and prints one summary per file.
+  Wait prints the answer of the open turn when it ends, or the last turn's
+  answer immediately if none is open. Use --timeout 0s to check once without
+  waiting. A duration outside the platform's scheduling range exits 2.
+
+OUTPUT AND EXIT CODES
+  --output json prints JSON objects on stdout. Live follow uses JSON lines.
+  0 means success. 1 means failure, including interrupted or lost turns in
+  wait and interrupted turns in follow --once. 2 means an argument error.
+  3 means a lookup found no matching ID or found an ambiguous ID.
+  124 means wait timed out on an open turn.
+
+LEARN MORE
+  due skills show session"#;
 
 pub const RUN: &str = r#"GETTING STARTED
   One invocation executes one foreground provider turn:
@@ -182,6 +224,7 @@ GUIDES
   profiles    JSON configuration, overrides, native options and path resolution
   contracts   Structured answers and one-shot result/error semantics
   observe     Progress traces, cancellation and offline summaries
+  session     Local session history and live turns
   Other guides depend on build features; use the installed catalog to discover
   guidance for RPC and MCP when available.
 

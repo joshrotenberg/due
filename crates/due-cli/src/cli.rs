@@ -19,6 +19,8 @@ pub struct Cli {
 pub enum Command {
     /// Run one assignment, optionally continuing a saved native session.
     Run(Box<RunCommand>),
+    /// Read local Claude Code and Codex sessions.
+    Session(crate::session::SessionArgs),
     /// Host a resident session over JSON-RPC stdio for a custom client.
     #[cfg(feature = "rpc")]
     #[command(after_help = crate::help::SHORT, after_long_help = crate::help::RPC)]

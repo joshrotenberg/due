@@ -9,8 +9,7 @@ mod request;
 use due::result;
 #[cfg(feature = "rpc")]
 mod rpc;
-#[cfg(feature = "rpc")]
-use due::session;
+mod session;
 #[cfg(feature = "rpc")]
 mod session_profile;
 mod skills;
@@ -35,6 +34,7 @@ async fn main() -> ExitCode {
         #[cfg(feature = "rpc")]
         Command::Rpc => rpc::execute().await,
         Command::Run(run) => run_command(*run).await,
+        Command::Session(args) => session::execute(&args),
         #[cfg(feature = "mcp-stdio")]
         Command::Mcp(args) => mcp::execute(args).await,
         Command::Plugin(args) => plugin::execute(args).await,

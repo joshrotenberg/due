@@ -60,6 +60,11 @@ const SKILLS: &[Skill] = &[
         description: "Observe a Due run through content-limited progress traces while preserving final results and detecting trace loss.",
         content: include_str!("../embedded-skills/observe/SKILL.md"),
     },
+    Skill {
+        name: "session",
+        description: "List, inspect, follow, and wait on local Claude Code and Codex sessions.",
+        content: include_str!("../embedded-skills/session/SKILL.md"),
+    },
     #[cfg(feature = "rpc")]
     Skill {
         name: "rpc",
