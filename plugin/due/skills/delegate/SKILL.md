@@ -41,7 +41,7 @@ Discover what the installed build offers.
 ```sh
 due -h                          # Short help: commands available in this build
 due --help                      # Long help: examples and cross-references
-due COMMAND --help              # Options for run, script, rpc, skills, ...
+due COMMAND --help              # Options for run, mcp, rpc, skills, ...
 due skills list --output json   # Guides installed with this binary
 due skills show NAME            # One guide; start with: due skills show overview
 ```

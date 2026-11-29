@@ -10,7 +10,7 @@
 //! example an input a committed `include_str!` was waiting for) would not
 //! rerun them. The cost is that each `cargo build` or `cargo test` recompiles
 //! and relinks this package's own targets (the `due` binary and its test
-//! binaries); dependency crates, including `due-harness`, stay fresh.
+//! binaries); dependency crates stay fresh.
 
 #[path = "build/git_identity.rs"]
 mod git_identity;

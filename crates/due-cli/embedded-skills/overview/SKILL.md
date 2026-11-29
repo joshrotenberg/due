@@ -1,6 +1,6 @@
 ---
 name: overview
-description: Choose between Due's one-shot run, resident script and raw RPC modes, get started offline, discover installed help and guides, and troubleshoot or report problems.
+description: Choose between Due's one-shot run, MCP and raw RPC interfaces, get started offline, discover installed help and guides, and troubleshoot or report problems.
 ---
 
 # Due overview
@@ -21,18 +21,18 @@ Builds can be reduced, so confirm before relying on a command:
 ```sh
 due -h                          # Short help: the commands in this build
 due --help                      # Long help: examples and cross-references
-due COMMAND --help              # Options for one command (run, script, rpc, plugin, ...)
+due COMMAND --help              # Options for one command (run, mcp, rpc, plugin, ...)
 due skills                      # Guide names and descriptions
 due skills list --output json   # Same catalog for automated selection
 due skills show NAME            # One complete guide
 due skills show NAME --output json
-due schema request              # Also: result, trace, trace-summary, script-result
+due schema request              # Also: result, trace, trace-summary
 ```
 
 `-h` is the compact reference; `--help` adds examples and detail. A command or
 guide missing from `due -h` or `due skills` is not available in this build. In
-particular `rpc` and `script` (and the `supervise` and `rpc` guides) depend on how
-Due was built. Do not guess flags: read `due COMMAND --help`.
+particular, `mcp` and `rpc` and their guides depend on how Due was built.
+Do not guess flags: read `due COMMAND --help`.
 
 Guides in the full catalog:
 
@@ -42,11 +42,11 @@ Guides in the full catalog:
 | `use-cases` | Decide whether Due fits a task and pick a pattern, with one provider or two |
 | `work-loop` | Carry out an order larger than one assignment through several workers |
 | `run` | Run one bounded turn, resume it, verify the effects |
-| `profiles` | Write a JSON profile and reuse it across run, script and RPC |
+| `profiles` | Write a JSON profile and reuse it across run and RPC |
 | `contracts` | Interpret the result envelope, typed errors and exit codes |
 | `observe` | Watch a `due run` through content-limited traces |
-| `rpc` | Write a raw stdio JSON-RPC client (when `due rpc` exists) |
-| `supervise` | Supervise several turns with embedded JavaScript (when `due script` exists) |
+| `mcp` | Configure a stdio MCP client to manage workers (requires `mcp-stdio`, enabled by default) |
+| `rpc` | Write a raw stdio JSON-RPC client (requires the opt-in `rpc` feature) |
 
 Load only what the task needs.
 
@@ -56,13 +56,13 @@ Load only what the task needs.
 | --- | --- |
 | One bounded task, one answer | `due run` (`due skills show run`) |
 | Follow-up using saved native context, separate processes | `due run --resume ID` |
-| Several turns in one worker, live items, permission decisions, interruption, independent verify and revise | `due script` (`due skills show supervise`) |
-| Your own program drives a resident session in any language | `due rpc` (`due skills show rpc`) |
+| An MCP client starts workers, follows up, reads items, or replies to approvals | `due mcp` (guide `mcp`) |
+| Your own program drives a resident session in any language | `due rpc` with the opt-in `rpc` feature (`due skills show rpc`) |
 
 Choose the mode that fits the assignment. A resident session supports ongoing
-observation and caller-owned follow-up decisions. `due run` is one foreground invocation; the
-caller and the OS own concurrency, scheduling and retries. `due script` and
-`due rpc` hold one session and one active turn per Due process.
+observation and caller-owned follow-up decisions. `due run` is one foreground
+invocation; the caller and the OS own concurrency, scheduling and retries.
+`due rpc` holds one session and one active turn per Due process.
 
 Due is useful with either provider alone; a fresh session of the same provider
 is a valid independent reviewer. For patterns such as review and revise,
@@ -135,9 +135,9 @@ and execution settings.
 } | due run --request "$profile" --cwd "$workspace" --stdin --output json
 ```
 
-Compose the same prompt in a resident client. Pass it to `worker.turn(prompt)`
-in a script, the `prompt` field of RPC `turn.start`, or the `prompt` field of
-MCP `spawn`. On a follow-up, state any changed instructions in the new prompt.
+Compose the same prompt in a resident client. Pass it to the `prompt` field of
+RPC `turn.start` or the `prompt` field of MCP `spawn`. On a follow-up, state any
+changed instructions in the new prompt.
 See `due skills show profiles` for execution settings.
 
 ## Troubleshooting
@@ -161,8 +161,8 @@ changes.
 | Resume fails | Wrong provider, wrong workspace, or a session that was ephemeral |
 
 Exit codes for `due run`: 0 success or plan, 1 execution failure, 2 invalid
-input, 124 timeout, 127 missing executable, 130 cancellation. `due script` uses
-0, 1 and 2 only. See `due skills show contracts`.
+input, 124 timeout, 127 missing executable, 130 cancellation. See
+`due skills show contracts`.
 
 ## Report a Due problem
 

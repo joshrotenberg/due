@@ -5,15 +5,12 @@ description: Request structured answers with Due and interpret its result envelo
 
 # Use the result contract
 
-This guide covers `due run`. The JavaScript harness has a separate
-`due schema script-result` envelope and the `supervise` guide when `due script`
-is in your build (`due -h`). Do not interpret a script's acceptance data as a
-native turn result, or apply one-shot timeout/cancellation exit codes to
-`due script`. Raw `due rpc` has no envelope or exit-code contract per turn: each
-resident turn's `turn_finished` result uses the vocabulary below (`status`,
-`text`, `session_id`, `error`, `usage`), with `run_id` set to the Due turn ID, and
-RPC-level errors are JSON-RPC codes (`due skills show rpc`). Use
-`due skills show profiles` for request/profile files shared across all three.
+This guide covers `due run`. Raw `due rpc` has no envelope or exit-code
+contract per turn: each resident turn's `turn_finished` result uses the
+vocabulary below (`status`, `text`, `session_id`, `error`, `usage`), with
+`run_id` set to the Due turn ID, and RPC-level errors are JSON-RPC codes
+(`due skills show rpc`). Use `due skills show profiles` for the request and
+profile files shared by `due run` and `due rpc`.
 
 `due schema request`, `due schema result`, and `due schema trace` export the
 installed contracts as JSON Schema without a provider or network.
@@ -118,9 +115,9 @@ validate constraints, convert incompatible schemas, repair answers, or retry.
   each; oversized IDs are omitted whole and `truncated` marks either limit.
   Several IDs can be reported, so do not select one as the effective model.
   Empty means unknown, not that no model ran. This same field appears on RPC
-  turn results and the results JavaScript returns. Observations reset each turn,
-  survive failures when available, and do not modify raw RPC items. Missing
-  native metadata, including metadata discarded by a wrapper error, stays unknown.
+  turn results. Observations reset each turn, survive failures when available,
+  and do not modify raw RPC items. Missing native metadata, including metadata
+  discarded by a wrapper error, stays unknown.
 - `usage` holds nullable native counters; cache accounting differs by provider.
   Do not infer missing totals. `cost_usd` is available Claude cost, otherwise null.
 - `duration_ms` includes Due input, setup, execution, and cleanup time.

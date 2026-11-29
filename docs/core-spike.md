@@ -42,11 +42,10 @@ The crate's features select its execution model:
 
 The two features are independent, and you can enable both. The CLI declares
 only `oneshot` on its direct `due-core` dependency, which its foreground
-command uses. Its opt-in `harness` feature enables `rpc`, which enables
-`core` (`due-core/resident`). The default `mcp-stdio` feature reaches the
-resident engine through `due-mcp`, so a default CLI build compiles both. The
-crate's minimum Rust version is 1.90. To serve workers to an MCP client,
-depend on `due-mcp`
+command uses. Its opt-in `rpc` feature enables `core` (`due-core/resident`).
+The default `mcp-stdio` feature reaches the resident engine through `due-mcp`,
+so a default CLI build compiles both. The crate's minimum Rust version is 1.90.
+To serve workers to an MCP client, depend on `due-mcp`
 from the same repository or run `due mcp`. The `due` executable includes that
 command in its default build, through the `mcp-stdio` feature.
 
@@ -73,10 +72,9 @@ The `due-cli` package builds the `due` executable. Its foreground command
 uses `due_core::oneshot::execute` for native option validation, process
 execution, and result normalization. The CLI resolves its inputs, renders
 the result, and translates observer callbacks into its trace format. Its
-`core` feature enables `due-core/resident`, and `rpc` and `harness` build on
-that feature. The current single-session RPC command uses the hidden
-compatibility export. Profiles, command parsing, and wire schemas live
-in the application.
+`core` feature enables `due-core/resident`, and `rpc` builds on that feature.
+The current single-session RPC command uses the hidden compatibility export.
+Profiles, command parsing, and wire schemas live in the application.
 
 The [comparison example](../examples/core-compare) is a second executable
 that depends on `due-core` and Tokio. It runs the same prompt in independent
@@ -164,8 +162,8 @@ rejects the operation yields a failed run with its diagnostic.
 A fork copies conversation context. Workspace files and side effects are shared
 when both workers use the same workspace. For independent review, start a fresh
 worker and pass the issue, diff, and verification evidence. The core API owns
-forking in this slice. The foreground CLI, RPC and JavaScript adapters retain
-their existing session operations.
+forking in this slice. The foreground CLI and RPC retain their existing session
+operations.
 
 `wait` returns snapshots in requested order. `Any` includes already-completed
 runs; `All` requires every requested run to finish. A zero wait budget polls;
@@ -342,7 +340,7 @@ Darwin native opens are serialized across cooperating engine instances until
 wrapper initialization completes, avoiding concurrent core-owned pipe setup.
 Active turns execute concurrently. This boundary does not protect unrelated
 process spawns by an embedding application and does not claim to solve every
-historical #19 case. The paused harness fix is not pulled into this branch.
+historical #19 case.
 
 ## Verification
 
@@ -356,7 +354,7 @@ reused native request IDs, dropped/duplicate response futures, independent full-
 readers, replay/retention/closure, explicit reject mode, capacity/validation, sibling isolation, native failure between
 turns and confirmed PID reaping. Cleanup failures remain separate and sticky.
 
-The existing CLI/RPC/harness suites remain regression coverage. CI adds the
+The existing CLI and RPC suites remain regression coverage. CI adds the
 core-only build/test combination on Linux and macOS and a Rust 1.90 core-only
 check. Local fake-provider success is not evidence of every real native version,
 approval policy or platform. No dependencies or wrapper revisions are upgraded.

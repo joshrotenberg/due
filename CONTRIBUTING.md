@@ -1,11 +1,10 @@
 # Contributing
 
-Due is open for development. The supported direction is one-shot execution,
-resident JSON-RPC sessions, and a JavaScript harness that composes bounded
-assignments above that protocol. Preserve existing `due run` behavior and versioned
-contracts. Rust owns provider/process lifecycle and limits; caller scripts own
-assignment composition and independent acceptance checks. Do not move a policy
-loop into the RPC server.
+Due is open for development. It supports one-shot execution, resident workers
+over MCP, and opt-in JSON-RPC sessions. Preserve existing `due run` behavior
+and versioned contracts. Rust owns provider/process lifecycle and limits. Caller
+scripts own assignment composition and independent acceptance checks. Do not
+move a policy loop into the RPC server.
 
 ## Workspace layout
 
@@ -18,7 +17,6 @@ select features and optional dependencies for their own targets.
 | `crates/due-cli` | The `due` binary, build identity, embedded guides and schemas, and CLI integration tests. |
 | `crates/due-core` | Provider execution, resident session lifecycle, and result contracts. |
 | `crates/due-mcp` | The MCP adapter over the resident core. |
-| `crates/due-harness` | The embedded JavaScript workflow runtime. |
 | `crates/due-plugin` | Managed plugin setup and native host registration. |
 | `plugin/due` | Source plugin assets for the repository marketplace and managed installer. |
 | `docs`, `examples`, `scripts` | Reference material, runnable consumers, and repository tooling. |
@@ -30,15 +28,13 @@ it. The workspace shares the root lockfile and target directory.
 ## Checks and feature combinations
 
 Normal builds ship the stdio MCP adapter through the default `mcp-stdio`
-feature. RPC and the JavaScript harness are the opt-in `rpc` and `harness`
-features, and `--no-default-features` gives the foreground CLI alone; test the
-feature combinations when changing gated code. Lua remains in the separate
-historical comparison. The workspace test command does not build the opt-in
-features, so run their suites explicitly:
+feature. Raw RPC uses the opt-in `rpc` feature. Use `--no-default-features`
+for the foreground CLI alone. Test the feature combinations when changing
+gated code. The workspace test command omits RPC, so run its suite explicitly:
 
 ```sh
-cargo clippy --locked -p due-cli --all-targets --features harness -- -D warnings
-cargo test --locked -p due-cli --features harness
+cargo clippy --locked -p due-cli --all-targets --features rpc -- -D warnings
+cargo test --locked -p due-cli --features rpc
 ```
 
 Exercise the MCP library and CLI entry points with fake providers:
@@ -72,7 +68,8 @@ repairing an existing checkout build without updating the installation.
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
-cargo test --locked -p due-cli --features harness
+cargo clippy --locked -p due-cli --all-targets --features rpc -- -D warnings
+cargo test --locked -p due-cli --features rpc
 cargo +1.90 check --locked
 cargo build --release --locked
 ```
@@ -80,16 +77,8 @@ cargo build --release --locked
 Tests use fake providers and do not need model credentials. Real provider runs
 consume the caller's account resources and can mutate files; use them only for an
 authorized, bounded task in a disposable workspace and retain the result/trace.
-Each `due run` invocation owns one foreground turn; each RPC or script process
-owns its resident session. The caller owns orchestration and independent verification.
-
-The optional [JavaScript session comparison](examples/session-harness/README.md)
-uses one scoped API over CLI resume and resident RPC. Its offline tests use
-fake Due peers and do not invoke models:
-
-```sh
-node --test examples/session-harness/*.test.mjs
-```
+Each `due run` invocation owns one foreground turn. Each RPC process owns one
+resident session. The caller owns orchestration and independent verification.
 
 The optional [Node caller example](examples/node-caller/README.md) has separate
 offline lifecycle and answer-validation tests. Run them with Node 22 or later:
@@ -135,11 +124,6 @@ because the version alone does not distinguish local builds.
 CI covers macOS/Linux and checks Rust 1.90. Any untested platform or native CLI
 behavior should be identified in the report rather than inferred from a green
 fake-provider test.
-
-The [historical Lua/JavaScript comparison](examples/rpc-languages/README.md) has
-its own lockfile and fixtures. It shares the production Rust/JavaScript runtime;
-validate its nested manifest separately when changing that boundary. New product
-examples and guidance should target `due script`, not the comparison runner.
 
 Help uses progressive disclosure: `-h` is the concise command/option reference;
 `--help` adds workflow examples and contracts. Keep command help in `crates/due-cli/src/help.rs`

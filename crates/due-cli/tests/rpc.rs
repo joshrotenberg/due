@@ -5,7 +5,8 @@ use std::{
     collections::BTreeMap,
     fs,
     io::{BufRead, BufReader, Read, Write},
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{PermissionsExt, symlink},
+    path::Path,
     process::{Child, ChildStdin, Command, Stdio},
     sync::{
         Arc, Mutex,
@@ -70,15 +71,24 @@ impl Client {
         })
     }
 
-    fn with_stderr(early: bool, stderr: impl FnOnce(&std::path::Path) -> Stdio) -> Self {
+    fn with_stderr(early: bool, stderr: impl FnOnce(&Path) -> Stdio) -> Self {
+        Self::with_fixture(early, stderr, |binary| {
+            fs::write(
+                binary,
+                include_bytes!("../../due-core/tests/fixtures/session-agent.sh"),
+            )
+            .unwrap();
+            fs::set_permissions(binary, fs::Permissions::from_mode(0o755)).unwrap();
+        })
+    }
+
+    fn with_fixture(
+        early: bool,
+        stderr: impl FnOnce(&Path) -> Stdio,
+        prepare: impl FnOnce(&Path),
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let binary = dir.path().join("provider");
-        fs::write(
-            &binary,
-            include_bytes!("../../due-core/tests/fixtures/session-agent.sh"),
-        )
-        .unwrap();
-        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+        prepare(&dir.path().join("provider"));
         let mut child = spawn_rpc(
             Command::new(env!("CARGO_BIN_EXE_due"))
                 .arg("rpc")
@@ -355,6 +365,143 @@ impl Drop for Client {
                 libc::kill(pid, libc::SIGKILL);
             }
         }
+    }
+}
+
+fn provenance_client() -> Client {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/provenance-agent.py");
+    Client::with_fixture(
+        false,
+        |_| Stdio::inherit(),
+        |binary| {
+            symlink(fixture, binary).unwrap();
+        },
+    )
+}
+
+#[test]
+fn provenance_survives_resident_interrupt_and_resets_next_turn() {
+    let mut client = provenance_client();
+    let binary = client.dir.path().join("provider");
+    let opened = client.ok(
+        "session.open",
+        json!({
+            "provider":"claude", "binary":binary, "model":"alias",
+            "effort":"high", "timeout":"5s", "stream":true
+        }),
+    );
+    let session = opened["session_id"].as_str().unwrap();
+    let held = client.start(session, "hold");
+    let observed = client.pushed_until(|item| {
+        let event = &item["data"]["event"];
+        item["kind"] == "native"
+            && event["type"] == "assistant"
+            && event["message"]["model"] == "held-native"
+    });
+    assert_eq!(observed["session_id"], session);
+    assert_eq!(observed["turn_id"], held);
+    let ack = client.ok(
+        "turn.interrupt",
+        json!({"session_id":session,"turn_id":held}),
+    );
+    assert_eq!(ack["interrupt_requested"], true);
+    let cancelled = client.finished(session, &held);
+    assert_eq!(cancelled["run_id"], held);
+    assert_eq!(cancelled["status"], "cancelled");
+    assert_eq!(cancelled["error"]["kind"], "cancelled");
+    assert_eq!(cancelled["text"], "partial");
+    assert_eq!(
+        cancelled["provenance"]["reported"],
+        json!({"models":["held-native"],"effort":null,"truncated":false})
+    );
+
+    let next = client.start(session, "unknown");
+    let next = client.finished(session, &next);
+    assert_eq!(next["status"], "succeeded");
+    assert!(next["error"].is_null());
+    assert_eq!(next["text"], "");
+    assert_eq!(
+        next["provenance"]["reported"],
+        json!({"models":[],"effort":null,"truncated":false})
+    );
+    for turn in [cancelled, next] {
+        assert_eq!(turn["session_id"], "native-id");
+        assert_eq!(
+            turn["provenance"]["requested"],
+            json!({"model":"alias","effort":"high"})
+        );
+    }
+
+    assert_eq!(
+        client.ok("session.close", json!({"session_id":session}))["closed"],
+        true
+    );
+    client.eof();
+}
+
+#[test]
+fn provenance_rpc_turn_results_reset_reports_and_match_streamed_items() {
+    for provider in ["claude", "codex"] {
+        let mut client = provenance_client();
+        let binary = client.dir.path().join("provider");
+        let profile = client.dir.path().join("profile.json");
+        fs::write(
+            &profile,
+            json!({
+                "schema_version":1, "provider":provider, "model":"profile-alias", "effort":"low"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let opened = client.ok(
+            "session.open",
+            json!({
+                "request":profile, "binary":binary, "effort":"high", "timeout":"5s", "stream":true
+            }),
+        );
+        let session = opened["session_id"].as_str().unwrap();
+        for (prompt, status) in [
+            ("reported", "succeeded"),
+            ("unknown", "succeeded"),
+            ("fail", "failed"),
+        ] {
+            let turn_id = client.start(session, prompt);
+            let snapshot = client.read_until(session, &turn_id, "finished");
+            let turn = &snapshot["result"];
+            assert_eq!(
+                turn["provenance"]["requested"],
+                json!({"model":"profile-alias","effort":"high"})
+            );
+            let expected = if provider == "claude" && prompt != "unknown" {
+                json!(["native-a", "native-b"])
+            } else {
+                json!([])
+            };
+            assert_eq!(
+                turn["provenance"]["reported"],
+                json!({"models":expected,"effort":null,"truncated":false})
+            );
+            assert_eq!(turn["session_id"], "native-id");
+            assert_eq!(turn["status"], status);
+            assert_eq!(client.finished(session, &turn_id), *turn);
+            if status == "failed" {
+                assert_eq!(turn["text"], "partial");
+            }
+        }
+        client.pushed_until(|item| {
+            item["session_id"] == session
+                && if provider == "claude" {
+                    item["data"]["event"]["message"]["future"] == 42
+                } else {
+                    item["data"]["response"]["model"] == "configured"
+                }
+        });
+
+        assert_eq!(
+            client.ok("session.close", json!({"session_id":session}))["closed"],
+            true
+        );
+        client.eof();
     }
 }
 

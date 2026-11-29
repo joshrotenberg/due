@@ -11,8 +11,7 @@ child process and read lines can drive it. This guide is the complete wire
 reference for the installed build; no source checkout is needed. If `due -h` does
 not list `rpc`, this build does not include it.
 
-Use `due run` for one turn. In harness-enabled builds, `due script` and the
-`supervise` guide provide an embedded JavaScript client. Use raw RPC when your own program must own the
+Use `due run` for one turn. Use raw RPC when your own program must own the
 loop. Your client owns request IDs, stream consumption, recovery, permission
 decisions, verification and cleanup. Due never approves a request for you, adds no
 authorization, and does not verify what the worker did.
@@ -459,5 +458,4 @@ unconfirmed. A stale interaction reply fails this example closed; a more capable
 client may reconcile an exact known retirement as described above.
 
 Check `result["status"]` and your own evidence before treating the work as done.
-For the result fields see `due skills show contracts`; for the same loop with
-embedded JavaScript see `due skills show supervise` when listed by `due skills`.
+For the result fields see `due skills show contracts`.

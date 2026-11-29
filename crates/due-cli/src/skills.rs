@@ -27,7 +27,7 @@ const SKILLS: &[Skill] = &[
     },
     Skill {
         name: "overview",
-        description: "Choose between Due's one-shot run, resident script and raw RPC modes, get started offline, discover installed help and guides, and troubleshoot or report problems.",
+        description: "Choose between Due's one-shot run, MCP and raw RPC interfaces, get started offline, discover installed help and guides, and troubleshoot or report problems.",
         content: include_str!("../embedded-skills/overview/SKILL.md"),
     },
     Skill {
@@ -47,7 +47,7 @@ const SKILLS: &[Skill] = &[
     },
     Skill {
         name: "profiles",
-        description: "Write and reuse versioned JSON profiles across due run, due script and raw RPC, including precedence, path rules and which native options each surface accepts.",
+        description: "Write and reuse versioned JSON profiles across due run and raw RPC, including precedence, path rules and which native options each surface accepts.",
         content: include_str!("../embedded-skills/profiles/SKILL.md"),
     },
     Skill {
@@ -70,12 +70,6 @@ const SKILLS: &[Skill] = &[
         name: "rpc",
         description: "Write a raw stdio JSON-RPC client for a resident Claude Code or Codex session, with the method map, streaming items, interaction replies, retention limits, lifecycle and error semantics.",
         content: include_str!("../embedded-skills/rpc/SKILL.md"),
-    },
-    #[cfg(feature = "harness")]
-    Skill {
-        name: "supervise",
-        description: "Supervise a bounded Claude Code or Codex assignment across resident turns with embedded JavaScript, streamed items, explicit permission decisions and independent verification.",
-        content: include_str!("../embedded-skills/supervise/SKILL.md"),
     },
 ];
 
