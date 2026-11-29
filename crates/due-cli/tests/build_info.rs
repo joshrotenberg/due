@@ -443,10 +443,16 @@ impl Crate {
         let output = capture(&mut command).unwrap();
         let log = String::from_utf8_lossy(&output.stderr).into_owned();
         // The probe runs exactly once per Cargo invocation: never skipped and
-        // never retriggered by this build's own outputs.
+        // never retriggered by this build's own outputs. Cargo names the
+        // build script executable `build-script-build` through 1.99 and
+        // `build_script_build` from 1.100.
         let probes = log
             .lines()
-            .filter(|line| line.contains("Running `") && line.ends_with("build-script-build`"))
+            .filter(|line| {
+                line.contains("Running `")
+                    && (line.ends_with("build-script-build`")
+                        || line.ends_with("build_script_build`"))
+            })
             .count();
         assert_eq!(probes, 1, "{log}");
         (output.status.success(), log)
