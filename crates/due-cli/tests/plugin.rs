@@ -868,6 +868,7 @@ fn uninstall_dry_run_changes_nothing_and_starts_no_host() {
         "planned",
     );
     assert_eq!(value["plan"]["commands"].as_array().unwrap().len(), 4);
+    assert!(value["plan"]["files"].as_array().unwrap().is_empty());
     assert_eq!(value["directory"]["status"], "would_keep");
     assert!(
         value["directory"]["reason"]

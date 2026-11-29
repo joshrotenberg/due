@@ -312,6 +312,10 @@ where
             }
         } else {
             let reason = keep_reason(args.host, &found, &names);
+            if reason.is_some() {
+                // A kept directory loses no files, so the preview lists none.
+                report.plan.as_mut().expect("prepared plan").files.clear();
+            }
             DirectoryOutcome {
                 path: root,
                 status: if reason.is_some() {
