@@ -5,7 +5,7 @@ use std::{io, path::PathBuf};
 use serde::{Deserialize, Deserializer};
 
 use crate::{
-    cli::{Effort, Provider, RunArgs, RunCommand, parse_timeout},
+    cli::{Access, Effort, Provider, RunArgs, RunCommand, parse_timeout},
     result::RunError,
 };
 
@@ -21,6 +21,8 @@ pub(crate) struct Request {
     pub(crate) prompt: Option<String>,
     pub(crate) model: Option<String>,
     pub(crate) effort: Option<String>,
+    #[serde(default, deserialize_with = "present_string")]
+    pub(crate) access: Option<String>,
     pub(crate) cwd: Option<PathBuf>,
     pub(crate) timeout: Option<String>,
     pub(crate) schema: Option<PathBuf>,
@@ -115,6 +117,15 @@ pub fn resolve(input: RunCommand) -> Result<RunArgs, RunError> {
             .transpose()
             .map_err(|error| RunError::invalid(format!("invalid request effort: {error}")))?,
     };
+    let access = match input.access {
+        Some(access) => Some(access),
+        None => request
+            .access
+            .as_deref()
+            .map(|value| Access::from_str(value, false))
+            .transpose()
+            .map_err(|error| RunError::invalid(format!("invalid request access: {error}")))?,
+    };
     let timeout = match input.timeout {
         Some(timeout) => Some(timeout),
         None => request
@@ -136,6 +147,7 @@ pub fn resolve(input: RunCommand) -> Result<RunArgs, RunError> {
         prompt,
         model,
         effort,
+        access,
         cwd: input.cwd.or(request.cwd),
         timeout,
         output: input.output,

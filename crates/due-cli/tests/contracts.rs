@@ -422,3 +422,34 @@ fn trace_summary_contract_covers_empty_trace_and_both_error_kinds() {
         }
     }
 }
+
+#[test]
+fn request_access_and_planned_environment_have_version_one_schemas() {
+    let request = exported("request");
+    for access in ["read", "edit", "", "write"] {
+        assert_eq!(
+            matches(
+                &request,
+                &json!({"schema_version":1, "access":access}),
+                &request
+            ),
+            matches!(access, "read" | "edit")
+        );
+    }
+    let result = exported("result");
+    let schema = &result["properties"]["invocation"];
+    let mut invocation = json!({"args":[], "binary":"claude", "cwd":"/", "stdin_bytes":2});
+    assert!(matches(schema, &invocation, &result));
+    invocation["env"] =
+        json!({"set":{"CLAUDE_CODE_DISABLE_AUTO_MEMORY":"1"}, "removed":["CLAUDECODE"]});
+    assert!(matches(schema, &invocation, &result));
+    for invalid in [
+        json!({"set":{}}),
+        json!({"removed":[]}),
+        json!({"set":{"X":1},"removed":[]}),
+        json!({"set":{},"removed":{"X":"value"}}),
+    ] {
+        invocation["env"] = invalid;
+        assert!(!matches(schema, &invocation, &result));
+    }
+}

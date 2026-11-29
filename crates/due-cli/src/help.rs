@@ -53,6 +53,34 @@ PROFILES AND RESUME
   --request - reads JSON from stdin and cannot be combined with --stdin.
   See `due skills show profiles` for examples and resident-session differences.
 
+ACCESS
+  --access read permits file reads and commands. --access edit also permits
+  changes in the working directory. Commands run in the provider's OS sandbox
+  without network access. Denied actions fail without asking. Claude denies writes
+  to Git directories, including linked worktree metadata. Codex relies on Git
+  directories lying outside its writable roots. In edit mode, a Git directory
+  under the caller's TMPDIR is writable. The caller reviews and commits.
+  Sandbox restrictions can fail tests that pass outside it. These behaviors
+  have been observed on macOS only.
+
+  Supply required context in the prompt. The child skips caller settings, hooks,
+  plugins, configured MCP servers, memory and project instruction files. Codex
+  still loads ~/.codex/AGENTS.md and can list standalone user skills.
+
+  Either mode rejects these native options, including attached values:
+    Claude  --permission-mode, --permission-prompts, --settings, --setting-sources,
+            --tools, --allowedTools, --allowed-tools, --disallowedTools,
+            --disallowed-tools, --mcp-config, --strict-mcp-config, --add-dir,
+            --plugin-dir, --plugin-url, --name/-n, --bare, --chrome, --no-chrome,
+            --dangerously-skip-permissions, --allow-dangerously-skip-permissions
+    Codex   --sandbox/-s, --full-auto, --yolo, --dangerously-bypass-approvals-and-sandbox,
+            --approve-for-me, --add-dir, --profile/-p, --enable, --disable,
+            --ignore-user-config, --ignore-rules. For -c/--config, Due rejects
+            these top-level keys and their nested settings: sandbox_mode,
+            approval_policy, sandbox_workspace_write, allow_login_shell,
+            project_doc_max_bytes, profile, profiles, features, mcp_servers,
+            notify, permissions, default_permissions and hooks.
+
 OUTPUT AND STRUCTURED ANSWERS
     due schema result > due-result.schema.json
     due run --provider codex -p 'Summarize the module.' --schema answer.schema.json --output json
@@ -78,7 +106,7 @@ PLANNING AND NATIVE OPTIONS
   --dry-run validates/prepares the merged invocation without starting a provider.
   It does not prove authentication, model support or effective native permissions.
   Plans omit prompt text, but may include native option values and schema content.
-  Provider settings and permissions apply. Due does not retry automatically.
+  Without --access, provider settings and permissions apply. Due does not retry automatically.
 
 EXIT CODES
   0 success/planned; 1 execution failure; 2 invalid input; 124 timeout;

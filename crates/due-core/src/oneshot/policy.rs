@@ -58,14 +58,14 @@ pub fn native_args(run: &RunOptions) -> Result<(), RunError> {
                 attached
             };
             if letter == 'c' {
-                check_config(run, value)?;
+                check_config(run, "-c", value)?;
             }
             index += 1;
             continue;
         }
         if let Some((_, value)) = token.split_once('=') {
             if run.provider == Provider::Codex && name == "--config" {
-                check_config(run, value)?;
+                check_config(run, name, value)?;
             }
             index += 1;
             continue;
@@ -77,7 +77,7 @@ pub fn native_args(run: &RunOptions) -> Result<(), RunError> {
                     .get(index)
                     .ok_or_else(|| RunError::invalid(format!("native {name} needs a value")))?;
                 if run.provider == Provider::Codex && name == "--config" {
-                    check_config(run, value)?;
+                    check_config(run, name, value)?;
                 }
             }
             Arity::Many => {
@@ -105,6 +105,30 @@ pub fn native_args(run: &RunOptions) -> Result<(), RunError> {
 
 fn claude_conflict(run: &RunOptions, name: &str, token: &str) -> Option<&'static str> {
     match name {
+        "--permission-mode"
+        | "--permission-prompts"
+        | "--settings"
+        | "--setting-sources"
+        | "--tools"
+        | "--allowedTools"
+        | "--allowed-tools"
+        | "--disallowedTools"
+        | "--disallowed-tools"
+        | "--mcp-config"
+        | "--strict-mcp-config"
+        | "--add-dir"
+        | "--plugin-dir"
+        | "--plugin-url"
+        | "--name"
+        | "--chrome"
+        | "--no-chrome"
+        | "--bare"
+        | "--dangerously-skip-permissions"
+        | "--allow-dangerously-skip-permissions"
+            if run.access.is_some() =>
+        {
+            Some("conflicts with --access")
+        }
         "--print"
         | "--output-format"
         | "--input-format"
@@ -125,6 +149,7 @@ fn claude_conflict(run: &RunOptions, name: &str, token: &str) -> Option<&'static
             if !token.starts_with("--") {
                 for letter in token[1..].chars() {
                     match letter {
+                        'n' if run.access.is_some() => return Some("conflicts with --access"),
                         'd' | 'w' | 'n' => break, // The rest can be an attached option value.
                         'p' | 'r' | 'c' | 'h' | 'v' => {
                             return Some(
@@ -142,6 +167,21 @@ fn claude_conflict(run: &RunOptions, name: &str, token: &str) -> Option<&'static
 
 fn codex_conflict(run: &RunOptions, name: &str, token: &str) -> Option<&'static str> {
     match name {
+        "--sandbox"
+        | "--full-auto"
+        | "--yolo"
+        | "--dangerously-bypass-approvals-and-sandbox"
+        | "--approve-for-me"
+        | "--add-dir"
+        | "--profile"
+        | "--enable"
+        | "--disable"
+        | "--ignore-user-config"
+        | "--ignore-rules"
+            if run.access.is_some() =>
+        {
+            Some("conflicts with --access")
+        }
         "--json" | "--output-last-message" => Some("is reserved for due's output transport"),
         "--last" | "--all" | "--ephemeral" | "--session-id" | "--resume" => {
             Some("is reserved; use --resume or --ephemeral before --")
@@ -158,6 +198,7 @@ fn codex_conflict(run: &RunOptions, name: &str, token: &str) -> Option<&'static 
             // separately as TOML rather than interpreting those letters as flags.
             for letter in token[1..].chars() {
                 match letter {
+                    's' | 'p' if run.access.is_some() => return Some("conflicts with --access"),
                     'c' | 's' | 'i' | 'p' => break,
                     'm' if run.model.is_some() => return Some("conflicts with --model"),
                     'm' => break,
@@ -246,7 +287,7 @@ fn arity(provider: Provider, name: &str) -> Arity {
     }
 }
 
-fn check_config(run: &RunOptions, value: &str) -> Result<(), RunError> {
+fn check_config(run: &RunOptions, option: &str, value: &str) -> Result<(), RunError> {
     let Some((key, _)) = value.split_once('=') else {
         return Ok(()); // Leave malformed native configuration to the provider.
     };
@@ -256,6 +297,25 @@ fn check_config(run: &RunOptions, value: &str) -> Result<(), RunError> {
     let Ok(table) = table else { return Ok(()) };
     for key in table.keys() {
         let conflict = match key.as_str() {
+            "sandbox_mode"
+            | "approval_policy"
+            | "sandbox_workspace_write"
+            | "allow_login_shell"
+            | "project_doc_max_bytes"
+            | "profile"
+            | "profiles"
+            | "features"
+            | "mcp_servers"
+            | "notify"
+            | "permissions"
+            | "default_permissions"
+            | "hooks"
+                if run.access.is_some() =>
+            {
+                return Err(RunError::invalid(format!(
+                    "native {option} configuration key {key} conflicts with --access"
+                )));
+            }
             "model" => run.model.is_some(),
             "model_reasoning_effort" => run.effort.is_some(),
             "output_schema" | "json_schema" => run.schema.is_some(),
@@ -277,4 +337,137 @@ fn check_config(run: &RunOptions, value: &str) -> Result<(), RunError> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Access, result::ErrorKind};
+
+    fn check(provider: Provider, args: Vec<String>, option: &str) {
+        let mut run = RunOptions::new(provider);
+        run.native_args = args;
+        run.validate_native_args().unwrap();
+        for mode in [Access::Read, Access::Edit] {
+            run.access = Some(mode);
+            let error = run.validate_native_args().unwrap_err();
+            assert_eq!(error.kind, ErrorKind::InvalidInput);
+            assert!(
+                error.message.contains(option) && error.message.contains("conflicts with --access"),
+                "{error:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn native_access_conflicts_require_an_access_mode() {
+        for (provider, options, switches) in [
+            (
+                Provider::Claude,
+                &[
+                    "--permission-mode",
+                    "--permission-prompts",
+                    "--settings",
+                    "--setting-sources",
+                    "--tools",
+                    "--allowedTools",
+                    "--allowed-tools",
+                    "--disallowedTools",
+                    "--disallowed-tools",
+                    "--mcp-config",
+                    "--add-dir",
+                    "--plugin-dir",
+                    "--plugin-url",
+                    "--name",
+                    "-n",
+                ][..],
+                &[
+                    "--strict-mcp-config",
+                    "--chrome",
+                    "--no-chrome",
+                    "--bare",
+                    "--dangerously-skip-permissions",
+                    "--allow-dangerously-skip-permissions",
+                ][..],
+            ),
+            (
+                Provider::Codex,
+                &[
+                    "--sandbox",
+                    "-s",
+                    "--add-dir",
+                    "--profile",
+                    "-p",
+                    "--enable",
+                    "--disable",
+                ][..],
+                &[
+                    "--full-auto",
+                    "--yolo",
+                    "--dangerously-bypass-approvals-and-sandbox",
+                    "--approve-for-me",
+                    "--ignore-user-config",
+                    "--ignore-rules",
+                ][..],
+            ),
+        ] {
+            for &option in options {
+                check(provider, vec![option.into(), "value".into()], option);
+            }
+            for &option in switches {
+                check(provider, vec![option.into()], option);
+            }
+            for &option in options.iter().chain(switches) {
+                check(provider, vec![format!("{option}=value")], option);
+            }
+        }
+        check(Provider::Claude, vec!["-nvalue".into()], "-n");
+        for option in ["-s", "-p"] {
+            check(Provider::Codex, vec![format!("{option}attached")], option);
+        }
+    }
+
+    #[test]
+    fn access_checks_top_level_codex_config_keys_in_all_forms() {
+        for key in [
+            "sandbox_mode",
+            "approval_policy",
+            "sandbox_workspace_write",
+            r#""sandbox_workspace_write".network_access"#,
+            "allow_login_shell",
+            "project_doc_max_bytes",
+            "profile",
+            "profiles",
+            "features",
+            "mcp_servers",
+            "notify",
+            "permissions",
+            "default_permissions",
+            "hooks",
+            r#""features".plugins"#,
+            "mcp_servers.local.command",
+        ] {
+            let assignment = format!("{key}=false");
+            for option in ["--config", "-c"] {
+                check(
+                    Provider::Codex,
+                    vec![option.into(), assignment.clone()],
+                    option,
+                );
+                check(
+                    Provider::Codex,
+                    vec![format!("{option}={assignment}")],
+                    option,
+                );
+            }
+            check(Provider::Codex, vec![format!("-c{assignment}")], "-c");
+        }
+        let mut run = RunOptions::new(Provider::Codex);
+        run.access = Some(Access::Read);
+        run.native_args = vec![
+            "--config=other.approval_policy=true".into(),
+            "--unknown=value".into(),
+        ];
+        run.validate_native_args().unwrap();
+    }
 }
