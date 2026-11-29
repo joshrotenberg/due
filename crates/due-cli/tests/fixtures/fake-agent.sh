@@ -88,7 +88,7 @@ case "$DUE_TEST_MODE" in
         exit 1
         ;;
     login_expired)
-        /bin/cat "$DUE_TEST_DIR/claude-login-expired.json"
+        /bin/cat "$DUE_TEST_CLAUDE_CAPTURE"
         exit 1
         ;;
     interruptible|codex_partial_stop|codex_no_message_stop)

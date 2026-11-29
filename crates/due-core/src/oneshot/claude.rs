@@ -800,12 +800,14 @@ fn parse_result(value: &Value) -> RunResult {
 
 fn is_authentication_message(message: &str) -> bool {
     // A tool or model error can mention login without indicating a credential
-    // failure. Match native diagnostics or the login-expired prefix.
+    // failure. Require Claude's login command with the login-expired prefix.
     let message = message.trim();
     const LOGIN_EXPIRED: &str = "login expired";
-    message
+    let login_expired = message
         .get(..LOGIN_EXPIRED.len())
         .is_some_and(|prefix| prefix.eq_ignore_ascii_case(LOGIN_EXPIRED))
+        && message.contains("/login");
+    login_expired
         || [
             "Failed to authenticate: OAuth session expired and could not be refreshed",
             "Not logged in · Please run /login",
@@ -872,6 +874,7 @@ fn auth_transcript_message(records: &[Value]) -> Option<String> {
         errors.or_else(|| {
             if terminal.get("is_error").and_then(Value::as_bool) == Some(true)
                 && terminal.get("subtype").and_then(Value::as_str) == Some("success")
+                && terminal.get("terminal_reason").and_then(Value::as_str) == Some("api_error")
             {
                 terminal
                     .get("result")
@@ -951,13 +954,15 @@ fn failure(error: Error) -> RunResult {
             if let Some((document, records)) = transcript.as_ref().and_then(|document| {
                 auth_transcript_records(document).map(|records| (document, records))
             }) {
-                result = parse_document(document);
-                match result.error.take().filter(|error| {
+                let mut parsed = parse_document(document);
+                match parsed.error.take().filter(|error| {
                     error.kind == ErrorKind::Authentication
                         || (rate_limited && error.kind != ErrorKind::Protocol)
                 }) {
-                    Some(error) if rate_limited => error,
-                    Some(error) => RunError::new(ErrorKind::Authentication, error.message),
+                    Some(error) => {
+                        result = parsed;
+                        error
+                    }
                     None => RunError::new(
                         fallback_kind,
                         auth_transcript_message(records).unwrap_or_else(|| fallback_message.into()),
@@ -1029,7 +1034,7 @@ mod tests {
     use serde_json::json;
 
     const LOGIN_EXPIRED_OUTPUT: &str =
-        include_str!("../../../due-cli/tests/fixtures/claude-login-expired.json");
+        include_str!("../../tests/fixtures/claude-login-expired.json");
     const LOGIN_EXPIRED_MESSAGE: &str =
         "Login expired · Run /login to sign in again, or re-authenticate your Anthropic profile";
 
@@ -1073,9 +1078,10 @@ mod tests {
     }
 
     #[test]
-    fn buffered_auth_fallthrough_keeps_native_errors_and_metadata() {
+    fn buffered_auth_fallthrough_keeps_native_errors_without_metadata() {
         let mut terminal = terminal();
         terminal["errors"] = json!(["API Error: 500 Internal server error"]);
+        terminal["structured_output"] = json!({"partial": true});
         let transcript = json!([
             {"type":"assistant", "message":{
                 "role":"assistant", "model":"native-model", "content":"Let me check the tests."
@@ -1086,11 +1092,12 @@ mod tests {
         let error = result.error.unwrap();
         assert_eq!(error.kind, ErrorKind::Authentication);
         assert_eq!(error.message, "API Error: 500 Internal server error");
-        assert_eq!(result.text, "partial answer");
-        assert_eq!(result.session_id.as_deref(), Some("session-1"));
-        assert_eq!(result.cost_usd, Some(0.03));
-        assert_eq!(result.usage.unwrap().input_tokens, Some(120));
-        assert_eq!(result.provenance.reported.models, ["native-model"]);
+        assert!(result.text.is_empty());
+        assert!(result.session_id.is_none());
+        assert!(result.cost_usd.is_none());
+        assert!(result.usage.is_none());
+        assert!(result.structured_output.is_none());
+        assert!(result.provenance.reported.models.is_empty());
         assert!(result.diagnostics.is_empty());
     }
 
@@ -1100,7 +1107,10 @@ mod tests {
             {"type":"assistant", "is_api_error_message":true,
                 "message":{"content":"Earlier API error"}},
             {"type":"assistant", "is_api_error_message":true,
-                "message":{"content":[{"type":"text", "text":"Sign in to continue"}]}},
+                "message":{"content":[
+                    {"type":"text", "text":"Sign in to "},
+                    {"type":"text", "text":"continue"}
+                ]}},
             {"type":"assistant", "is_api_error_message":true, "parent_tool_use_id":"child",
                 "message":{"content":"Child API error"}},
             {"type":"assistant", "message":{"content":"Ordinary root answer"}},
@@ -1113,11 +1123,12 @@ mod tests {
     }
 
     #[test]
-    fn buffered_auth_fallthrough_uses_terminal_text_for_error_shaped_results() {
+    fn buffered_auth_fallthrough_uses_terminal_text_for_api_errors() {
         let transcript = json!([
             {"type":"assistant", "is_api_error_message":true, "parent_tool_use_id":"child",
                 "message":{"content":"Child API error"}},
-            {"type":"result", "subtype":"success", "is_error":true, "result":"Sign in to continue"},
+            {"type":"result", "subtype":"success", "is_error":true,
+                "terminal_reason":"api_error", "result":"Sign in to continue"},
         ]);
         let result = wrapper_auth_failure(AuthErrorKind::Expired, transcript.to_string());
         let error = result.error.unwrap();
@@ -1126,16 +1137,38 @@ mod tests {
     }
 
     #[test]
-    fn buffered_auth_fallthrough_uses_default_when_transcript_has_no_error_text() {
-        let transcript = json!([
-            {"type":"assistant", "message":{"content":"Ordinary root answer"}},
-            {"type":"result", "subtype":"success", "is_error":false, "result":"Ordinary root answer"},
-        ]);
+    fn buffered_auth_fallthrough_prefers_native_errors_to_api_error_result_text() {
+        let transcript = json!([{
+            "type":"result", "subtype":"success", "is_error":true,
+            "terminal_reason":"api_error", "result":"Result error sentence",
+            "errors":["First native error", "Second native error"],
+        }]);
         let result = wrapper_auth_failure(AuthErrorKind::Expired, transcript.to_string());
         let error = result.error.unwrap();
         assert_eq!(error.kind, ErrorKind::Authentication);
-        assert_eq!(error.message, "Claude reported an authentication failure");
-        assert!(result.diagnostics.is_empty());
+        assert_eq!(error.message, "First native error\nSecond native error");
+    }
+
+    #[test]
+    fn buffered_auth_fallthrough_uses_default_when_transcript_has_no_error_text() {
+        for (subtype, is_error) in [
+            ("success", false),
+            ("success", true),
+            ("error_during_execution", true),
+        ] {
+            let transcript = json!([
+                {"type":"assistant", "message":{"content":"Ordinary root answer"}},
+                {"type":"result", "subtype":subtype, "is_error":is_error,
+                    "result":"Ordinary root answer", "session_id":"answer-session"},
+            ]);
+            let result = wrapper_auth_failure(AuthErrorKind::Expired, transcript.to_string());
+            let error = result.error.unwrap();
+            assert_eq!(error.kind, ErrorKind::Authentication);
+            assert_eq!(error.message, "Claude reported an authentication failure");
+            assert!(result.text.is_empty());
+            assert!(result.session_id.is_none());
+            assert!(result.diagnostics.is_empty());
+        }
     }
 
     #[test]
@@ -1170,15 +1203,41 @@ mod tests {
     }
 
     #[test]
-    fn login_expired_prefix_matches_provider_diagnostics() {
+    fn buffered_auth_fallthrough_distinguishes_empty_transcript_from_json_scalar() {
+        for (message, expected) in [
+            ("[]", "Claude reported an authentication failure"),
+            (r#""expired""#, r#""expired""#),
+        ] {
+            let result = wrapper_auth_failure(AuthErrorKind::Expired, message.into());
+            let error = result.error.unwrap();
+            assert_eq!(error.kind, ErrorKind::Authentication);
+            assert_eq!(error.message, expected);
+        }
+    }
+
+    #[test]
+    fn login_expired_message_requires_claude_login_command() {
         assert!(is_authentication_message(LOGIN_EXPIRED_MESSAGE));
         assert!(is_authentication_message(
             "Login expired. Run /login to sign in again."
         ));
-        assert!(is_authentication_message("LOGIN EXPIRED"));
-        assert!(!is_authentication_message(
-            "The readme explains what to do when login expired."
-        ));
+        assert!(is_authentication_message("LOGIN EXPIRED. Run /login."));
+        let partial_answer = "Login expired sessions are handled in src/auth.rs; next I would...";
+        for message in [
+            partial_answer,
+            "Login expired for registry.npmjs.org; run npm login",
+            "Login expiredness",
+            "The readme explains what to do when login expired.",
+        ] {
+            assert!(!is_authentication_message(message), "{message}");
+        }
+        let terminal = json!({
+            "type":"result", "subtype":"error_during_execution", "is_error":true,
+            "result":partial_answer,
+        });
+        let error = parse_result(&terminal).error.unwrap();
+        assert_eq!(error.kind, ErrorKind::Provider);
+        assert_eq!(error.message, partial_answer);
     }
 
     #[test]
