@@ -45,8 +45,11 @@ returns the last turn immediately. Use `--timeout 0s` to check once without
 waiting. A duration outside the platform's scheduling range exits 2. The text
 result goes to stdout and session, end, and elapsed time lines go to stderr.
 
-Exit codes are 0 for success, 1 for failure, 2 for usage, 3 for a lookup
-with zero or multiple ID matches, and 124 when `wait --timeout` expires with
-the turn open.
+Exit codes are 0 for success, 1 for failure, 2 for usage, and 124 when
+`wait --timeout` expires with the turn open.
+
+**Exit 3** Refused, nothing was done, for a reason the caller can act on.
+For `due session`, the lookup found no matching ID or several matches.
+
 A lost or interrupted turn makes wait exit 1. An interrupted turn also makes
 `follow --once` exit 1.

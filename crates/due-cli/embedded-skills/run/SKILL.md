@@ -128,11 +128,28 @@ IDs, but cannot be resumed; later disabling ephemeral mode cannot recover them.
 Due has no implicit last-session selection or private session database.
 
 Due checks who holds the session before starting the provider, including on a
-dry run. If the result reports `session_busy` and exit 3, inspect
-`resume_check.reason` and `resume_check.holder`. Use `due session wait ID` to
-wait for an open turn and retry once the holder releases the session. Pass
-`--no-resume-check` to bypass the check. The check and provider start are not
-atomic. Another process can take the session between them.
+dry run. This protects against Claude Code silently forking a held session.
+Codex refuses a second writer on its own.
+
+**Exit 3** Refused, nothing was done, for a reason the caller can act on.
+For `due run`, the session check blocked resume before the provider started.
+On `session_busy`, inspect `resume_check.reason` and `resume_check.holder`.
+
+- `turn-open` means a turn is open. Use `due session wait ID`, then retry.
+- For `open-elsewhere` with holder `server`, retry after a minute. A Codex
+  app-server without a client can keep the lock briefly before it exits.
+- For `open-elsewhere`, `taken`, `not-at-prompt`, or `exited` with a TUI,
+  desktop app, or pilot, close the session there or continue it there.
+
+If `resume_check.outcome` is `unavailable`, the run went ahead unchecked.
+`resume_check.detail` says why. This usually happens when Due runs in a
+sandbox that hides other processes or denies `ps` or `lsof`. Pass
+`--no-resume-check` to skip the check.
+
+Use a new `--trace-file` path when retrying a refused run that traced to a file.
+The refused run already created the file and Due never overwrites it. The check
+and provider start are not atomic. Another process can take the session between
+them.
 
 ## Native permissions and options
 

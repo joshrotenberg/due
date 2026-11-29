@@ -332,6 +332,7 @@ dependencies = [
 name = "due-session"
 version = "0.2.1"
 dependencies = [
+ "libc",
  "regex",
  "serde_json",
  "zstd",

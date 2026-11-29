@@ -61,7 +61,8 @@ OUTPUT AND EXIT CODES
   --output json prints JSON objects on stdout. Live follow uses JSON lines.
   0 means success. 1 means failure, including interrupted or lost turns in
   wait and interrupted turns in follow --once. 2 means an argument error.
-  3 means a lookup found no matching ID or found an ambiguous ID.
+  3  Refused, nothing was done, for a reason the caller can act on.
+     For due session, the lookup found no matching ID or several matches.
   124 means wait timed out on an open turn.
 
 LEARN MORE
@@ -82,9 +83,23 @@ PROFILES AND RESUME
   Substitute the returned result.session_id for NATIVE_SESSION_ID. Resume needs
   the same provider and its saved state. Ephemeral sessions cannot be resumed.
 
-  Due checks the session before starting the provider or reporting a dry-run
-  plan. If resume is refused, wait with due session wait ID or bypass the check
-  with --no-resume-check. That flag requires a resume ID from the CLI or profile.
+  Due checks the full session ID before starting the provider or reporting a
+  dry-run plan. This protects against Claude Code silently forking a held
+  session. Codex refuses a second writer on its own.
+
+  turn-open means a turn is open. Run due session wait ID, then retry.
+  For open-elsewhere with holder server, retry after a minute. A Codex
+  app-server without a client can keep the lock briefly before it exits.
+  For open-elsewhere, taken, not-at-prompt, or exited with a TUI, desktop
+  app, or pilot, close the session there or continue it there.
+
+  If the outcome is unavailable, the run went ahead unchecked.
+  resume_check.detail says why. This usually happens in a sandbox that
+  hides other processes or denies ps or lsof. --no-resume-check skips the
+  check and requires a resume ID.
+
+  A retry after a refusal needs a new --trace-file path if tracing to a file.
+  The refused run already created the trace file. Due never overwrites it.
   The check and provider start are not atomic. Another process can take the
   session between them.
 
@@ -151,8 +166,11 @@ PLANNING AND NATIVE OPTIONS
   Without --access, provider settings and permissions apply. Due does not retry automatically.
 
 EXIT CODES
-  0 success/planned; 1 execution failure; 2 invalid input; 3 resume refused; 124 timeout;
-  127 missing executable; 130 cancellation. After argument parsing, JSON mode
+  0 success/planned, 1 execution failure, 2 invalid input, 124 timeout,
+  127 missing executable, 130 cancellation.
+  3  Refused, nothing was done, for a reason the caller can act on.
+     For due run, the session check blocked resume before the provider started.
+  After argument parsing, JSON mode
   returns an envelope on failure too. CLI syntax errors use stderr and exit 2.
 
 LEARN MORE

@@ -124,7 +124,9 @@ validate constraints, convert incompatible schemas, repair answers, or retry.
 - `resume_check` describes a resumed run's local session check, including on
   dry runs. Its `outcome` is `clear`, `refused`, `not_found`, `unavailable`,
   or `skipped`. Refusals add `reason`, `state`, and `holder` when known.
-  An unavailable check adds I/O error text in `detail`.
+  With `unavailable`, the run went ahead unchecked and `detail` says why.
+  This usually happens when Due runs in a sandbox that hides other processes
+  or denies `ps` or `lsof`.
 - `error` contains `kind`, `message`, and nullable `provider_exit_code`.
   Trace-enabled runs also include `run_id` and a trace delivery summary.
 
@@ -137,12 +139,28 @@ An earlier native, timeout, or cancellation failure keeps its category.
 Some buffered Claude cap errors expose only session and cost; metadata can be incomplete.
 
 Exit codes are 0 for success/planning, 1 for execution failures, 2 for invalid
-input, 3 for a refused resume, 124 for timeout, 127 for a missing executable,
-and 130 for cancellation.
-On `session_busy`, use `due session wait ID` for an open turn and retry once
-the holder releases the session, or bypass the check with `--no-resume-check`.
-The check and provider start are not atomic. Another process can take the session
-between them.
+input, 124 for timeout, 127 for a missing executable, and 130 for cancellation.
+
+**Exit 3** Refused, nothing was done, for a reason the caller can act on.
+For `due run`, the session check blocked resume before the provider started.
+For `due session`, the lookup found no matching ID or several matches.
+
+On `session_busy`, act on `resume_check.reason` and `resume_check.holder`.
+`turn-open` means a turn is open. Use `due session wait ID`, then retry.
+For `open-elsewhere` with holder `server`, retry after a minute. A Codex
+app-server without a client can keep the lock briefly before it exits.
+For `open-elsewhere`, `taken`, `not-at-prompt`, or `exited` with a TUI,
+desktop app, or pilot, close the session there or continue it there.
+
+The resume check protects against Claude Code silently forking a held session.
+Codex refuses a second writer on its own. Use `--no-resume-check` to skip the
+check. The check and provider start are not atomic. Another process can take
+the session between them.
+
+When retrying after a refusal, choose a new `--trace-file` path if you trace to
+a file. The refused run already created the trace file and Due never overwrites
+it.
+
 After argument parsing, JSON mode emits one result even on runtime failure;
 CLI syntax errors instead follow normal stderr/exit-2 behavior.
 Request intake errors use `provider: null`, `invalid_input`, and exit 2. Runtime

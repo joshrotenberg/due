@@ -123,6 +123,17 @@ impl Context {
         };
         require_utf8_path(&binary, "executable")?;
         let schema = run.schema.as_deref().map(Schema::load).transpose()?;
+        if run.resume.is_some()
+            && !run.dry_run
+            && !binary
+                .try_exists()
+                .map_err(|error| RunError::io("inspect executable", error))?
+        {
+            return Err(RunError::new(
+                ErrorKind::NotFound,
+                format!("executable {} was not found", binary.display()),
+            ));
+        }
         Ok(Self {
             env: run
                 .access
@@ -200,26 +211,21 @@ where
                 Ok(())
             }
         });
-    if let Err(error) = validation {
-        return RunResult::new(run.provider).fail(error);
-    }
-    let Some(id) = run.resume.as_deref() else {
-        return execute_provider(run, prompt, progress, cancel).await;
+    let context = match validation.and_then(|()| Context::resolve(run)) {
+        Ok(context) => context,
+        Err(error) => return RunResult::new(run.provider).fail(error),
     };
-    let resume_check = match resume::check(
-        run.resume_check,
-        run.provider,
-        id,
-        &due_session::Roots::from_env(),
-        &due_session::Machine,
-    ) {
+    let Some(id) = run.resume.as_deref() else {
+        return execute_provider(run, &context, prompt, progress, cancel).await;
+    };
+    let resume_check = match resume::check(run.resume_check, run.provider, id).await {
         Ok(check) => check,
         Err(error) => return RunResult::new(run.provider).fail(error),
     };
     let mut result = if let ResumeCheckResult::Refused { reason, holder, .. } = &resume_check {
         RunResult::new(run.provider).fail(resume::busy(id, reason, holder.as_deref()))
     } else {
-        execute_provider(run, prompt, progress, cancel).await
+        execute_provider(run, &context, prompt, progress, cancel).await
     };
     result.resume_check = Some(resume_check);
     result
@@ -227,6 +233,7 @@ where
 
 async fn execute_provider<C>(
     run: &RunOptions,
+    context: &Context,
     prompt: &str,
     progress: &Progress,
     cancel: C,
@@ -234,13 +241,9 @@ async fn execute_provider<C>(
 where
     C: Future<Output = ()> + Send,
 {
-    let context = match Context::resolve(run) {
-        Ok(context) => context,
-        Err(error) => return RunResult::new(run.provider).fail(error),
-    };
     let result = match run.provider {
-        Provider::Claude => claude::execute(run, &context, prompt, progress, cancel).await,
-        Provider::Codex => codex::execute(run, &context, prompt, progress, cancel).await,
+        Provider::Claude => claude::execute(run, context, prompt, progress, cancel).await,
+        Provider::Codex => codex::execute(run, context, prompt, progress, cancel).await,
     };
     if context.schema.is_some() {
         schema::normalize(result)

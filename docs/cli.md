@@ -287,16 +287,34 @@ workspace on resume. Verify the intended session and workspace before follow-up;
 Due's `--cwd` sets the child process directory and does not promise to relocate
 historical native sessions. See the [persistent profile recipe](#reusable-codex-workspace-profile).
 
-Due checks the local session before starting the provider or reporting a dry-run
-plan. If the session is busy, held by another process, or held by a pilot, Due
-refuses with exit 3. Wait for an open turn with `due session wait ID` and retry
-once the holder has released the session, or bypass the check with
-`--no-resume-check`. The check and provider start are not atomic. Another
-process can take the session between them.
+Due checks the full local session ID before starting the provider or reporting
+a dry-run plan. UUIDs match regardless of letter case. This protects against
+Claude Code silently forking a held session. Codex refuses a second writer on
+its own.
 
-An ID found under another provider is invalid input. If no single local session
-matches the ID or the check encounters an I/O error, Due proceeds and lets the
-provider decide.
+If the check refuses the resume, no provider starts. The result describes the
+reason and the action depends on it.
+
+| Reason | Action |
+| --- | --- |
+| `turn-open` | A turn is open. Run `due session wait ID`, then retry. |
+| `open-elsewhere` with holder `server` | Retry after a minute. A Codex app-server without a client can keep the lock briefly before it exits. |
+| `open-elsewhere`, `taken`, `not-at-prompt`, `exited` with a TUI, desktop app, or pilot | Close the session there or continue it there. |
+
+If a headless client holds the session between turns, resume through that
+client or end it before retrying.
+
+If the outcome is `unavailable`, the run went ahead unchecked.
+`resume_check.detail` says why. This usually happens when Due runs in a
+sandbox that hides other processes or denies `ps` or `lsof`. An ID found
+under another provider is invalid input. If no single local session matches
+the full ID, Due lets the provider decide. Use `--no-resume-check` to skip
+the check.
+
+When retrying after a refusal, use a new `--trace-file` path if you trace to a
+file. The refused run already created the trace file and Due never overwrites
+it. The check and provider start are not atomic. Another process can take the
+session between them.
 
 ## Sessions
 
@@ -346,9 +364,11 @@ to see the original content. The other commands print content as recorded.
 | 0 | The command completed successfully. |
 | 1 | The command failed, wait detected an interrupted or lost turn, or follow with `--once` detected an interrupted turn. |
 | 2 | Usage error. |
-| 3 | An ID lookup found zero or multiple matches. Live follow waits for a possible ID with zero matches. |
+| 3 | Refused, nothing was done, for a reason the caller can act on. |
 | 124 | The wait deadline passed with the turn still open. |
 
+A `due session` lookup refuses when it finds zero or multiple matches. Live
+follow waits for a possible ID with zero matches.
 A lookup refusal or read failure prints one stderr line in text mode. In
 JSON mode it emits an object with `outcome` set to `refused` or `failed`.
 
@@ -1002,8 +1022,8 @@ results after provider resolution identify `claude` or `codex`.
 
 After a resume check, `resume_check.outcome` is `clear`, `refused`, `not_found`,
 `unavailable`, or `skipped`. Refusals include the session's `reason`, `state`,
-and `holder` kind when known. An unavailable check includes the I/O error in
-`detail`. Dry runs report the same outcomes.
+and `holder` kind when known. With `unavailable`, the run went ahead unchecked
+and `detail` says why. Dry runs report the same outcomes.
 
 Error kinds are `invalid_input`, `authentication`, `max_turns`, `max_budget`,
 `configuration`, `session_not_found`, `session_busy`, `unsupported`, `provider`, `protocol`, `io`,
@@ -1026,10 +1046,13 @@ is always null. `duration_ms` is Due's elapsed time, including input/setup/clean
 | `0` | Successful turn or dry run |
 | `1` | Provider, protocol, or I/O failure |
 | `2` | Invalid invocation, input, or conflicting options |
-| `3` | Resume refused by the session check |
+| `3` | Refused, nothing was done, for a reason the caller can act on. |
 | `124` | Execution timeout |
 | `127` | Provider executable not found |
 | `130` | Cancelled by Ctrl-C or Unix SIGTERM/SIGHUP |
+
+A `due run` refusal means the session check blocked resume before the provider
+started. See [resuming sessions](#resuming-sessions) for the actions by reason.
 
 ## Scope and tests
 

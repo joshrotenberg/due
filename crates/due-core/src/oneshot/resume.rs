@@ -1,6 +1,8 @@
 use std::time::SystemTime;
 
-use due_session::{Driver, Holders, Host, Refusal, Roots, find, status_of};
+use due_session::{
+    Driver, Host, Machine, Refusal, Roots, SessionFile, State, Turn, all, status_of_checked,
+};
 
 use crate::{
     result::{ErrorKind, ResumeCheckResult, RunError},
@@ -15,28 +17,83 @@ pub enum ResumeCheck {
     Skip,
 }
 
-pub(super) fn check(
+fn is_uuid(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        })
+}
+
+fn exact_session(roots: &Roots, id: &str) -> Option<SessionFile> {
+    let uuid = is_uuid(id);
+    let mut matches = all(roots).into_iter().filter(|file| {
+        if uuid {
+            file.id.eq_ignore_ascii_case(id)
+        } else {
+            file.id == id
+        }
+    });
+    let file = matches.next()?;
+    // One provider may have both a plain and compressed copy of the file.
+    if matches.any(|other| other.provider != file.provider) {
+        return None;
+    }
+    Some(file)
+}
+
+pub(super) async fn check(
     mode: ResumeCheck,
     provider: Provider,
     id: &str,
-    roots: &Roots,
-    host: &dyn Host,
 ) -> Result<ResumeCheckResult, RunError> {
     if mode == ResumeCheck::Skip {
         return Ok(ResumeCheckResult::Skipped);
     }
-    let Ok(file) = find(roots, id) else {
+    let runtime = match tokio::runtime::Handle::try_current() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            return Ok(ResumeCheckResult::Unavailable {
+                detail: format!("cannot schedule resume check: {error}"),
+            });
+        }
+    };
+    let id = id.to_owned();
+    runtime
+        .spawn_blocking(move || {
+            check_session(
+                provider,
+                &id,
+                &Roots::from_env(),
+                &Machine,
+                SystemTime::now(),
+            )
+        })
+        .await
+        .unwrap_or_else(|error| {
+            Ok(ResumeCheckResult::Unavailable {
+                detail: format!("resume check task failed: {error}"),
+            })
+        })
+}
+
+fn check_session(
+    provider: Provider,
+    id: &str,
+    roots: &Roots,
+    host: &dyn Host,
+    now: SystemTime,
+) -> Result<ResumeCheckResult, RunError> {
+    let Some(file) = exact_session(roots, id) else {
         return Ok(ResumeCheckResult::NotFound);
     };
     if file.provider.name() != provider.as_str() {
+        let owner = file.provider;
         return Err(RunError::invalid(format!(
-            "session {id} belongs to {}; use --provider {}",
-            file.provider, file.provider
+            "session {id} belongs to {owner}. Select that provider in RunOptions or pass --provider {owner}."
         )));
     }
-    let status = match Holders::read_checked(roots, host)
-        .and_then(|holders| status_of(&file, &holders, SystemTime::now()))
-    {
+    let status = match status_of_checked(&file, roots, host, now) {
         Ok(status) => status,
         Err(error) => {
             return Ok(ResumeCheckResult::Unavailable {
@@ -47,6 +104,11 @@ pub(super) fn check(
     let refusal = match status.accepts {
         Ok(Driver::Headless) => return Ok(ResumeCheckResult::Clear),
         Ok(Driver::Tui) => Refusal::OpenElsewhere,
+        Err(Refusal::TurnOpen)
+            if status.state != State::Working || status.turn != Some(Turn::Open) =>
+        {
+            Refusal::OpenElsewhere
+        }
         Err(refusal) => refusal,
     };
     Ok(ResumeCheckResult::Refused {
@@ -61,7 +123,7 @@ pub(super) fn busy(id: &str, reason: &str, holder: Option<&str>) -> RunError {
     RunError::new(
         ErrorKind::SessionBusy,
         format!(
-            "cannot resume session {id} ({reason}{holder}). Use --no-resume-check to override."
+            "cannot resume session {id} ({reason}{holder}). You can skip the resume check with ResumeCheck::Skip or --no-resume-check."
         ),
     )
 }

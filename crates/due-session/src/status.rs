@@ -20,7 +20,9 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use crate::holder::{Host, Live, Pilot, claude_live, codex_live, pilots};
+use crate::holder::{
+    Host, Live, Pilot, claude_live, claude_records, codex_live, codex_lock, pilots, pilots_for,
+};
 use crate::turn::PIECE;
 use crate::{Provider, Roots, SessionFile, Turn, all, end_of};
 
@@ -339,44 +341,58 @@ impl Holders {
         })
     }
 
-    /// Reads holders while preserving I/O errors from process probes.
-    pub fn read_checked(roots: &Roots, host: &dyn Host) -> io::Result<Self> {
-        struct CheckedHost<'a> {
-            host: &'a dyn Host,
-            error: RefCell<Option<io::Error>>,
-        }
-
-        impl Host for CheckedHost<'_> {
-            fn run(&self, program: &str, args: &[&str], utc: bool) -> (bool, String) {
-                match self.host.try_run(program, args, utc) {
-                    Ok(result) => result,
-                    Err(error) => {
-                        self.error.borrow_mut().get_or_insert_with(|| {
-                            io::Error::new(error.kind(), format!("run {program}: {error}"))
-                        });
-                        (false, String::new())
-                    }
-                }
-            }
-        }
-
-        // Let the actual probes report errors instead of testing for missing tools.
-        let checked = CheckedHost {
-            host,
-            error: RefCell::new(None),
-        };
-        let holders = Self::read(roots, &checked);
-        match checked.error.into_inner() {
-            Some(error) => Err(error),
-            None => holders,
-        }
-    }
-
     fn pilot_of(&self, path: &Path) -> Option<&Pilot> {
         self.pilots
             .iter()
             // Two state directories can name one file. The last one is its.
             .rfind(|pilot| pilot.file.as_deref() == Some(path))
+    }
+}
+
+struct CheckedHost<'a> {
+    host: &'a dyn Host,
+    error: RefCell<Option<io::Error>>,
+}
+
+impl<'a> CheckedHost<'a> {
+    fn new(host: &'a dyn Host) -> Self {
+        Self {
+            host,
+            error: RefCell::new(None),
+        }
+    }
+
+    fn finish<T>(self, result: io::Result<T>) -> io::Result<T> {
+        match self.error.into_inner() {
+            Some(error) => Err(error),
+            None => result,
+        }
+    }
+}
+
+impl Host for CheckedHost<'_> {
+    fn run(&self, program: &str, args: &[&str], utc: bool) -> (bool, String) {
+        match self.try_run(program, args, utc) {
+            Ok(result) => result,
+            Err(error) => {
+                self.error.borrow_mut().get_or_insert(error);
+                (false, String::new())
+            }
+        }
+    }
+
+    fn try_run(&self, program: &str, args: &[&str], utc: bool) -> io::Result<(bool, String)> {
+        self.host
+            .try_run(program, args, utc)
+            .map_err(|error| io::Error::new(error.kind(), format!("run {program}: {error}")))
+    }
+
+    fn missing(&self, program: &str) -> bool {
+        self.host.missing(program)
+    }
+
+    fn pid_exists(&self, pid: u32) -> io::Result<bool> {
+        self.host.pid_exists(pid)
     }
 }
 
@@ -454,6 +470,30 @@ pub fn status_of(file: &SessionFile, holders: &Holders, now: SystemTime) -> io::
         holders,
         now,
     ))
+}
+
+/// Reads one session's status, probing only holders that could have its file.
+///
+/// Returns an error if a relevant probe cannot run or a Claude process cannot
+/// be confirmed.
+pub fn status_of_checked(
+    file: &SessionFile,
+    roots: &Roots,
+    host: &dyn Host,
+    now: SystemTime,
+) -> io::Result<Status> {
+    let checked = CheckedHost::new(host);
+    let holders = (|| {
+        let live = match file.provider {
+            Provider::Claude => claude_records(roots, &checked, Some(&file.id))?,
+            Provider::Codex => codex_lock(roots, &checked, &file.id)?,
+        };
+        Ok(Holders {
+            live,
+            pilots: pilots_for(roots, &checked, file)?,
+        })
+    })();
+    status_of(file, &checked.finish(holders)?, now)
 }
 
 /// A session file that could not be read.
@@ -747,7 +787,7 @@ mod tests {
             &roots(&dir),
             &Holders::read(&roots(&dir), &Fake::default()).expect("holders"),
             &query(),
-            SystemTime::now(),
+            SystemTime::UNIX_EPOCH,
         )
         .expect("a list");
         // The subagent and the empty file are left out.
@@ -940,7 +980,146 @@ mod tests {
         let dir = machine();
         let roots = roots(&dir);
         dir.write(&format!(".codex/thread-writer-locks/{CODEX_ID}.lock"), b"");
-        assert!(Holders::read(&roots, &Fake::default().without("lsof")).is_err());
+        let host = Fake::default().without("lsof");
+        let file = crate::find(&roots, CODEX_ID).unwrap();
+        assert!(Holders::read(&roots, &host).is_err());
+        assert_eq!(
+            status_of_checked(&file, &roots, &host, SystemTime::UNIX_EPOCH)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound,
+        );
+    }
+
+    #[test]
+    fn checked_status_matches_a_full_survey() {
+        let dir = machine();
+        let roots = roots(&dir);
+        let claude = crate::find(&roots, CLAUDE_ID).unwrap();
+        let codex = crate::find(&roots, CODEX_ID).unwrap();
+        let now = SystemTime::UNIX_EPOCH;
+        let compare = |host: &Fake, file: &SessionFile| {
+            let holders = Holders::read(&roots, host).unwrap();
+            let status = status_of_checked(file, &roots, host, now).unwrap();
+            assert_eq!(status, status_of(file, &holders, now).unwrap());
+            status
+        };
+        let empty_host = Fake::default();
+        assert_eq!(compare(&empty_host, &claude).state, State::AtRest);
+        assert_eq!(compare(&empty_host, &codex).state, State::Working);
+
+        std::fs::write(
+            &claude.path,
+            "{\"type\":\"user\",\"message\":{\"content\":\"Review this.\"}}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &codex.path,
+            "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\"}}\n",
+        )
+        .unwrap();
+        assert_eq!(compare(&empty_host, &claude).state, State::Working);
+        assert_eq!(compare(&empty_host, &codex).state, State::AtRest);
+
+        dir.write(
+            ".claude/sessions/4242.json",
+            format!(r#"{{"pid":4242,"sessionId":"{CLAUDE_ID}","procStart":"Sat Nov 28 23:56:12 2026","status":"busy","entrypoint":"sdk-cli"}}"#).as_bytes(),
+        );
+        let lock = dir.write(&format!(".codex/thread-writer-locks/{CODEX_ID}.lock"), b"");
+        let unheld_lock = Fake::default()
+            .fails(&format!("lsof -F pn +D {}", roots.codex_locks.display()))
+            .fails(&format!("lsof -F pn -- {}", lock.display()));
+        let unheld = compare(&unheld_lock, &codex);
+        assert!(unheld.live.is_none());
+        assert_eq!(unheld.accepts, Ok(Driver::Headless));
+
+        let reused_pid =
+            Fake::default().says("TZ=UTC ps -o lstart= -p 4242", "Sat Nov 28 23:57:12 2026");
+        assert!(compare(&reused_pid, &claude).live.is_none());
+
+        let listing = format!("p99\nn{}\n", lock.display());
+        let host = Fake::default()
+            .says("TZ=UTC ps -o lstart= -p 4242", "Sat Nov 28 23:56:12 2026")
+            .says(
+                &format!("lsof -F pn +D {}", roots.codex_locks.display()),
+                &listing,
+            )
+            .says(&format!("lsof -F pn -- {}", lock.display()), &listing)
+            .says("ps -o command= -p 99", "codex");
+        assert_eq!(compare(&host, &claude).holder_kind(), Some("headless"));
+        assert_eq!(compare(&host, &codex).holder_kind(), Some("tui"));
+
+        dir.write("pilot/claude/provider", b"claude");
+        dir.write("pilot/claude/session-id", CLAUDE_ID.as_bytes());
+        dir.write("pilot/codex/provider", b"codex");
+        dir.write(
+            "pilot/codex/session-file",
+            codex.path.to_str().unwrap().as_bytes(),
+        );
+        let host = host
+            .says("tmux -L pilot-claude has-session -t pilot", "")
+            .says(
+                "tmux -L pilot-claude list-clients -t pilot -F #{client_readonly}",
+                "",
+            )
+            .says("tmux -L pilot-codex has-session -t pilot", "")
+            .says(
+                "tmux -L pilot-codex list-clients -t pilot -F #{client_readonly}",
+                "",
+            );
+        assert_eq!(compare(&host, &claude).holder_kind(), Some("pilot"));
+        assert_eq!(compare(&host, &codex).holder_kind(), Some("pilot"));
+    }
+
+    struct NoProbes;
+    impl Host for NoProbes {
+        fn run(&self, program: &str, args: &[&str], _: bool) -> (bool, String) {
+            panic!("unexpected probe {program} {args:?}");
+        }
+
+        fn missing(&self, program: &str) -> bool {
+            panic!("unexpected tool check for {program}");
+        }
+
+        fn pid_exists(&self, pid: u32) -> io::Result<bool> {
+            panic!("unexpected PID probe for {pid}");
+        }
+    }
+
+    #[test]
+    fn checked_status_treats_impossible_claude_pids_as_stale() {
+        let dir = machine();
+        let roots = roots(&dir);
+        let file = crate::find(&roots, CLAUDE_ID).unwrap();
+        for pid in [-1, 0, i64::from(i32::MAX) + 1, i64::from(u32::MAX) + 1] {
+            dir.write(
+                &format!(".claude/sessions/{pid}.json"),
+                format!(r#"{{"pid":{pid},"sessionId":"{CLAUDE_ID}"}}"#).as_bytes(),
+            );
+        }
+        let status = status_of_checked(&file, &roots, &NoProbes, SystemTime::UNIX_EPOCH).unwrap();
+        assert!(status.live.is_none());
+        assert_eq!(status.accepts, Ok(Driver::Headless));
+    }
+
+    #[test]
+    fn checked_status_does_not_probe_unrelated_records_locks_or_pilots() {
+        let dir = machine();
+        let roots = roots(&dir);
+        dir.write(
+            ".claude/sessions/42.json",
+            br#"{"sessionId":"another","pid":42}"#,
+        );
+        dir.write(&format!(".codex/thread-writer-locks/{SUB_ID}.lock"), b"");
+        dir.write("pilot/unrelated/provider", b"claude");
+        dir.write("pilot/unrelated/session-id", b"another");
+        for id in [CLAUDE_ID, CODEX_ID] {
+            let file = crate::find(&roots, id).unwrap();
+            let status =
+                status_of_checked(&file, &roots, &NoProbes, SystemTime::UNIX_EPOCH).unwrap();
+            assert!(status.live.is_none());
+            assert!(status.pilot.is_none());
+        }
     }
 
     #[test]

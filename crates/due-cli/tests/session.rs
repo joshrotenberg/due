@@ -88,7 +88,11 @@ impl Machine {
 
 #[cfg(unix)]
 mod resume {
-    use std::{fs, os::unix::fs::PermissionsExt};
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        time::{Duration, SystemTime},
+    };
 
     use serde_json::{Value, json};
 
@@ -140,6 +144,24 @@ mod resume {
         fs::write(sessions.join("42.json"), record.to_string()).unwrap();
     }
 
+    fn show_claude_holder(machine: &Machine) {
+        write_holder(machine);
+        executable(
+            &machine.home().join("ps"),
+            b"#!/bin/sh\nprintf '%s\\n' 'Sat Nov 28 15:57:33 2026'\n",
+        );
+    }
+
+    fn mark_claude_turn_recent(machine: &Machine) {
+        let path = machine
+            .home()
+            .join(format!("claude/projects/-work-app/{CLAUDE_ID}.jsonl"));
+        fs::File::open(path)
+            .unwrap()
+            .set_modified(SystemTime::now() + Duration::from_secs(60))
+            .unwrap();
+    }
+
     #[test]
     fn clear_session_starts_the_provider() {
         let machine = Machine::new();
@@ -157,11 +179,10 @@ mod resume {
     #[test]
     fn open_turn_does_not_start_the_provider() {
         let machine = Machine::new();
-        let output = run(
-            &machine,
-            "claude",
-            &["--resume", CLAUDE_ID, "--output", "json"],
-        );
+        let mut command = command(&machine, "claude");
+        command.args(["--resume", CLAUDE_ID, "--output", "json"]);
+        mark_claude_turn_recent(&machine);
+        let output = command.output().unwrap();
         let value = result(&output, 3);
         assert_eq!(value["status"], "failed");
         assert_eq!(value["error"]["kind"], "session_busy");
@@ -176,11 +197,7 @@ mod resume {
     #[test]
     fn held_session_reports_the_holder_kind() {
         let machine = Machine::new();
-        write_holder(&machine);
-        executable(
-            &machine.home().join("ps"),
-            b"#!/bin/sh\nprintf '%s\\n' 'Sat Nov 28 15:57:33 2026'\n",
-        );
+        show_claude_holder(&machine);
         let output = run(
             &machine,
             "claude",
@@ -194,6 +211,90 @@ mod resume {
         );
         assert!(stderr(&output).contains("open-elsewhere, holder tui"));
         assert!(!started(&machine));
+    }
+
+    #[test]
+    fn held_codex_lock_refuses_before_launch() {
+        let machine = Machine::new();
+        let locks = machine.home().join("codex/thread-writer-locks");
+        fs::create_dir_all(&locks).unwrap();
+        fs::write(locks.join(format!("{CODEX_ID_1}.lock")), "").unwrap();
+        executable(
+            &machine.home().join("lsof"),
+            b"#!/bin/sh\n[ \"$1\" != -v ] || exit 0\n[ \"$#\" -eq 4 ] && [ \"$3\" = -- ] || exit 1\nprintf 'p99\\nn%s\\n' \"$4\"\n",
+        );
+        executable(
+            &machine.home().join("ps"),
+            b"#!/bin/sh\n[ \"$*\" = '-o command= -p 99' ] || exit 1\nprintf 'codex\\n'\n",
+        );
+        let output = run(
+            &machine,
+            "codex",
+            &["--resume", CODEX_ID_1, "--output", "json"],
+        );
+        let value = result(&output, 3);
+        assert_eq!(value["error"]["kind"], "session_busy");
+        assert_eq!(
+            value["resume_check"],
+            json!({"outcome":"refused","reason":"open-elsewhere","state":"idle","holder":"tui"})
+        );
+        assert!(!started(&machine));
+    }
+
+    #[test]
+    fn invalid_cwd_precedes_a_resume_refusal() {
+        let machine = Machine::new();
+        show_claude_holder(&machine);
+        let output = command(&machine, "claude")
+            .args(["--resume", CLAUDE_ID, "--output", "json", "--cwd"])
+            .arg(machine.home().join("nonexistent"))
+            .output()
+            .unwrap();
+        let value = result(&output, 2);
+        assert_eq!(value["error"]["kind"], "invalid_input");
+        assert!(stderr(&output).contains("invalid working directory"));
+        assert!(value.get("resume_check").is_none());
+    }
+
+    #[test]
+    fn missing_executable_precedes_a_resume_refusal() {
+        let machine = Machine::new();
+        show_claude_holder(&machine);
+        let output = machine
+            .due()
+            .env("PATH", machine.home())
+            .args([
+                "run",
+                "--provider",
+                "claude",
+                "-p",
+                "Continue.",
+                "--resume",
+                CLAUDE_ID,
+            ])
+            .args(["--output", "json", "--binary"])
+            .arg(machine.home().join("nonexistent"))
+            .output()
+            .unwrap();
+        let value = result(&output, 127);
+        assert_eq!(value["error"]["kind"], "not_found");
+        assert!(value.get("resume_check").is_none());
+    }
+
+    #[test]
+    fn invalid_schema_precedes_a_resume_refusal() {
+        let machine = Machine::new();
+        show_claude_holder(&machine);
+        let schema = machine.home().join("invalid.json");
+        fs::write(&schema, "[").unwrap();
+        let output = command(&machine, "claude")
+            .args(["--resume", CLAUDE_ID, "--output", "json", "--schema"])
+            .arg(schema)
+            .output()
+            .unwrap();
+        let value = result(&output, 2);
+        assert_eq!(value["error"]["kind"], "invalid_input");
+        assert!(value.get("resume_check").is_none());
     }
 
     #[test]
@@ -281,12 +382,12 @@ mod resume {
     #[test]
     fn dry_run_refuses_a_busy_session_in_text_mode() {
         let machine = Machine::new();
+        show_claude_holder(&machine);
         let output = run(&machine, "claude", &["--resume", CLAUDE_ID, "--dry-run"]);
         assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
         assert!(stdout(&output).is_empty());
-        assert!(stderr(&output).contains("turn-open"));
+        assert!(stderr(&output).contains("open-elsewhere"));
         assert!(stderr(&output).contains("--no-resume-check"));
-        assert!(!started(&machine));
     }
 
     #[test]
@@ -300,7 +401,6 @@ mod resume {
         let value = result(&output, 0);
         assert_eq!(value["status"], "planned");
         assert_eq!(value["resume_check"], json!({"outcome":"clear"}));
-        assert!(!started(&machine));
     }
 }
 

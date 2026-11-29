@@ -3,6 +3,8 @@ use std::{fs, io};
 use super::*;
 
 const ID: &str = "abcdef";
+const CODEX_ID: &str = "01a22497-bb5c-75e3-848e-ac796bcf919b";
+const NOW: SystemTime = SystemTime::UNIX_EPOCH;
 
 struct Fixture {
     _home: tempfile::TempDir,
@@ -27,21 +29,37 @@ impl Fixture {
             r#"{"type":"user","message":{"role":"user","content":"Review the code."}}"#,
             "\n"
         );
-        fs::write(
-            project.join(format!("{id}.jsonl")),
-            if open { prompt } else { "" },
-        )
-        .unwrap();
+        let path = project.join(format!("{id}.jsonl"));
+        fs::write(&path, if open { prompt } else { "" }).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(NOW)
+            .unwrap();
     }
 
-    fn claude_record(&self) {
+    fn codex_lock(&self) {
+        fs::create_dir_all(&self.roots.codex_archived).unwrap();
+        fs::write(
+            self.roots
+                .codex_archived
+                .join(format!("rollout-2026-11-28T15-57-33-{CODEX_ID}.jsonl")),
+            "",
+        )
+        .unwrap();
+        fs::create_dir_all(&self.roots.codex_locks).unwrap();
+        fs::write(self.roots.codex_locks.join(format!("{CODEX_ID}.lock")), "").unwrap();
+    }
+
+    fn claude_record(&self, entrypoint: &str, status: &str) {
         fs::create_dir_all(&self.roots.claude_records).unwrap();
         let record = serde_json::json!({
             "sessionId": ID,
             "pid": 42,
             "procStart": "Sat Nov 28 15:57:33 2026",
-            "entrypoint": "cli",
-            "status": "idle"
+            "entrypoint": entrypoint,
+            "status": status
         });
         fs::write(
             self.roots.claude_records.join("42.json"),
@@ -59,14 +77,7 @@ impl Fixture {
     }
 
     fn check(&self, id: &str, host: &dyn Host) -> ResumeCheckResult {
-        check(
-            ResumeCheck::default(),
-            Provider::Claude,
-            id,
-            &self.roots,
-            host,
-        )
-        .unwrap()
+        check_session(Provider::Claude, id, &self.roots, host, NOW).unwrap()
     }
 }
 
@@ -76,13 +87,22 @@ struct FakeHost {
     dead: &'static str,
     screen: &'static str,
     failed_probe: Option<&'static str>,
+    pid_reply: Option<bool>,
+    unheld_codex_lock: bool,
 }
 
 impl Host for FakeHost {
     fn run(&self, program: &str, args: &[&str], _: bool) -> (bool, String) {
         let output = match (program, args) {
+            ("ps", ["-o", "lstart=", "-p", "42"]) if self.pid_reply.is_some() => {
+                return (false, String::new());
+            }
             ("ps", ["-o", "lstart=", "-p", "42"]) => "Sat Nov 28 15:57:33 2026",
-            ("lsof", ["-F", "pn", "+D", _]) => "",
+            ("ps", ["-o", "command=", "-p", "99"]) => "codex",
+            ("lsof", ["-F", "pn", "--", _]) if self.unheld_codex_lock => {
+                return (false, String::new());
+            }
+            ("lsof", ["-F", "pn", "--", path]) => return (true, format!("p99\nn{path}\n")),
             ("tmux", ["-L", "pilot-project", "has-session", ..]) => "",
             ("tmux", ["-L", "pilot-project", "display-message", ..]) => self.dead,
             ("tmux", ["-L", "pilot-project", "list-clients", ..]) => self.clients,
@@ -101,6 +121,11 @@ impl Host for FakeHost {
         } else {
             Ok(self.run(program, args, utc))
         }
+    }
+
+    fn pid_exists(&self, pid: u32) -> io::Result<bool> {
+        assert_eq!(pid, 42);
+        Ok(self.pid_reply.expect("expected no PID probe"))
     }
 }
 
@@ -136,10 +161,86 @@ fn recent_open_turn_refuses_without_a_known_holder() {
 fn claude_record_reports_the_holder_kind() {
     let fixture = Fixture::new();
     fixture.session(ID, false);
-    fixture.claude_record();
+    fixture.claude_record("cli", "idle");
     assert_eq!(
         fixture.check(ID, &FakeHost::default()),
         refused("open-elsewhere", "idle", Some("tui"))
+    );
+}
+
+#[test]
+fn a_headless_holder_refuses_for_an_open_turn_only_when_the_turn_is_open_and_working() {
+    let fixture = Fixture::new();
+    for (open, state, reason) in [
+        (false, "idle", "open-elsewhere"),
+        (false, "busy", "open-elsewhere"),
+        (true, "busy", "turn-open"),
+    ] {
+        fixture.session(ID, open);
+        fixture.claude_record("sdk-cli", state);
+        let expected_state = if state == "busy" { "working" } else { state };
+        assert_eq!(
+            fixture.check(ID, &FakeHost::default()),
+            refused(reason, expected_state, Some("headless"))
+        );
+    }
+}
+
+#[test]
+fn codex_lock_reports_the_holder_kind() {
+    let fixture = Fixture::new();
+    fixture.codex_lock();
+    let result = check_session(
+        Provider::Codex,
+        CODEX_ID,
+        &fixture.roots,
+        &FakeHost::default(),
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(result, refused("open-elsewhere", "idle", Some("tui")));
+}
+
+#[test]
+fn unheld_codex_lock_is_clear() {
+    let fixture = Fixture::new();
+    fixture.codex_lock();
+    let host = FakeHost {
+        unheld_codex_lock: true,
+        ..FakeHost::default()
+    };
+    let result = check_session(Provider::Codex, CODEX_ID, &fixture.roots, &host, NOW).unwrap();
+    assert_eq!(result, ResumeCheckResult::Clear);
+}
+
+#[test]
+fn a_gone_claude_pid_leaves_a_stale_record() {
+    let fixture = Fixture::new();
+    fixture.session(ID, false);
+    fixture.claude_record("cli", "idle");
+    let host = FakeHost {
+        pid_reply: Some(false),
+        ..FakeHost::default()
+    };
+    assert_eq!(fixture.check(ID, &host), ResumeCheckResult::Clear);
+}
+
+#[test]
+fn a_hidden_claude_pid_leaves_ownership_unavailable() {
+    let fixture = Fixture::new();
+    fixture.session(ID, false);
+    fixture.claude_record("cli", "idle");
+    let host = FakeHost {
+        pid_reply: Some(true),
+        ..FakeHost::default()
+    };
+    assert_eq!(
+        fixture.check(ID, &host),
+        ResumeCheckResult::Unavailable {
+            detail: format!(
+                "ps could not see the process (PID 42) named by the Claude session record for {ID}"
+            )
+        }
     );
 }
 
@@ -194,9 +295,8 @@ fn pilot_refusals_keep_their_reasons() {
 fn another_provider_is_invalid_input_even_if_a_probe_would_fail() {
     let fixture = Fixture::new();
     fixture.session(ID, false);
-    fixture.claude_record();
-    let error = check(
-        ResumeCheck::Enforce,
+    fixture.claude_record("cli", "idle");
+    let error = check_session(
         Provider::Codex,
         ID,
         &fixture.roots,
@@ -204,6 +304,7 @@ fn another_provider_is_invalid_input_even_if_a_probe_would_fail() {
             failed_probe: Some("ps"),
             ..FakeHost::default()
         },
+        NOW,
     )
     .unwrap_err();
     assert_eq!(error.kind, ErrorKind::InvalidInput);
@@ -236,23 +337,78 @@ fn ambiguous_prefix_defers_to_the_provider() {
 }
 
 #[test]
+fn a_unique_prefix_cannot_match_a_busy_session() {
+    let fixture = Fixture::new();
+    fixture.session(ID, true);
+    assert_eq!(
+        fixture.check("abcd", &FakeHost::default()),
+        ResumeCheckResult::NotFound
+    );
+}
+
+#[test]
+fn a_unique_prefix_cannot_match_a_session_from_another_provider() {
+    let fixture = Fixture::new();
+    fixture.session(ID, false);
+    let result = check_session(
+        Provider::Codex,
+        "abcd",
+        &fixture.roots,
+        &FakeHost::default(),
+        NOW,
+    )
+    .unwrap();
+    assert_eq!(result, ResumeCheckResult::NotFound);
+}
+
+#[test]
+fn uuid_case_is_ignored_for_full_ids() {
+    let fixture = Fixture::new();
+    fixture.session(CODEX_ID, true);
+    assert_eq!(
+        fixture.check(&CODEX_ID.to_ascii_uppercase(), &FakeHost::default()),
+        refused("turn-open", "working", None)
+    );
+    fixture.session(ID, true);
+    assert_eq!(
+        fixture.check("ABCDEF", &FakeHost::default()),
+        ResumeCheckResult::NotFound
+    );
+}
+
+#[test]
 fn failed_holder_probe_preserves_the_error() {
     let fixture = Fixture::new();
     fixture.session(ID, false);
-    fixture.claude_record();
-    fs::create_dir_all(&fixture.roots.codex_locks).unwrap();
-    for program in ["ps", "lsof"] {
+    fixture.claude_record("cli", "idle");
+    fixture.codex_lock();
+    for (provider, id, program) in [
+        (Provider::Claude, ID, "ps"),
+        (Provider::Codex, CODEX_ID, "lsof"),
+    ] {
         let host = FakeHost {
             failed_probe: Some(program),
             ..FakeHost::default()
         };
         assert_eq!(
-            fixture.check(ID, &host),
+            check_session(provider, id, &fixture.roots, &host, NOW).unwrap(),
             ResumeCheckResult::Unavailable {
                 detail: format!("run {program}: probe denied")
             }
         );
     }
+}
+
+#[test]
+fn a_claude_check_does_not_probe_codex_locks() {
+    let fixture = Fixture::new();
+    fixture.session(ID, false);
+    fixture.codex_lock();
+    let host = FakeHost {
+        failed_probe: Some("lsof"),
+        ..FakeHost::default()
+    };
+    assert_eq!(fixture.check(ID, &host), ResumeCheckResult::Clear);
 }
 
 #[test]
@@ -267,12 +423,12 @@ fn session_read_failure_is_unavailable() {
         "invalid compressed bytes",
     )
     .unwrap();
-    let result = check(
-        ResumeCheck::Enforce,
+    let result = check_session(
         Provider::Codex,
         ID,
         &fixture.roots,
         &FakeHost::default(),
+        NOW,
     )
     .unwrap();
     assert!(matches!(result, ResumeCheckResult::Unavailable { detail } if !detail.is_empty()));
@@ -280,15 +436,11 @@ fn session_read_failure_is_unavailable() {
 
 #[test]
 fn skip_bypasses_the_lookup() {
-    let fixture = Fixture::new();
-    fixture.session(ID, false);
-    let result = check(
-        ResumeCheck::Skip,
-        Provider::Codex,
-        ID,
-        &fixture.roots,
-        &FakeHost::default(),
-    )
-    .unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let result = runtime
+        .block_on(check(ResumeCheck::Skip, Provider::Codex, ID))
+        .unwrap();
     assert_eq!(result, ResumeCheckResult::Skipped);
 }
