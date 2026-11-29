@@ -19,6 +19,8 @@ pub struct Cli {
 pub enum Command {
     /// Run one assignment, optionally continuing a saved native session.
     Run(Box<RunCommand>),
+    /// Read local Claude Code and Codex sessions.
+    Session(crate::session::SessionArgs),
     /// Supervise resident turns, streamed items and independent checks in JavaScript.
     #[cfg(feature = "harness")]
     Script(crate::script::ScriptArgs),

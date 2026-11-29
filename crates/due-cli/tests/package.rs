@@ -205,6 +205,7 @@ fn source_distribution_has_its_docs_contracts_and_no_plugin_services() {
         "crates/due-cli/embedded-skills/run/SKILL.md",
         "crates/due-cli/embedded-skills/contracts/SKILL.md",
         "crates/due-cli/embedded-skills/observe/SKILL.md",
+        "crates/due-cli/embedded-skills/session/SKILL.md",
         "crates/due-cli/embedded-skills/supervise/SKILL.md",
         "crates/due-harness/Cargo.toml",
         "crates/due-harness/src/lib.rs",
