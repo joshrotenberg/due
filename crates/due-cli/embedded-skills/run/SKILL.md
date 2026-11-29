@@ -127,6 +127,13 @@ way to relocate native history to another workspace. Ephemeral runs may return
 IDs, but cannot be resumed; later disabling ephemeral mode cannot recover them.
 Due has no implicit last-session selection or private session database.
 
+Due checks who holds the session before starting the provider, including on a
+dry run. If the result reports `session_busy` and exit 3, inspect
+`resume_check.reason` and `resume_check.holder`. Use `due session wait ID` to
+wait for an open turn and retry once the holder releases the session. Pass
+`--no-resume-check` to bypass the check. The check and provider start are not
+atomic. Another process can take the session between them.
+
 ## Native permissions and options
 
 Select `--access read` to read files and run sandboxed commands, or `--access edit`

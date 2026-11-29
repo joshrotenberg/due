@@ -153,6 +153,35 @@
         "null"
       ]
     },
+    "resume_check": {
+      "description": "Present when a resumed run reaches a session check outcome.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["outcome"],
+      "properties": {
+        "outcome": { "enum": ["clear", "refused", "not_found", "unavailable", "skipped"] },
+        "reason": { "enum": ["turn-open", "open-elsewhere", "taken", "not-at-prompt", "exited"] },
+        "state": { "enum": ["exited", "taken", "waiting", "working", "idle", "cut-off", "at-rest"] },
+        "holder": { "type": "string" },
+        "detail": { "type": "string" }
+      },
+      "oneOf": [
+        {
+          "properties": { "outcome": { "enum": ["clear", "not_found", "skipped"] } },
+          "not": { "anyOf": [{ "required": ["reason"] }, { "required": ["state"] }, { "required": ["holder"] }, { "required": ["detail"] }] }
+        },
+        {
+          "properties": { "outcome": { "const": "refused" } },
+          "required": ["reason", "state"],
+          "not": { "required": ["detail"] }
+        },
+        {
+          "properties": { "outcome": { "const": "unavailable" } },
+          "required": ["detail"],
+          "not": { "anyOf": [{ "required": ["reason"] }, { "required": ["state"] }, { "required": ["holder"] }] }
+        }
+      ]
+    },
     "usage": {
       "anyOf": [
         {
@@ -304,6 +333,7 @@
             "max_budget",
             "configuration",
             "session_not_found",
+            "session_busy",
             "unsupported",
             "provider",
             "protocol",

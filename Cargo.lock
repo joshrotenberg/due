@@ -290,6 +290,7 @@ version = "0.2.1"
 dependencies = [
  "claude-wrapper",
  "codex-wrapper",
+ "due-session",
  "humantime",
  "libc",
  "serde",

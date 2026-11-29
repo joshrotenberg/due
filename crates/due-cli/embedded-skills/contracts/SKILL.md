@@ -124,11 +124,15 @@ validate constraints, convert incompatible schemas, repair answers, or retry.
 - `usage` holds nullable native counters; cache accounting differs by provider.
   Do not infer missing totals. `cost_usd` is available Claude cost, otherwise null.
 - `duration_ms` includes Due input, setup, execution, and cleanup time.
+- `resume_check` describes a resumed run's local session check, including on
+  dry runs. Its `outcome` is `clear`, `refused`, `not_found`, `unavailable`,
+  or `skipped`. Refusals add `reason`, `state`, and `holder` when known.
+  An unavailable check adds I/O error text in `detail`.
 - `error` contains `kind`, `message`, and nullable `provider_exit_code`.
   Trace-enabled runs also include `run_id` and a trace delivery summary.
 
 Read typed errors before interpreting prose: `authentication`, `max_turns`,
-`max_budget`, `configuration`, `session_not_found`, `unsupported`, `provider`,
+`max_budget`, `configuration`, `session_not_found`, `session_busy`, `unsupported`, `provider`,
 `protocol`, `io`, `invalid_input`, `timeout`, `cancelled`, and `not_found`.
 Unknown native failures remain `provider`. Missing Claude structured data or
 invalid Codex JSON on an otherwise successful schema run becomes `protocol`.
@@ -136,7 +140,12 @@ An earlier native, timeout, or cancellation failure keeps its category.
 Some buffered Claude cap errors expose only session and cost; metadata can be incomplete.
 
 Exit codes are 0 for success/planning, 1 for execution failures, 2 for invalid
-input, 124 for timeout, 127 for a missing executable, and 130 for cancellation.
+input, 3 for a refused resume, 124 for timeout, 127 for a missing executable,
+and 130 for cancellation.
+On `session_busy`, use `due session wait ID` for an open turn and retry once
+the holder releases the session, or bypass the check with `--no-resume-check`.
+The check and provider start are not atomic. Another process can take the session
+between them.
 After argument parsing, JSON mode emits one result even on runtime failure;
 CLI syntax errors instead follow normal stderr/exit-2 behavior.
 Request intake errors use `provider: null`, `invalid_input`, and exit 2. Runtime

@@ -63,9 +63,14 @@ impl Machine {
     }
 
     fn command(&self, subcommand: &str) -> Command {
+        let mut command = self.due();
+        command.args(["session", subcommand]);
+        command
+    }
+
+    fn due(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_due"));
         command
-            .args(["session", subcommand])
             .env("CLAUDE_CONFIG_DIR", self.home().join("claude"))
             .env("CODEX_HOME", self.home().join("codex"))
             .env("PILOT_STATE_DIR", self.home().join("pilot"))
@@ -78,6 +83,224 @@ impl Machine {
             .args(args)
             .output()
             .expect("due runs")
+    }
+}
+
+#[cfg(unix)]
+mod resume {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    use serde_json::{Value, json};
+
+    use super::{CLAUDE_ID, CODEX_ID_1, Command, Machine, Output, stderr, stdout};
+
+    fn executable(path: &std::path::Path, script: &[u8]) {
+        fs::write(path, script).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn command(machine: &Machine, provider: &str) -> Command {
+        let home = machine.home();
+        let binary = home.join("fake-provider");
+        executable(&binary, include_bytes!("fixtures/fake-agent.sh"));
+        let mut command = machine.due();
+        command
+            .args(["run", "--provider", provider, "-p", "Continue.", "--binary"])
+            .arg(binary)
+            .env("PATH", home)
+            .env("DUE_TEST_DIR", home)
+            .env("DUE_TEST_PROVIDER", provider)
+            .env("DUE_TEST_MODE", "success");
+        command
+    }
+
+    fn run(machine: &Machine, provider: &str, args: &[&str]) -> Output {
+        command(machine, provider).args(args).output().unwrap()
+    }
+
+    fn result(output: &Output, exit: i32) -> Value {
+        assert_eq!(output.status.code(), Some(exit), "{}", stderr(output));
+        super::json(output)
+    }
+
+    fn started(machine: &Machine) -> bool {
+        machine.home().join("argv").exists()
+    }
+
+    fn write_holder(machine: &Machine) {
+        let sessions = machine.home().join("claude/sessions");
+        fs::create_dir_all(&sessions).unwrap();
+        let record = json!({
+            "sessionId": CLAUDE_ID,
+            "pid": 42,
+            "procStart": "Sat Nov 28 15:57:33 2026",
+            "entrypoint": "cli",
+            "status": "idle"
+        });
+        fs::write(sessions.join("42.json"), record.to_string()).unwrap();
+    }
+
+    #[test]
+    fn clear_session_starts_the_provider() {
+        let machine = Machine::new();
+        let output = run(
+            &machine,
+            "codex",
+            &["--resume", CODEX_ID_1, "--output", "json"],
+        );
+        let value = result(&output, 0);
+        assert_eq!(value["status"], "succeeded");
+        assert_eq!(value["resume_check"], json!({"outcome":"clear"}));
+        assert!(started(&machine));
+    }
+
+    #[test]
+    fn open_turn_does_not_start_the_provider() {
+        let machine = Machine::new();
+        let output = run(
+            &machine,
+            "claude",
+            &["--resume", CLAUDE_ID, "--output", "json"],
+        );
+        let value = result(&output, 3);
+        assert_eq!(value["status"], "failed");
+        assert_eq!(value["error"]["kind"], "session_busy");
+        assert_eq!(
+            value["resume_check"],
+            json!({"outcome":"refused","reason":"turn-open","state":"working"})
+        );
+        assert!(stderr(&output).contains("--no-resume-check"));
+        assert!(!started(&machine));
+    }
+
+    #[test]
+    fn held_session_reports_the_holder_kind() {
+        let machine = Machine::new();
+        write_holder(&machine);
+        executable(
+            &machine.home().join("ps"),
+            b"#!/bin/sh\nprintf '%s\\n' 'Sat Nov 28 15:57:33 2026'\n",
+        );
+        let output = run(
+            &machine,
+            "claude",
+            &["--resume", CLAUDE_ID, "--output", "json"],
+        );
+        let value = result(&output, 3);
+        assert_eq!(value["error"]["kind"], "session_busy");
+        assert_eq!(
+            value["resume_check"],
+            json!({"outcome":"refused","reason":"open-elsewhere","state":"idle","holder":"tui"})
+        );
+        assert!(stderr(&output).contains("open-elsewhere, holder tui"));
+        assert!(!started(&machine));
+    }
+
+    #[test]
+    fn override_accepts_a_resume_id_from_the_profile() {
+        let machine = Machine::new();
+        let profile = machine.home().join("request.json");
+        fs::write(
+            &profile,
+            json!({"schema_version":1,"resume":CLAUDE_ID}).to_string(),
+        )
+        .unwrap();
+        let output = command(&machine, "claude")
+            .arg("--request")
+            .arg(profile)
+            .args(["--no-resume-check", "--output", "json"])
+            .output()
+            .unwrap();
+        let value = result(&output, 0);
+        assert_eq!(value["resume_check"], json!({"outcome":"skipped"}));
+        assert!(started(&machine));
+    }
+
+    #[test]
+    fn override_requires_a_resume_id() {
+        let machine = Machine::new();
+        let output = run(
+            &machine,
+            "claude",
+            &["--no-resume-check", "--output", "json"],
+        );
+        let value = result(&output, 2);
+        assert_eq!(value["error"]["kind"], "invalid_input");
+        assert!(stderr(&output).contains("--no-resume-check requires a resume ID"));
+        assert!(!started(&machine));
+    }
+
+    #[test]
+    fn unknown_id_is_left_to_the_provider() {
+        let machine = Machine::new();
+        let output = run(
+            &machine,
+            "claude",
+            &["--resume", "unknown", "--output", "json"],
+        );
+        let value = result(&output, 0);
+        assert_eq!(value["resume_check"], json!({"outcome":"not_found"}));
+        assert!(started(&machine));
+    }
+
+    #[test]
+    fn holder_probe_failure_is_left_to_the_provider() {
+        let machine = Machine::new();
+        write_holder(&machine);
+        let output = run(
+            &machine,
+            "claude",
+            &["--resume", CLAUDE_ID, "--output", "json"],
+        );
+        let value = result(&output, 0);
+        assert_eq!(value["resume_check"]["outcome"], "unavailable");
+        assert!(
+            value["resume_check"]["detail"]
+                .as_str()
+                .unwrap()
+                .starts_with("run ps: ")
+        );
+        assert!(started(&machine));
+    }
+
+    #[test]
+    fn wrong_provider_is_invalid_input() {
+        let machine = Machine::new();
+        let output = run(
+            &machine,
+            "claude",
+            &["--resume", CODEX_ID_1, "--output", "json"],
+        );
+        let value = result(&output, 2);
+        assert_eq!(value["error"]["kind"], "invalid_input");
+        assert!(value.get("resume_check").is_none());
+        assert!(stderr(&output).contains("belongs to codex"));
+        assert!(!started(&machine));
+    }
+
+    #[test]
+    fn dry_run_refuses_a_busy_session_in_text_mode() {
+        let machine = Machine::new();
+        let output = run(&machine, "claude", &["--resume", CLAUDE_ID, "--dry-run"]);
+        assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
+        assert!(stdout(&output).is_empty());
+        assert!(stderr(&output).contains("turn-open"));
+        assert!(stderr(&output).contains("--no-resume-check"));
+        assert!(!started(&machine));
+    }
+
+    #[test]
+    fn dry_run_reports_a_clear_session_in_its_plan() {
+        let machine = Machine::new();
+        let output = run(
+            &machine,
+            "codex",
+            &["--resume", CODEX_ID_1, "--dry-run", "--output", "json"],
+        );
+        let value = result(&output, 0);
+        assert_eq!(value["status"], "planned");
+        assert_eq!(value["resume_check"], json!({"outcome":"clear"}));
+        assert!(!started(&machine));
     }
 }
 

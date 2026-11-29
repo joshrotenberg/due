@@ -208,6 +208,7 @@
         "max_budget",
         "configuration",
         "session_not_found",
+        "session_busy",
         "unsupported",
         "provider",
         "protocol",

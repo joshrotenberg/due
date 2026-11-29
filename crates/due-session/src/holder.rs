@@ -27,6 +27,11 @@ pub trait Host {
     /// `utc` sets `TZ=UTC` for the program.
     fn run(&self, program: &str, args: &[&str], utc: bool) -> (bool, String);
 
+    /// Runs a probe, preserving errors starting or reading from the program.
+    fn try_run(&self, program: &str, args: &[&str], utc: bool) -> io::Result<(bool, String)> {
+        Ok(self.run(program, args, utc))
+    }
+
     /// Whether the program cannot be started at all. A probe that cannot
     /// run has not said "nobody".
     fn missing(&self, _program: &str) -> bool {
@@ -40,18 +45,20 @@ pub struct Machine;
 
 impl Host for Machine {
     fn run(&self, program: &str, args: &[&str], utc: bool) -> (bool, String) {
+        self.try_run(program, args, utc).unwrap_or_default()
+    }
+
+    fn try_run(&self, program: &str, args: &[&str], utc: bool) -> io::Result<(bool, String)> {
         let mut command = Command::new(program);
         command.args(args);
         if utc {
             command.env("TZ", "UTC");
         }
-        match command.output() {
-            Ok(output) => (
-                output.status.success(),
-                String::from_utf8_lossy(&output.stdout).into_owned(),
-            ),
-            Err(_) => (false, String::new()),
-        }
+        let output = command.output()?;
+        Ok((
+            output.status.success(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+        ))
     }
 
     fn missing(&self, program: &str) -> bool {

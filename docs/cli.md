@@ -111,6 +111,7 @@ committed for reproducible application builds.
 | `--output text\|json` | Final answer text by default, or one versioned JSON result. |
 | `--schema FILE` | Request a structured answer using a JSON Schema; preserve it as a JSON value in the result. |
 | `--resume ID` | Continue a native session/thread with the supplied prompt. |
+| `--no-resume-check` | Skip the session check. Requires a resume ID from the CLI or profile. |
 | `--ephemeral` / `--no-ephemeral` | Explicitly disable / allow native session persistence, overriding the profile. Ephemeral conflicts with resume. |
 | `--clear-native-args` | Replace profile native arguments with an empty list. Conflicts with arguments after `--`. |
 | `--dry-run` | Validate the merged request and show executable, argv, cwd, and stdin size without launching a provider. |
@@ -288,6 +289,17 @@ earlier ephemeral run did not save. Codex can restore a session's native
 workspace on resume. Verify the intended session and workspace before follow-up;
 Due's `--cwd` sets the child process directory and does not promise to relocate
 historical native sessions. See the [persistent profile recipe](#reusable-codex-workspace-profile).
+
+Due checks the local session before starting the provider or reporting a dry-run
+plan. If the session is busy, held by another process, or held by a pilot, Due
+refuses with exit 3. Wait for an open turn with `due session wait ID` and retry
+once the holder has released the session, or bypass the check with
+`--no-resume-check`. The check and provider start are not atomic. Another
+process can take the session between them.
+
+An ID found under another provider is invalid input. If no single local session
+matches the ID or the check encounters an I/O error, Due proceeds and lets the
+provider decide.
 
 ## Sessions
 
@@ -991,8 +1003,13 @@ available session, cost, and partial-text data; availability depends on what the
 provider and wrapper returned. Request intake failures have `provider: null`;
 results after provider resolution identify `claude` or `codex`.
 
+After a resume check, `resume_check.outcome` is `clear`, `refused`, `not_found`,
+`unavailable`, or `skipped`. Refusals include the session's `reason`, `state`,
+and `holder` kind when known. An unavailable check includes the I/O error in
+`detail`. Dry runs report the same outcomes.
+
 Error kinds are `invalid_input`, `authentication`, `max_turns`, `max_budget`,
-`configuration`, `session_not_found`, `unsupported`, `provider`, `protocol`, `io`,
+`configuration`, `session_not_found`, `session_busy`, `unsupported`, `provider`, `protocol`, `io`,
 `timeout`, `cancelled`, and `not_found`. Typed wrapper failures and verified
 native error codes supply these categories; unrecognized native failures remain
 `provider`. No message parsing is added by Due. `unsupported` covers a reported
@@ -1012,6 +1029,7 @@ is always null. `duration_ms` is Due's elapsed time, including input/setup/clean
 | `0` | Successful turn or dry run |
 | `1` | Provider, protocol, or I/O failure |
 | `2` | Invalid invocation, input, or conflicting options |
+| `3` | Resume refused by the session check |
 | `124` | Execution timeout |
 | `127` | Provider executable not found |
 | `130` | Cancelled by Ctrl-C or Unix SIGTERM/SIGHUP |

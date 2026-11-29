@@ -13,6 +13,7 @@
 //! | `cut-off` | A turn is open and no process has the session: it died |
 //! | `at-rest` | No open turn and no process has the session |
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -336,6 +337,39 @@ impl Holders {
             pilots: pilots(roots, host),
             live,
         })
+    }
+
+    /// Reads holders while preserving I/O errors from process probes.
+    pub fn read_checked(roots: &Roots, host: &dyn Host) -> io::Result<Self> {
+        struct CheckedHost<'a> {
+            host: &'a dyn Host,
+            error: RefCell<Option<io::Error>>,
+        }
+
+        impl Host for CheckedHost<'_> {
+            fn run(&self, program: &str, args: &[&str], utc: bool) -> (bool, String) {
+                match self.host.try_run(program, args, utc) {
+                    Ok(result) => result,
+                    Err(error) => {
+                        self.error.borrow_mut().get_or_insert_with(|| {
+                            io::Error::new(error.kind(), format!("run {program}: {error}"))
+                        });
+                        (false, String::new())
+                    }
+                }
+            }
+        }
+
+        // Let the actual probes report errors instead of testing for missing tools.
+        let checked = CheckedHost {
+            host,
+            error: RefCell::new(None),
+        };
+        let holders = Self::read(roots, &checked);
+        match checked.error.into_inner() {
+            Some(error) => Err(error),
+            None => holders,
+        }
     }
 
     fn pilot_of(&self, path: &Path) -> Option<&Pilot> {

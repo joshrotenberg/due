@@ -88,6 +88,12 @@ PROFILES AND RESUME
   Substitute the returned result.session_id for NATIVE_SESSION_ID. Resume needs
   the same provider and its saved state. Ephemeral sessions cannot be resumed.
 
+  Due checks the session before starting the provider or reporting a dry-run
+  plan. If resume is refused, wait with due session wait ID or bypass the check
+  with --no-resume-check. That flag requires a resume ID from the CLI or profile.
+  The check and provider start are not atomic. Another process can take the
+  session between them.
+
   Explicit execution flags override profile values; omitted flags inherit.
   --no-ephemeral overrides profile true. Native options after -- replace the
   entire native_args list; --clear-native-args clears it. A bare -- inherits it.
@@ -151,7 +157,7 @@ PLANNING AND NATIVE OPTIONS
   Without --access, provider settings and permissions apply. Due does not retry automatically.
 
 EXIT CODES
-  0 success/planned; 1 execution failure; 2 invalid input; 124 timeout;
+  0 success/planned; 1 execution failure; 2 invalid input; 3 resume refused; 124 timeout;
   127 missing executable; 130 cancellation. After argument parsing, JSON mode
   returns an envelope on failure too. CLI syntax errors use stderr and exit 2.
 

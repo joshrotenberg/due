@@ -266,6 +266,7 @@ fn result_schema_covers_plans_and_input_errors_and_rejects_broken_presence() {
             .unwrap();
         let result: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert!(result["provenance"].is_object());
+        assert!(result.get("resume_check").is_none());
         assert!(matches(&schema, &result, &schema), "result={result}");
         let mut broken = result.clone();
         broken["structured_output_present"] = json!(false);
@@ -452,4 +453,40 @@ fn request_access_and_planned_environment_have_version_one_schemas() {
         invocation["env"] = invalid;
         assert!(!matches(schema, &invocation, &result));
     }
+}
+
+#[test]
+fn resume_check_outcomes_have_version_one_schemas() {
+    let result = exported("result");
+    let check = &result["properties"]["resume_check"];
+    for value in [
+        json!({"outcome":"clear"}),
+        json!({"outcome":"refused","reason":"open-elsewhere","state":"idle","holder":"tui"}),
+        json!({"outcome":"refused","reason":"turn-open","state":"working"}),
+        json!({"outcome":"not_found"}),
+        json!({"outcome":"unavailable","detail":"run ps: permission denied"}),
+        json!({"outcome":"skipped"}),
+    ] {
+        assert!(matches(check, &value, &result), "{value}");
+    }
+    for invalid in [
+        json!(null),
+        json!({"outcome":"skipped","holder":"tui"}),
+        json!({"outcome":"clear","reason":"turn-open"}),
+        json!({"outcome":"refused","state":"working"}),
+        json!({"outcome":"refused","reason":"turn-open"}),
+        json!({"outcome":"refused","reason":"turn_open","state":"working"}),
+        json!({"outcome":"unavailable"}),
+        json!({"outcome":"unavailable","detail":"no ps","state":"idle"}),
+    ] {
+        assert!(!matches(check, &invalid, &result), "{invalid}");
+    }
+    let error = json!({"kind":"session_busy","message":"cannot resume","provider_exit_code":null});
+    assert!(matches(&result["$defs"]["error"], &error, &result));
+    let trace = exported("trace");
+    assert!(matches(
+        &trace["properties"]["error_kind"],
+        &error["kind"],
+        &trace
+    ));
 }

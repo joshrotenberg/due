@@ -9,12 +9,13 @@ publish.workspace = true
 
 [features]
 default = ["resident"]
-oneshot = ["dep:claude-wrapper", "dep:codex-wrapper", "dep:libc", "dep:tempfile", "dep:toml", "dep:which"]
+oneshot = ["dep:claude-wrapper", "dep:codex-wrapper", "dep:due-session", "dep:libc", "dep:tempfile", "dep:toml", "dep:which"]
 resident = ["codex-wrapper/app-server", "dep:claude-wrapper", "dep:codex-wrapper", "dep:tokio", "dep:toml", "dep:uuid", "dep:which"]
 
 [dependencies]
 claude-wrapper = { workspace = true, optional = true }
 codex-wrapper = { workspace = true, optional = true }
+due-session = { workspace = true, optional = true }
 humantime.workspace = true
 serde = { workspace = true, features = ["derive", "rc"] }
 serde_json.workspace = true
