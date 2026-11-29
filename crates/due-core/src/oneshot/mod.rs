@@ -4,10 +4,12 @@ mod codex;
 mod observer;
 mod output;
 mod policy;
+mod resume;
 mod schema;
 
 use crate::provenance;
 pub use observer::{ActivityKind, ActivityStatus, RunObserver};
+pub use resume::ResumeCheck;
 
 use std::{
     future::Future,
@@ -17,7 +19,7 @@ use std::{
 };
 
 use crate::{
-    result::{ErrorKind, Invocation, RunError, RunResult},
+    result::{ErrorKind, Invocation, ResumeCheckResult, RunError, RunResult},
     types::{
         Access, Effort, MAX_INPUT, Provider, validate_model, validate_native_id,
         validate_native_input, validate_prompt, validate_timeout,
@@ -39,6 +41,7 @@ pub struct RunOptions {
     pub timeout: Option<Duration>,
     pub schema: Option<PathBuf>,
     pub resume: Option<String>,
+    pub resume_check: ResumeCheck,
     pub ephemeral: bool,
     pub dry_run: bool,
     pub binary: Option<PathBuf>,
@@ -57,6 +60,7 @@ impl RunOptions {
             timeout: None,
             schema: None,
             resume: None,
+            resume_check: ResumeCheck::default(),
             ephemeral: false,
             dry_run: false,
             binary: None,
@@ -119,6 +123,17 @@ impl Context {
         };
         require_utf8_path(&binary, "executable")?;
         let schema = run.schema.as_deref().map(Schema::load).transpose()?;
+        if run.resume.is_some()
+            && !run.dry_run
+            && !binary
+                .try_exists()
+                .map_err(|error| RunError::io("inspect executable", error))?
+        {
+            return Err(RunError::new(
+                ErrorKind::NotFound,
+                format!("executable {} was not found", binary.display()),
+            ));
+        }
         Ok(Self {
             env: run
                 .access
@@ -198,15 +213,37 @@ where
         });
     let context = match validation.and_then(|()| Context::resolve(run)) {
         Ok(context) => context,
-        Err(error) => {
-            return RunResult::new(run.provider)
-                .with_schema_requested(run.schema.is_some())
-                .fail(error);
-        }
+        Err(error) => return RunResult::new(run.provider).fail(error),
     };
+    let Some(id) = run.resume.as_deref() else {
+        return execute_provider(run, &context, prompt, progress, cancel).await;
+    };
+    let resume_check = match resume::check(run.resume_check, run.provider, id).await {
+        Ok(check) => check,
+        Err(error) => return RunResult::new(run.provider).fail(error),
+    };
+    let mut result = if let ResumeCheckResult::Refused { reason, holder, .. } = &resume_check {
+        RunResult::new(run.provider).fail(resume::busy(id, reason, holder.as_deref()))
+    } else {
+        execute_provider(run, &context, prompt, progress, cancel).await
+    };
+    result.resume_check = Some(resume_check);
+    result
+}
+
+async fn execute_provider<C>(
+    run: &RunOptions,
+    context: &Context,
+    prompt: &str,
+    progress: &Progress,
+    cancel: C,
+) -> RunResult
+where
+    C: Future<Output = ()> + Send,
+{
     let result = match run.provider {
-        Provider::Claude => claude::execute(run, &context, prompt, progress, cancel).await,
-        Provider::Codex => codex::execute(run, &context, prompt, progress, cancel).await,
+        Provider::Claude => claude::execute(run, context, prompt, progress, cancel).await,
+        Provider::Codex => codex::execute(run, context, prompt, progress, cancel).await,
     };
     if context.schema.is_some() {
         schema::normalize(result)

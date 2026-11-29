@@ -1,6 +1,7 @@
 use std::{path::PathBuf, time::Duration};
 
 use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
+use due_core::oneshot::ResumeCheck;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -158,6 +159,10 @@ pub struct RunCommand {
     #[arg(long, value_name = "ID", conflicts_with = "ephemeral", value_parser = clap::builder::NonEmptyStringValueParser::new(), help_heading = "Execution")]
     pub resume: Option<String>,
 
+    /// Skip the session holder check for a resumed run.
+    #[arg(long, help_heading = "Execution")]
+    pub no_resume_check: bool,
+
     /// Ask the provider not to persist this session.
     #[arg(long, conflicts_with = "no_ephemeral", help_heading = "Execution")]
     pub ephemeral: bool,
@@ -217,6 +222,7 @@ pub struct RunArgs {
     pub output: Output,
     pub schema: Option<PathBuf>,
     pub resume: Option<String>,
+    pub resume_check: ResumeCheck,
     pub ephemeral: bool,
     pub dry_run: bool,
     pub binary: Option<PathBuf>,
@@ -238,6 +244,7 @@ impl RunArgs {
             timeout: self.timeout,
             schema: self.schema.clone(),
             resume: self.resume.clone(),
+            resume_check: self.resume_check,
             ephemeral: self.ephemeral,
             dry_run: self.dry_run,
             binary: self.binary.clone(),

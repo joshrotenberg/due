@@ -283,6 +283,7 @@ version = "0.2.1"
 dependencies = [
  "claude-wrapper",
  "codex-wrapper",
+ "due-session",
  "humantime",
  "libc",
  "serde",
@@ -331,6 +332,7 @@ dependencies = [
 name = "due-session"
 version = "0.2.1"
 dependencies = [
+ "libc",
  "regex",
  "serde_json",
  "zstd",

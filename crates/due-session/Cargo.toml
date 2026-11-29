@@ -13,3 +13,6 @@ regex.workspace = true
 # Tool input is shown in the order it was written.
 serde_json = { workspace = true, features = ["preserve_order"] }
 zstd.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
