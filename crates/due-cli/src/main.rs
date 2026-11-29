@@ -5,7 +5,7 @@ mod help;
 #[cfg(feature = "mcp-stdio")]
 mod mcp;
 mod plugin;
-#[cfg(feature = "mcp-stdio")]
+#[cfg(all(unix, feature = "mcp-stdio"))]
 mod repl;
 mod request;
 use due::result;
@@ -39,7 +39,7 @@ async fn main() -> ExitCode {
         Command::Session(args) => session::execute(&args),
         #[cfg(feature = "mcp-stdio")]
         Command::Mcp(args) => mcp::execute(args).await,
-        #[cfg(feature = "mcp-stdio")]
+        #[cfg(all(unix, feature = "mcp-stdio"))]
         Command::Repl(args) => repl::execute(args),
         Command::Plugin(args) => plugin::execute(args).await,
         Command::Skills(args) => skills::execute(&args),

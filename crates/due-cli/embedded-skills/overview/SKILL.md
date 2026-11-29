@@ -32,6 +32,7 @@ due schema request              # Also: result, trace, trace-summary
 `-h` is the compact reference; `--help` adds examples and detail. A command or
 guide missing from `due -h` or `due skills` is not available in this build. In
 particular, `repl`, `mcp`, and `rpc` and their guides depend on how Due was built.
+`repl` is available on Unix builds.
 Do not guess flags: read `due COMMAND --help`.
 
 Guides in the full catalog:
@@ -46,7 +47,7 @@ Guides in the full catalog:
 | `contracts` | Interpret the result envelope, typed errors and exit codes |
 | `observe` | Watch a `due run` through content-limited traces |
 | `mcp` | Configure a stdio MCP client to manage workers (requires `mcp-stdio`, enabled by default) |
-| `repl` | Use Due's MCP tools in a terminal (requires `mcp-stdio` and a separate installation of mcp-repl) |
+| `repl` | Use Due's MCP tools in a terminal on Unix (requires `mcp-stdio` and a separate installation of mcp-repl) |
 | `rpc` | Write a raw stdio JSON-RPC client (requires the opt-in `rpc` feature) |
 
 Load only what the task needs.
@@ -57,7 +58,7 @@ Load only what the task needs.
 | --- | --- |
 | One bounded task, one answer | `due run` (`due skills show run`) |
 | Follow-up using saved native context, separate processes | `due run --resume ID` |
-| Run turns and browse sessions interactively in a terminal | `due repl` if this build includes `mcp-stdio` and mcp-repl is installed (guide `repl`) |
+| Run turns and browse sessions interactively in a terminal | `due repl` on Unix if this build includes `mcp-stdio` and mcp-repl is installed (guide `repl`) |
 | An MCP client starts workers, follows up, reads items, or replies to approvals | `due mcp` (guide `mcp`) |
 | Your own program drives a resident session in any language | `due rpc` with the opt-in `rpc` feature (`due skills show rpc`) |
 

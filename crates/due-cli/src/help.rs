@@ -9,9 +9,9 @@ pub fn overview() -> String {
     #[cfg(feature = "rpc")]
     text.push_str("  rpc       Build a client in any language over resident JSON-RPC stdio.\n");
     #[cfg(feature = "mcp-stdio")]
-    text.push_str(
-        "  mcp       Serve multiple workers to one MCP client over stdio.\n  repl      Use Due's MCP tools interactively with mcp-repl.\n",
-    );
+    text.push_str("  mcp       Serve multiple workers to one MCP client over stdio.\n");
+    #[cfg(all(unix, feature = "mcp-stdio"))]
+    text.push_str("  repl      Use Due's MCP tools interactively with mcp-repl.\n");
     text.push_str(
         "  session   List, inspect, follow and wait on local Claude Code and Codex sessions.\n",
     );
@@ -22,15 +22,17 @@ pub fn overview() -> String {
     text.push_str("    due skills show rpc                  Implement a raw RPC client\n");
     #[cfg(feature = "mcp-stdio")]
     text.push_str(
-        "    due skills show mcp                  Configure an MCP client and manage workers\n    due skills show repl                 Use Due's MCP tools in a terminal\n",
+        "    due skills show mcp                  Configure an MCP client and manage workers\n",
     );
+    #[cfg(all(unix, feature = "mcp-stdio"))]
+    text.push_str("    due skills show repl                 Use Due's MCP tools in a terminal\n");
     text.push_str(
         "    due schema request                  Export the request JSON Schema\n    due build-info --output json        Report this binary's revision and features\n    due run --help                      Examples and options for a command\n\nSETUP\n    due plugin install --dry-run        Preview local plugin setup\n    due plugin install                  Register the bundled plugin in both hosts\n    due plugin status                   Report where the plugin is installed\n  Due must be on PATH. Install and authenticate Claude Code or Codex separately.\n  Guides, schemas and help work without a provider or source checkout.\n\nRESULTS\n  Due owns execution and process cleanup; the caller owns the assignment, native\n  permission policy, independent acceptance checks and authorized follow-ups.\n  A successful worker turn does not establish that its changes were accepted.\n  Run answers/results use stdout; progress and diagnostics use stderr.\n  Read a command's --help for its output, timeout and exit-code contract.",
     );
     text
 }
 
-#[cfg(feature = "mcp-stdio")]
+#[cfg(all(unix, feature = "mcp-stdio"))]
 pub const REPL: &str = r#"EXAMPLES
   due repl
   due repl --cwd /path/to/workspace --profiles workers.json
@@ -39,8 +41,11 @@ pub const REPL: &str = r#"EXAMPLES
 
 LAUNCH
   Install mcp-repl separately with cargo install mcp-repl or see its README
-  for other installation methods. Due looks for --mcp-repl PATH first, then a
-  nonempty DUE_MCP_REPL, then mcp-repl on PATH.
+  for other installation methods. Due uses --mcp-repl PROGRAM first, then a
+  nonempty DUE_MCP_REPL, then mcp-repl. A bare name is looked up on PATH.
+  A value containing / is a path, relative to the launch directory if needed.
+  An unset PATH defaults to /usr/bin:/bin. An empty PATH searches the current
+  directory.
   Put launcher options before arguments forwarded to mcp-repl. A launcher
   option placed after them exits 2. Due passes --cwd and --profiles to mcp
   on the executable at the path this command was started from.
@@ -53,12 +58,11 @@ FORWARDED ARGUMENTS
   Due supplies the server command and its separator.
 
 DRY RUN AND EXIT STATUS
-  --dry-run prints the command without starting it. On Unix it checks that
-  mcp-repl exists and has execute permission. A script can pass that check
-  even when its interpreter is missing. On other platforms an explicit path
-  is checked for a file, and the default name is resolved at launch.
-  A missing mcp-repl exits 127. Otherwise the launched program supplies the
-  exit status if it starts.
+  --dry-run checks that mcp-repl exists and has execute permission, then
+  prints the command without starting it. A script can pass that check
+  even when its interpreter is missing.
+  A missing or non-executable mcp-repl or a missing interpreter exits 127.
+  Once mcp-repl starts, it supplies the exit status.
 
 LEARN MORE
   due skills show repl"#;

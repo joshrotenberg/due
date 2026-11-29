@@ -1,7 +1,8 @@
 use std::{
     env,
-    ffi::OsString,
+    ffi::{CString, OsString},
     io::{self, Write},
+    os::unix::{ffi::OsStrExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, ExitCode},
 };
@@ -16,8 +17,8 @@ pub struct ReplArgs {
     /// Named worker catalog for the Due MCP server.
     #[arg(long, value_name = "FILE")]
     profiles: Option<PathBuf>,
-    /// Override the path to the mcp-repl executable.
-    #[arg(long, value_name = "PATH")]
+    /// Override the mcp-repl executable by name or path.
+    #[arg(long, value_name = "PROGRAM")]
     mcp_repl: Option<PathBuf>,
     /// Print the command without running it.
     #[arg(long)]
@@ -49,20 +50,26 @@ pub fn execute(args: ReplArgs) -> ExitCode {
             };
         }
     };
-    let override_path = args.mcp_repl.or_else(|| {
-        env::var_os("DUE_MCP_REPL")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-    });
-    let binary = match override_path.as_deref() {
-        Some(path) => executable_path(path),
-        None => default_binary(),
-    };
-    let Some(binary) = binary else {
-        let requested =
-            override_path.map_or_else(|| "mcp-repl on PATH".into(), |path| format!("{path:?}"));
-        eprintln!("due repl: cannot find executable {requested}. {INSTALL}");
-        return ExitCode::from(127);
+    let requested = args
+        .mcp_repl
+        .or_else(|| {
+            env::var_os("DUE_MCP_REPL")
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        })
+        .unwrap_or_else(|| PathBuf::from("mcp-repl"));
+    let binary = match locate_executable(&requested) {
+        Ok(path) => path,
+        Err(LookupError::Missing(path)) => {
+            let location = if path.is_absolute() { "" } else { " on PATH" };
+            eprintln!("due repl: cannot find executable {path:?}{location}. {INSTALL}");
+            return ExitCode::from(127);
+        }
+        Err(LookupError::Unusable(path, error)) => return start_error(&path, error),
+        Err(LookupError::Check(path, error)) => {
+            eprintln!("due repl: cannot check mcp-repl at {path:?}: {error}");
+            return ExitCode::from(127);
+        }
     };
 
     let mut command = Command::new(&binary);
@@ -77,23 +84,20 @@ pub fn execute(args: ReplArgs) -> ExitCode {
         };
     }
 
-    let error = launch(&mut command);
-    if error.kind() == io::ErrorKind::NotFound {
-        eprintln!("due repl: cannot launch {binary:?}: {error}. {INSTALL}");
-        ExitCode::from(127)
-    } else {
-        eprintln!("due repl: cannot launch {binary:?}: {error}");
-        ExitCode::FAILURE
-    }
+    start_error(&binary, command.exec())
 }
 
 fn validate_extra(extra: &[OsString]) -> Result<(), String> {
     let mut expects_value = false;
     for arg in extra {
         let bytes = arg.as_encoded_bytes();
+        if expects_value && !bytes.starts_with(b"-") {
+            expects_value = false;
+            continue;
+        }
         let option = bytes.splitn(2, |&byte| byte == b'=').next().unwrap();
         let reason = match option {
-            b"--cwd" | b"--profiles" | b"--mcp-repl" | b"--dry-run" if !expects_value => {
+            b"--cwd" | b"--profiles" | b"--mcp-repl" | b"--dry-run" => {
                 Some("launcher options must come before the arguments forwarded to mcp-repl")
             }
             b"--" if bytes == b"--" => Some("due repl supplies the server separator"),
@@ -106,13 +110,11 @@ fn validate_extra(extra: &[OsString]) -> Result<(), String> {
             _ if bytes.starts_with(b"-h") || bytes.starts_with(b"-V") => {
                 Some("this mode runs without the Due MCP server")
             }
-            _ if !expects_value && (bytes == b"-" || !bytes.starts_with(b"-")) => {
-                Some(if bytes == b"plugin" {
-                    "the mcp-repl plugin subcommand runs without the Due MCP server"
-                } else {
-                    "a positional argument would replace the Due MCP server"
-                })
-            }
+            _ if bytes == b"-" || !bytes.starts_with(b"-") => Some(if bytes == b"plugin" {
+                "the mcp-repl plugin subcommand runs without the Due MCP server"
+            } else {
+                "a positional argument would replace the Due MCP server"
+            }),
             _ => None,
         };
         if let Some(reason) = reason {
@@ -121,32 +123,31 @@ fn validate_extra(extra: &[OsString]) -> Result<(), String> {
 
         // A bare word can only appear as a value. Attached values consume
         // no following word.
-        expects_value = !expects_value
-            && matches!(
-                bytes,
-                b"-e"
-                    | b"--exec"
-                    | b"--protocol"
-                    | b"--color"
-                    | b"--bearer"
-                    | b"--bearer-fd"
-                    | b"--host-input-fd"
-                    | b"--host-input-timeout"
-                    | b"--header"
-                    | b"--oauth"
-                    | b"--oauth-scope"
-                    | b"--oauth-client-id-metadata-document"
-                    | b"--oauth-authorization-server"
-                    | b"--max-output"
-                    | b"--output-dir"
-                    | b"--schema-contract"
-                    | b"--schema-mode"
-                    | b"--allow-tool"
-                    | b"--deny-tool"
-                    | b"--sampling"
-                    | b"--elicitation"
-                    | b"--timeout"
-            );
+        expects_value = matches!(
+            bytes,
+            b"-e"
+                | b"--exec"
+                | b"--protocol"
+                | b"--color"
+                | b"--bearer"
+                | b"--bearer-fd"
+                | b"--host-input-fd"
+                | b"--host-input-timeout"
+                | b"--header"
+                | b"--oauth"
+                | b"--oauth-scope"
+                | b"--oauth-client-id-metadata-document"
+                | b"--oauth-authorization-server"
+                | b"--max-output"
+                | b"--output-dir"
+                | b"--schema-contract"
+                | b"--schema-mode"
+                | b"--allow-tool"
+                | b"--deny-tool"
+                | b"--sampling"
+                | b"--elicitation"
+                | b"--timeout"
+        );
     }
     Ok(())
 }
@@ -176,35 +177,60 @@ fn require_utf8(path: &Path, label: &str) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(unix)]
-fn default_binary() -> Option<PathBuf> {
-    let path = env::var_os("PATH")?;
-    env::split_paths(&path).find_map(|dir| executable_path(&dir.join("mcp-repl")))
+enum LookupError {
+    Missing(PathBuf),
+    Unusable(PathBuf, io::Error),
+    Check(PathBuf, io::Error),
 }
 
-#[cfg(not(unix))]
-fn default_binary() -> Option<PathBuf> {
-    Some(PathBuf::from("mcp-repl"))
-}
-
-#[cfg(unix)]
-fn executable_path(path: &Path) -> Option<PathBuf> {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-
-    let path = std::path::absolute(path).ok()?;
-    if !path.is_file() {
-        return None;
+fn locate_executable(requested: &Path) -> Result<PathBuf, LookupError> {
+    if requested.as_os_str().as_bytes().contains(&b'/') {
+        return executable_path(requested);
     }
-    let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
-    // SAFETY: c_path is a valid NUL-terminated string for the duration of the call.
-    (unsafe { libc::access(c_path.as_ptr(), libc::X_OK) } == 0).then_some(path)
+    let path = env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into());
+    let mut first_error = None;
+    for dir in env::split_paths(&path) {
+        match executable_path(&dir.join(requested)) {
+            Ok(path) => return Ok(path),
+            Err(LookupError::Missing(_)) => {}
+            Err(error) => {
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    Err(first_error.unwrap_or_else(|| LookupError::Missing(requested.to_owned())))
 }
 
-#[cfg(not(unix))]
-fn executable_path(path: &Path) -> Option<PathBuf> {
-    let path = std::path::absolute(path).ok()?;
-    path.is_file().then_some(path)
+fn executable_path(path: &Path) -> Result<PathBuf, LookupError> {
+    let path = std::path::absolute(path).map_err(|error| LookupError::Check(path.into(), error))?;
+    let metadata = path.metadata().map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => {
+            LookupError::Missing(path.clone())
+        }
+        _ => LookupError::Check(path.clone(), error),
+    })?;
+    if !metadata.is_file() {
+        return Err(LookupError::Unusable(
+            path,
+            io::Error::from_raw_os_error(libc::EACCES),
+        ));
+    }
+    let c_path = CString::new(path.as_os_str().as_bytes())
+        .map_err(|error| LookupError::Check(path.clone(), error.into()))?;
+    // SAFETY: c_path is a valid NUL-terminated string for the duration of the call.
+    if unsafe { libc::access(c_path.as_ptr(), libc::X_OK) } != 0 {
+        return Err(LookupError::Unusable(path, io::Error::last_os_error()));
+    }
+    Ok(path)
+}
+
+fn start_error(path: &Path, error: io::Error) -> ExitCode {
+    eprintln!("due repl: found mcp-repl at {path:?} but could not start it: {error}");
+    match error.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied => ExitCode::from(127),
+        _ if error.raw_os_error() == Some(libc::ENOEXEC) => ExitCode::from(127),
+        _ => ExitCode::FAILURE,
+    }
 }
 
 fn print_command(command: &Command) -> io::Result<()> {
@@ -231,18 +257,4 @@ fn print_command(command: &Command) -> io::Result<()> {
     }
     writeln!(stdout)?;
     stdout.flush()
-}
-
-#[cfg(unix)]
-fn launch(command: &mut Command) -> io::Error {
-    use std::os::unix::process::CommandExt;
-    command.exec()
-}
-
-#[cfg(not(unix))]
-fn launch(command: &mut Command) -> io::Error {
-    match command.status() {
-        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
-        Err(error) => error,
-    }
 }

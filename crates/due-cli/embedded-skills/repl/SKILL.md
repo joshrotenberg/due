@@ -5,9 +5,10 @@ description: Use Due's MCP tools interactively or run a single command with mcp-
 
 # Due REPL
 
-`due repl` starts mcp-repl with the `mcp` subcommand of the executable at the
-path this command was started from. If an update replaces the file there,
-the REPL starts the replacement. If the file is removed, server startup fails.
+`due repl` is available on Unix builds with the `mcp-stdio` feature. It starts
+mcp-repl with the `mcp` subcommand of the executable at the path this command
+was started from. If an update replaces the file there, the REPL starts the
+replacement. If the file is removed, server startup fails.
 Install mcp-repl separately with `cargo install mcp-repl`. Other installation
 methods are in the [mcp-repl README](https://github.com/joshrotenberg/mcp-repl#install).
 The mcp-repl options were checked with versions 0.5.1 and 0.5.2.
@@ -48,7 +49,8 @@ and must resolve to that directory or one inside it.
 
 Add a trailing `&` to run the turn as a task. Use `jobs` to list tasks,
 `builtin wait <id>` to collect a result, and `cancel <id>` to stop a task.
-Use `builtin wait` because Due also exposes a `wait` tool.
+Plain `wait` is ambiguous because both mcp-repl and Due use that name.
+Use `tool wait runs=["<run-ref>"]` to call Due's `wait` tool for resident runs.
 
 When the REPL exits and closes the stdio connection, the server shuts down
 and interrupts active turns, including those started as tasks.

@@ -102,9 +102,9 @@ With `--profiles`, the server exposes only the nine resident tools and
 
 ## REPL
 
-`due repl` runs mcp-repl with the `mcp` subcommand of the executable at the
-path this command was started from. It requires the default `mcp-stdio`
-feature. Install mcp-repl separately with
+`due repl` is available on Unix with the default `mcp-stdio` feature. It runs
+mcp-repl with the `mcp` subcommand of the executable at the path this command
+was started from. Install mcp-repl separately with
 `cargo install mcp-repl` or use another method from its
 [README](https://github.com/joshrotenberg/mcp-repl#install).
 
@@ -114,8 +114,9 @@ due repl --json -e 'session_list n=3'
 ```
 
 Put Due options before mcp-repl arguments. Due forwards `--cwd` and
-`--profiles` to the server. Use `--mcp-repl PATH` or `DUE_MCP_REPL` to
-select an executable outside PATH, and `--dry-run` to print the command.
+`--profiles` to the server. Use `--mcp-repl PROGRAM` or `DUE_MCP_REPL` to
+select an executable by name on PATH or by path containing a slash. Use
+`--dry-run` to print the command.
 See `due skills show repl` for tool syntax and task commands.
 
 ## Build dependencies

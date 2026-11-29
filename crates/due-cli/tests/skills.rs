@@ -27,7 +27,7 @@ fn capture(command: &mut Command) -> Output {
 const SKILLS: &[&str] = &[
     #[cfg(feature = "mcp-stdio")]
     "mcp",
-    #[cfg(feature = "mcp-stdio")]
+    #[cfg(all(unix, feature = "mcp-stdio"))]
     "repl",
     "overview",
     "use-cases",
@@ -312,11 +312,11 @@ fn help_exposes_run_and_skills_routes_without_a_provider() {
         success(&output);
         let help = String::from_utf8(output.stdout).unwrap();
         if args == ["--help"] {
-            for name in ["mcp", "repl"] {
-                assert_eq!(
-                    help.contains(&format!("due skills show {name}")),
-                    cfg!(feature = "mcp-stdio")
-                );
+            for (name, available) in [
+                ("mcp", cfg!(feature = "mcp-stdio")),
+                ("repl", cfg!(all(unix, feature = "mcp-stdio"))),
+            ] {
+                assert_eq!(help.contains(&format!("due skills show {name}")), available);
             }
         }
         for command in discoverable {
@@ -382,6 +382,8 @@ fn short_and_long_help_are_distinct_offline_for_each_command() {
     }
     if cfg!(feature = "mcp-stdio") {
         commands.push(vec!["mcp"]);
+    }
+    if cfg!(all(unix, feature = "mcp-stdio")) {
         commands.push(vec!["repl"]);
     }
     for command in commands {
@@ -409,9 +411,9 @@ fn short_and_long_help_are_distinct_offline_for_each_command() {
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
 }
 
-#[cfg(not(feature = "mcp-stdio"))]
+#[cfg(not(all(unix, feature = "mcp-stdio")))]
 #[test]
-fn repl_is_unavailable_without_mcp_stdio() {
+fn repl_requires_unix_and_mcp_stdio() {
     let standalone = Standalone::new();
     for flag in ["-h", "--help"] {
         let output = standalone.run(&[flag]);
@@ -451,7 +453,7 @@ fn repl_is_unavailable_without_mcp_stdio() {
     assert!(
         repl_rows
             .iter()
-            .all(|row| row.contains("if this build includes `mcp-stdio`"))
+            .all(|row| row.contains("on Unix if this build includes `mcp-stdio`"))
     );
     standalone.assert_no_files_written();
 }

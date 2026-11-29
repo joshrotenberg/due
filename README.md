@@ -48,9 +48,10 @@ plugin setup, updates, and rollback.
 | `due rpc` | Control a single resident worker from a custom JSON-RPC stdio client. Needs the `rpc` feature. See the [wire reference](docs/rpc.md). |
 | `due plugin` | Install, inspect, or remove the bundled `due:delegate` and `due:work-loop` skills in Claude Code, Codex, or both, with `install`, `status`, and `uninstall`. See the [plugin setup guide](docs/install.md#install-the-bundled-plugin). |
 
-The default build includes `due run`, `due repl`, and `due mcp`. Configure an
-MCP client to launch `due mcp --cwd /path/to/workspace`. The delegate skill uses
-the CLI by default and can use a Due MCP server configured by the host operator.
+The default build includes `due run` and `due mcp`. On Unix it also includes
+`due repl`. Configure an MCP client to launch `due mcp --cwd /path/to/workspace`.
+The delegate skill uses the CLI by default and can use a Due MCP server
+configured by the host operator.
 
 `due script`, the `due-harness` crate, `examples/harness`,
 `examples/session-harness`, `examples/rpc-languages`, and their docs moved to

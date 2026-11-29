@@ -3,7 +3,7 @@
 use std::{
     env,
     ffi::OsStr,
-    fs,
+    fs, io,
     os::unix::{ffi::OsStrExt, fs::PermissionsExt},
     path::{Path, PathBuf},
     process::{Child, Command, Output, Stdio},
@@ -12,6 +12,8 @@ use std::{
 
 // A concurrent fork must not inherit a writable handle to a copied executable.
 static COPY_OR_SPAWN: Mutex<()> = Mutex::new(());
+const FAKE_STDOUT: &str = r#"{"result":"fake mcp-repl"}"#;
+const FAKE_STDERR: &str = "fake mcp-repl stderr";
 
 struct FakeRepl {
     _temp: tempfile::TempDir,
@@ -39,7 +41,7 @@ impl FakeRepl {
         fs::write(
             &path,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$$\" > \"$DUE_REPL_TEST_PID\"\nfor arg do\n    printf '%s\\000' \"$arg\"\ndone > \"$DUE_REPL_TEST_ARGS\"\nexit {status}\n"
+                "#!/bin/sh\nprintf '%s\\n' \"$$\" > \"$DUE_REPL_TEST_PID\"\nfor arg do\n    printf '%s\\000' \"$arg\"\ndone > \"$DUE_REPL_TEST_ARGS\"\nprintf '%s\\n' '{FAKE_STDOUT}'\nprintf '%s\\n' '{FAKE_STDERR}' >&2\nexit {status}\n"
             ),
         )
         .unwrap();
@@ -118,15 +120,31 @@ fn assert_missing(output: &Output, requested: &str) {
     }
 }
 
+fn assert_start_error(output: &Output, path: &Path, errno: i32) {
+    assert_status(output, 127);
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let error = io::Error::from_raw_os_error(errno);
+    assert_eq!(
+        std::str::from_utf8(&output.stderr).unwrap(),
+        format!("due repl: found mcp-repl at {path:?} but could not start it: {error}\n")
+    );
+}
+
 #[test]
 fn launches_same_due_with_no_server_options_by_default() {
     let fake = FakeRepl::new();
     fake.install("mcp-repl", 0);
-    let child = spawn(fake.command().env("PATH", &fake.cwd));
+    let child = spawn(
+        fake.command()
+            .env("PATH", &fake.cwd)
+            .args(["--json", "-e", "tools"]),
+    );
     let pid = child.id();
     let output = child.wait_with_output().unwrap();
     assert_status(&output, 0);
-    fake.assert_args(&[], &[]);
+    fake.assert_args(&["--json", "-e", "tools"], &[]);
+    assert_eq!(output.stdout, format!("{FAKE_STDOUT}\n").as_bytes());
+    assert_eq!(output.stderr, format!("{FAKE_STDERR}\n").as_bytes());
     let repl_pid: u32 = fs::read_to_string(&fake.pid)
         .unwrap()
         .trim()
@@ -163,6 +181,25 @@ fn empty_path_entries_search_the_launch_directory() {
 }
 
 #[test]
+fn unset_path_uses_system_directories() {
+    let fake = FakeRepl::new();
+    fake.install("sh", 42);
+    let output = capture(
+        fake.command()
+            .env_remove("PATH")
+            .args(["--mcp-repl", "sh", "--dry-run"]),
+    );
+    assert_status(&output, 0);
+    let expected = if Path::new("/usr/bin/sh").is_file() {
+        "'/usr/bin/sh'"
+    } else {
+        "'/bin/sh'"
+    };
+    assert!(output.stdout.starts_with(expected.as_bytes()), "{output:?}");
+    assert!(!fake.log.exists());
+}
+
+#[test]
 fn forwards_relative_server_options_as_absolute_paths() {
     let fake = FakeRepl::new();
     fake.install("mcp-repl", 0);
@@ -170,7 +207,7 @@ fn forwards_relative_server_options_as_absolute_paths() {
         fake.command()
             .args([
                 "--mcp-repl",
-                "mcp-repl",
+                "./mcp-repl",
                 "--cwd",
                 "work tree",
                 "--profiles",
@@ -243,14 +280,25 @@ fn rejects_launcher_options_after_forwarded_arguments() {
 }
 
 #[test]
-fn forwards_option_like_values_unchanged() {
+fn checks_launcher_options_after_a_forwarded_option_missing_its_value() {
     let fake = FakeRepl::new();
     fake.install("mcp-repl", 0);
-    for args in [
-        &["-e", "--dry-run"][..],
-        &["--exec", "--profiles=x"],
-        &["--exec=--dry-run"],
-    ] {
+    for args in [&["-e", "--dry-run"][..], &["-e", "--cwd", "x"]] {
+        let output = capture(fake.command().args(args));
+        assert_usage(
+            &output,
+            args[1],
+            "launcher options must come before the arguments forwarded to mcp-repl",
+        );
+    }
+    assert!(!fake.log.exists());
+}
+
+#[test]
+fn forwards_repl_option_values_unchanged() {
+    let fake = FakeRepl::new();
+    fake.install("mcp-repl", 0);
+    for args in [&["-e", "session_list n=1"][..], &["--exec=--dry-run"]] {
         let output = capture(fake.command().args(args));
         assert_status(&output, 0);
         fake.assert_args(args, &[]);
@@ -338,12 +386,45 @@ fn executable_precedence_and_child_status() {
 }
 
 #[test]
+fn bare_overrides_search_path_and_relative_paths_use_the_launch_directory() {
+    let fake = FakeRepl::new();
+    let search = fake.cwd.join("bin");
+    fs::create_dir(&search).unwrap();
+    fake.install("bin/mcp-repl", 21);
+    let local = fake.install("mcp-repl", 32);
+
+    let mut from_env = fake.command();
+    from_env
+        .env("PATH", &search)
+        .env("DUE_MCP_REPL", "mcp-repl");
+    assert_status(&capture(&mut from_env), 21);
+    let dry_run = capture(from_env.arg("--dry-run"));
+    assert_status(&dry_run, 0);
+
+    let mut from_flag = fake.command();
+    from_flag
+        .env("PATH", &search)
+        .args(["--mcp-repl", "mcp-repl"]);
+    assert_status(&capture(&mut from_flag), 21);
+
+    let mut from_env = fake.command();
+    from_env.env("DUE_MCP_REPL", "./mcp-repl");
+    assert_status(&capture(&mut from_env), 32);
+
+    fs::set_permissions(local, fs::Permissions::from_mode(0o644)).unwrap();
+    let search = env::join_paths([&fake.cwd, &search]).unwrap();
+    assert_status(&capture(from_flag.env("PATH", search)), 21);
+}
+
+#[test]
 fn missing_repl_reports_installation_for_launch_and_dry_run() {
     let fake = FakeRepl::new();
     let mut command = fake.command();
-    assert_missing(&capture(&mut command), "mcp-repl on PATH");
+    assert_missing(&capture(&mut command), "\"mcp-repl\" on PATH");
     command.arg("--dry-run");
-    assert_missing(&capture(&mut command), "mcp-repl on PATH");
+    assert_missing(&capture(&mut command), "\"mcp-repl\" on PATH");
+    let output = capture(fake.command().args(["--mcp-repl", "./missing-repl"]));
+    assert_missing(&output, fake.cwd.join("missing-repl").to_str().unwrap());
 }
 
 #[test]
@@ -356,33 +437,27 @@ fn non_executable_override_fails_without_falling_back() {
     let mut command = fake.command();
     command
         .env("PATH", &fake.cwd)
-        .env("DUE_MCP_REPL", non_executable);
-    assert_missing(&capture(&mut command), "non-executable-repl");
+        .env("DUE_MCP_REPL", "./non-executable-repl");
+    assert_start_error(&capture(&mut command), &non_executable, libc::EACCES);
     command.arg("--dry-run");
-    assert_missing(&capture(&mut command), "non-executable-repl");
+    assert_start_error(&capture(&mut command), &non_executable, libc::EACCES);
+    command.env("DUE_MCP_REPL", "non-executable-repl");
+    assert_start_error(&capture(&mut command), &non_executable, libc::EACCES);
     assert!(!fake.log.exists());
 }
 
 #[test]
-fn missing_interpreter_is_a_launch_error_with_status_127() {
+fn exec_reports_interpreter_errors_with_status_127() {
     let fake = FakeRepl::new();
     let binary = fake.install("mcp-repl", 0);
-    fs::write(
-        &binary,
-        format!("#!{}\n", fake.cwd.join("missing").display()),
-    )
-    .unwrap();
-    assert_missing(
-        &capture(fake.command().arg("--mcp-repl").arg(&binary)),
-        "cannot launch",
-    );
-    let dry_run = capture(
-        fake.command()
-            .arg("--mcp-repl")
-            .arg(binary)
-            .arg("--dry-run"),
-    );
-    assert_status(&dry_run, 0);
+    let interpreter = fake.cwd.join("interpreter");
+    fs::write(&binary, format!("#!{}\n", interpreter.display())).unwrap();
+    assert_start_error(&capture(&mut fake.command()), &binary, libc::ENOENT);
+    assert_status(&capture(fake.command().arg("--dry-run")), 0);
+
+    fs::write(&interpreter, "#!/bin/sh\n").unwrap();
+    fs::set_permissions(&interpreter, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_start_error(&capture(&mut fake.command()), &binary, libc::EACCES);
     assert!(!fake.log.exists());
 }
 

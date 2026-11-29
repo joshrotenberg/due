@@ -33,7 +33,7 @@ pub enum Command {
     )]
     Mcp(crate::mcp::McpArgs),
     /// Open an interactive mcp-repl session with Due.
-    #[cfg(feature = "mcp-stdio")]
+    #[cfg(all(unix, feature = "mcp-stdio"))]
     #[command(after_help = crate::help::SHORT, after_long_help = crate::help::REPL)]
     Repl(crate::repl::ReplArgs),
     /// Install, remove or inspect the bundled plugin in local agent hosts.

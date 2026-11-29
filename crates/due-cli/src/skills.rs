@@ -25,7 +25,7 @@ const SKILLS: &[Skill] = &[
         description: "Configure a stdio MCP client to start Due workers, follow up, read session items, and reply to approvals.",
         content: include_str!("../embedded-skills/mcp/SKILL.md"),
     },
-    #[cfg(feature = "mcp-stdio")]
+    #[cfg(all(unix, feature = "mcp-stdio"))]
     Skill {
         name: "repl",
         description: "Use Due's MCP tools interactively or run a single command with mcp-repl.",
