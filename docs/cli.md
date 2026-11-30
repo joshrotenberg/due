@@ -137,8 +137,9 @@ committed for reproducible application builds.
 | --- | --- |
 | `--request FILE\|-` | Read a versioned JSON request or partial profile; explicit CLI values override it. |
 | `--provider claude\|codex` | Select the native CLI; required after merging request and flags. |
-| `-p, --prompt TEXT` | Prompt text, replacing any profile prompt; conflicts with `--stdin`. |
-| `--stdin` | Read the entire UTF-8 prompt, replacing any profile prompt; conflicts with `--request -`. |
+| `-p, --prompt TEXT` | Prompt text, replacing any profile prompt. |
+| `--stdin` | Read the entire UTF-8 prompt, replacing any profile prompt. Conflicts with `--request -`. |
+| `--editor` | Edit the prompt on a controlling terminal on Unix. Starts with the profile prompt if supplied. |
 | `--model ID` | Native model name/alias. Omitted values inherit the profile, then the provider default. |
 | `--effort low\|medium\|high` | Native effort level. Support and computation vary by provider/model. |
 | `--access read\|edit` | Apply the provider's isolated sandbox policy for this run. Omission inherits the profile, then native defaults. |
@@ -157,11 +158,41 @@ committed for reproducible application builds.
 | `--trace-interval 5s` | Heartbeat period while tracing, after reading the prompt. Must be positive. |
 | `--trace-detail` | Opt into bounded command/file/tool labels and assistant messages when a trace sink is enabled. May contain provider content. |
 
-Prompts from `--prompt`, `--stdin`, or a request file must be at most 1 MiB.
+Prompts from `--prompt`, `--stdin`, `--editor`, or a request file must be at most 1 MiB.
 Larger prompts are rejected as invalid input (exit status 2).
+Choose at most one of `--prompt`, `--stdin`, and `--editor`.
 
 Prompts always travel to the child through stdin. A prompt supplied on Due's own
-command line is still visible in Due's argv; use `--stdin` when that matters.
+command line is still visible in Due's argv. Use `--stdin` or `--editor` when that matters.
+
+```sh
+due run --request task.json --editor --output json > result.json
+```
+
+`--editor` uses `VISUAL`, then `EDITOR`, then `vi`. Empty and whitespace-only
+values are skipped. The value can include shell arguments. Quote any editor
+path containing spaces within the value. The editor runs in Due's working
+directory. `--cwd` applies to the provider. Run Due in the foreground of
+the controlling terminal. The editor opens a private `due-prompt.md` file
+using that terminal for all three streams, even when Due's stdout is
+redirected or `--request -` reads from stdin.
+Markdown headings and trailing newlines are preserved.
+
+Without a controlling terminal, use `-p` or `--stdin`. Saving empty or
+whitespace-only text or exiting the editor with an error ends the run with
+exit status 2 and discards the file. The editor handles terminal Ctrl-C.
+During editing, Due ignores SIGINT and SIGQUIT. SIGTERM or SIGHUP sent to
+Due stops the editor, restores the terminal, keeps the directory for any
+recovery files, and exits 130. Due sends the editor SIGTERM and gives it up
+to two seconds before sending SIGKILL.
+
+After a nonempty edit, any unsuccessful run keeps the file and reports its
+path on stderr. The file is in a private directory under the system's
+temporary location. The system may remove it. With `--trace=json`, Due
+reports the saved path in a `prompt_saved` JSON line on stderr. A successful
+run or dry run removes the directory. Dry runs open the editor and report
+the prompt byte count. Due excludes editor time from its result duration,
+provider timeout, and trace timing.
 
 When a comparison needs exact native CLI identity, pass `--binary` a verified
 versioned executable and record its resolved path, version and SHA-256 at launch.
@@ -279,8 +310,9 @@ forced group termination alone cannot reach those processes. Cleanup of escaped
 processes still depends on native cooperation. Other platforms use the wrappers'
 available process cleanup. Due performs no automatic retries.
 
-Handled signals produce a cancelled result and exit 130 after cleanup; timeouts
-exit 124. SIGKILL cannot be handled and may leave provider/tool processes running.
+Handled signals during the provider turn produce a cancelled result and exit
+130 after cleanup. Timeouts exit 124. SIGKILL cannot be handled and may leave
+provider/tool processes running.
 Prefer Due's cooperative cancellation (`--timeout` or SIGINT/SIGTERM/SIGHUP) to an
 external hard kill; the trace's pid/pgid can help inspect processes after an
 abrupt stop.
@@ -631,8 +663,8 @@ cat task.json | due run --request - -p "Use this replacement prompt" --output js
 `due skills show profiles` covers the same files for `due run` and raw RPC,
 including the narrower native options resident sessions accept.
 
-Only `schema_version: 1` is required in the file. A provider and non-whitespace
-prompt must be present after merging, or use `--stdin` for the prompt.
+Only `schema_version: 1` is required in the file. Supply a provider and a
+non-whitespace prompt through the request or CLI flags.
 The [request schema](../crates/due-cli/schemas/run-request.schema.json) describes the profile's
 structural shape; `due schema request` exports the installed version offline.
 The [full request](../examples/run-request.json) and [profile](../examples/profile.json)
@@ -667,8 +699,9 @@ complete intended list if replacing it. Switching providers keeps inherited
 policy and other values, which must remain valid for the selected provider;
 Due does not silently discard options.
 
-`--prompt` or `--stdin` replaces the profile prompt. `--request -` reads all stdin
-as JSON, so it cannot be combined with `--stdin`; use a file or `--prompt` instead.
+`--prompt` or `--stdin` replaces the profile prompt. `--editor` uses it as
+the initial text. `--request -` reads all stdin as JSON and can be combined
+with `--prompt` or `--editor`.
 Request `cwd` and `schema` paths resolve from the caller's directory, not the
 request file's directory. Native argument paths follow the native CLI's rules.
 `schema` names the model-answer schema, distinct from Due's request schema.
@@ -678,7 +711,9 @@ not request fields. Output still defaults to text. Request intake errors in JSON
 mode use the result envelope with `provider: null`, `error.kind: invalid_input`,
 and exit 2. After resolution, runtime errors identify the selected provider.
 Clap syntax errors use stderr and exit 2. Intake precedes tracing, so intake
-failures may print a plain diagnostic even with `--trace=json` and create no log.
+failures may create no log. With both `--editor` and `--trace=json`, Due reports
+intake failures as `editor_run_error` JSON lines on stderr. Other prompt sources
+may print plain-text intake diagnostics.
 
 ## A calling-agent workflow
 
@@ -777,7 +812,7 @@ from the turn's terminal event.
 
 ### Trace records
 
-Every JSONL record has `schema_version: 1`, a fresh UUID `run_id`, a monotonically
+Every progress record has `schema_version: 1`, a fresh UUID `run_id`, a monotonically
 increasing `seq`, Unix `timestamp_ms`, `elapsed_ms`, `provider`, and `event`.
 Available fields include native `session_id`, child `pid`/Unix `pgid`,
 `activity_id`, tool names, `activity_duration_ms`, activity counters, message
@@ -785,7 +820,9 @@ byte counts, and `idle_ms`.
 `run_finished` includes status, exit code, error kind, usage, and available cost.
 Its `scope: "execution"` describes the normalized execution outcome before final
 stdout delivery; a later stdout write failure can independently make Due exit 1.
-The same records go to both sinks when file and JSON stderr tracing are enabled.
+The same progress records go to both sinks when file and JSON stderr tracing
+are enabled. With `--editor`, stderr can also carry standalone
+`editor_run_error` and `prompt_saved` JSON notices.
 The final JSON result includes the matching `run_id` and a `trace` summary.
 
 ### Content limits
@@ -794,8 +831,9 @@ Default trace records exclude prompt text, argv, paths, model-generated text,
 reasoning, tool arguments/results, and raw diagnostics. IDs and tool names are retained
 with length/character restrictions. Due uses an explicit `tracing` target
 allowlist; `RUST_LOG=trace` does not enable dependency payload logging. With
-stderr tracing enabled (text or JSON), native diagnostics and Due's error-message
-text are suppressed to keep that channel content-limited and JSONL parseable.
+stderr tracing enabled (text or JSON), native diagnostics and Due's runtime
+error messages are suppressed to keep the channel content-limited and JSONL
+parseable.
 The trace retains the error kind and exit code. Use `--output json` for detailed
 runtime errors on stdout; those errors and final responses can contain provider content.
 
@@ -1275,17 +1313,18 @@ Usage fields are nullable native counters: `input_tokens`, `cached_input_tokens`
 `cache_write_input_tokens`, `output_tokens`, `reasoning_output_tokens`, and
 `total_tokens`. Cache inclusion in input counts differs between providers; Due
 preserves the numbers and does not invent totals or dollar estimates. Codex cost
-is always null. `duration_ms` is Due's elapsed time, including input/setup/cleanup.
+is always null. `duration_ms` is Due's elapsed time, including input/setup/cleanup
+for ordinary runs. With `--editor`, measurement starts after prompt editing.
 
 | Exit code | Meaning |
 | --- | --- |
 | `0` | Successful turn or dry run |
 | `1` | Provider, protocol, or I/O failure |
-| `2` | Invalid invocation, input, or conflicting options |
+| `2` | Invalid invocation, input, or conflicting options. Includes a missing editor terminal, an editor failure, or empty edited text. |
 | `3` | Refused, nothing was done, for a reason the caller can act on. |
 | `124` | Execution timeout |
 | `127` | Provider executable not found |
-| `130` | Cancelled by Ctrl-C or Unix SIGTERM/SIGHUP |
+| `130` | Cancelled by Ctrl-C during provider execution or by Unix SIGTERM/SIGHUP during editing or provider execution |
 
 A `due run` refusal means the session check blocked resume before the provider
 started. See [resuming sessions](#resuming-sessions) for the actions by reason.

@@ -6,7 +6,7 @@ use due_core::oneshot::ResumeCheck;
 use serde::{Deserialize, Deserializer};
 
 use crate::{
-    cli::{RunArgs, RunCommand, parse_timeout},
+    cli::{PromptSource, RunArgs, RunCommand, parse_timeout},
     result::RunError,
 };
 
@@ -86,8 +86,10 @@ pub fn resolve(input: RunCommand) -> Result<RunArgs, RunError> {
             .parse()
             .map_err(|error| RunError::invalid(format!("invalid request provider: {error}")))?,
     };
-    let prompt = if input.stdin {
-        None
+    let prompt = if input.editor {
+        PromptSource::Editor(request.prompt)
+    } else if input.stdin {
+        PromptSource::Stdin
     } else {
         let prompt = input.prompt.or(request.prompt).ok_or_else(|| {
             RunError::invalid("a prompt is required after merging the request and CLI options; use --prompt or --stdin")
@@ -95,7 +97,7 @@ pub fn resolve(input: RunCommand) -> Result<RunArgs, RunError> {
         if prompt.trim().is_empty() {
             return Err(RunError::invalid("prompt must not be empty"));
         }
-        Some(prompt)
+        PromptSource::Text(prompt)
     };
     let model = input.model.or(request.model);
     let resume = input.resume.or(request.resume);
