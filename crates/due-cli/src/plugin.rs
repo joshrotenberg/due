@@ -241,6 +241,9 @@ async fn uninstall(args: UninstallArgs) -> ExitCode {
             }
             writeln!(out)?;
         }
+        if report.update_available {
+            writeln!(out, "This package predates some of the bundled files.")?;
+        }
         if let Some(error) = &report.error {
             writeln!(out, "{error}")?;
         }
@@ -308,6 +311,9 @@ async fn status(args: StatusArgs) -> ExitCode {
             }
             if let Some(version) = &package.cli_version {
                 write!(out, ", written by due {version}")?;
+            }
+            if package.update_available {
+                write!(out, ", update available")?;
             }
             writeln!(out)?;
             if let Some(error) = &package.error {

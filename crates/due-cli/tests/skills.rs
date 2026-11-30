@@ -172,6 +172,12 @@ fn recall_guide_names_only_supported_subcommands_and_flags() {
             continue;
         };
         let name = command.split_whitespace().next().unwrap();
+        if name.starts_with('-') {
+            for flag in flags(command) {
+                assert!(all_flags.contains(flag), "unknown group flag in {example}");
+            }
+            continue;
+        }
         assert!(commands.contains(name), "unknown subcommand in {example}");
         let subcommand_help = help.entry(name).or_insert_with(|| {
             let output = standalone.run(&["recall", name, "--help"]);
@@ -297,7 +303,7 @@ fn guide_routes_name_catalog_entries() {
         .iter()
         .map(|&name| (format!("embedded-skills/{name}"), canonical(name)))
         .collect();
-    for skill in ["delegate", "work-loop"] {
+    for skill in ["delegate", "work-loop", "recall"] {
         documents.push((
             format!("plugin/due/skills/{skill}"),
             fs::read_to_string(

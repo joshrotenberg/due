@@ -197,6 +197,12 @@ fn router(app: Arc<App>) -> McpRouter {
     } else {
         "For one turn with a stated access level, call run. Use spawn and the resident tools for a worker that needs follow-ups, live items, or permission replies. Inspect and wait using run references, and follow up or read items using session references. Release completed runs to free their slots. Use inspect to find pending interactions and respond with an explicit provider-native decision. Release idle sessions after collecting their results and items. The session tools return redacted documents from sessions on this machine, including ones Due did not start."
     };
+    #[cfg(feature = "recall")]
+    let instructions = if catalog_mode {
+        instructions.to_owned()
+    } else {
+        format!("{instructions}\n\n{}", due_recall::mcp::RECALL_INSTRUCTIONS)
+    };
     let router = McpRouter::new()
         .server_info("due-mcp", env!("CARGO_PKG_VERSION"))
         .instructions(instructions)
@@ -331,10 +337,16 @@ fn router(app: Arc<App>) -> McpRouter {
                 .build(),
         );
     if catalog_mode {
-        router
-    } else {
-        sessions::add_tools(router.tool(turn::tool(app.clone())), app)
+        return router;
     }
+    #[cfg(feature = "recall")]
+    let router = router.merge(due_recall::mcp::router_with_shutdown(
+        due_recall::Ctx::from_env(),
+        due_recall::mcp::ServeOpts::default(),
+        "recall_",
+        app.shutdown.clone(),
+    ));
+    sessions::add_tools(router.tool(turn::tool(app.clone())), app)
 }
 
 fn structured(value: impl Serialize) -> tower_mcp::Result<CallToolResult> {
@@ -426,7 +438,10 @@ fn connection(
     let request_limit = if app.profiles.is_some() {
         MAX_CONCURRENT_REQUESTS
     } else {
-        MAX_CONCURRENT_REQUESTS + MAX_CONCURRENT_RUNS as usize + MAX_SESSION_QUERIES
+        let limit = MAX_CONCURRENT_REQUESTS + MAX_CONCURRENT_RUNS as usize + MAX_SESSION_QUERIES;
+        #[cfg(feature = "recall")]
+        let limit = limit + due_recall::mcp::MAX_CONCURRENT_QUERIES;
+        limit
     };
     let router = router(app.clone());
     let tasks = router.live_task_execution_handle();

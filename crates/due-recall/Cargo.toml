@@ -10,7 +10,7 @@ repository.workspace = true
 
 [features]
 default = []
-mcp = ["dep:tokio", "dep:tower-mcp"]
+mcp = ["dep:tokio", "dep:tower-mcp", "rusqlite/hooks"]
 
 [dependencies]
 due-session.workspace = true
@@ -22,7 +22,7 @@ schemars.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt"], optional = true }
+tokio = { workspace = true, features = ["macros", "rt", "sync"], optional = true }
 tower-mcp = { workspace = true, optional = true }
 tracing.workspace = true
 zstd.workspace = true

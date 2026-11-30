@@ -1,3 +1,5 @@
+mod hook;
+
 use std::process::ExitCode;
 
 use clap::{Args, Subcommand};
@@ -159,6 +161,22 @@ enum Command {
     /// Report paths, limits, the index, and what the archives contain.
     #[command(after_help = crate::help::SHORT, after_long_help = crate::help::RECALL)]
     Doctor,
+    /// Handle provider hook payloads.
+    #[command(hide = true)]
+    Hook {
+        #[command(subcommand)]
+        event: HookCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum HookCommand {
+    /// Print context naming the current session from a SessionStart payload on stdin.
+    SessionStart {
+        /// The host. Inferred from the transcript path when omitted.
+        #[arg(long)]
+        provider: Option<Provider>,
+    },
 }
 
 struct Output {
@@ -248,7 +266,7 @@ fn progress_on() -> bool {
 }
 
 /// Index workers emit diagnostics on their own threads, so Recall needs a global subscriber.
-fn init_tracing() {
+pub(crate) fn init_tracing(recall_only: bool) {
     use tracing_subscriber::Layer;
     use tracing_subscriber::filter::{FilterExt, filter_fn};
     use tracing_subscriber::layer::SubscriberExt;
@@ -262,7 +280,10 @@ fn init_tracing() {
         .with_writer(std::io::stderr)
         .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
         .with_filter(env.and(filter_fn(move |m| {
-            !(progress && m.target() == due_recall::PROGRESS)
+            let target = m.target();
+            let recall_target =
+                target.starts_with("due_recall::") || target.starts_with("trovador::");
+            (!recall_only || recall_target) && !(progress && target == due_recall::PROGRESS)
         })));
     let plain = progress.then(|| {
         tracing_subscriber::fmt::layer()
@@ -279,7 +300,13 @@ fn init_tracing() {
 }
 
 pub fn execute(args: RecallArgs) -> ExitCode {
-    init_tracing();
+    if let Command::Hook {
+        event: HookCommand::SessionStart { provider },
+    } = args.command
+    {
+        return hook::execute(provider);
+    }
+    init_tracing(false);
     run(args)
 }
 
@@ -290,6 +317,7 @@ fn run(args: RecallArgs) -> ExitCode {
     let mut ctx = Ctx::from_env();
     ctx.limits.redact = output.redact;
     match args.command {
+        Command::Hook { .. } => unreachable!("hooks run before Recall initialization"),
         Command::List {
             provider,
             project,

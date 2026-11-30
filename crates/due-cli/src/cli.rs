@@ -35,7 +35,7 @@ pub enum Command {
     /// Host Due workers for an MCP client over stdio.
     #[cfg(feature = "mcp-stdio")]
     #[command(
-        after_long_help = "Configure your MCP client to launch `due mcp` with the intended working directory. See `due skills show mcp` for the tool and session lifecycle."
+        after_long_help = crate::help::MCP
     )]
     Mcp(crate::mcp::McpArgs),
     /// Open an interactive mcp-repl session with Due.

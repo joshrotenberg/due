@@ -1,15 +1,16 @@
 #[path = "../../../due-recall/tests/recall/common/mod.rs"]
 mod common;
 mod doors;
-#[cfg(feature = "recall-mcp-tests")]
+mod hook;
+#[cfg(feature = "mcp-stdio")]
 mod live;
 mod output;
 mod progress;
 mod readonly_search;
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 mod revision;
 mod safety;
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 mod subagent_only_match;
 mod surface;
 mod visibility_defaults;

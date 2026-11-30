@@ -29,9 +29,7 @@ default = ["mcp-stdio", "recall"]
 core = ["due-core/resident"]
 mcp-stdio = ["dep:due-mcp"]
 pilot = ["dep:due-pilot"]
-recall = ["dep:due-recall", "tracing-subscriber/ansi", "tracing-subscriber/env-filter"]
-# Enable the router only when testing it against the CLI.
-recall-mcp-tests = ["recall", "due-recall/mcp"]
+recall = ["dep:due-recall", "due-mcp?/recall", "tracing-subscriber/ansi", "tracing-subscriber/env-filter"]
 rpc = ["core", "dep:tokio-util", "dep:futures-util", "tokio/io-std", "tokio/net", "tokio/sync"]
 
 [dependencies]

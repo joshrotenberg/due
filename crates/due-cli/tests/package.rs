@@ -91,7 +91,7 @@ fn plugin_identity_version_and_entry_skill_match_the_source_package() {
             <= 30
     );
 
-    for name in ["delegate", "work-loop"] {
+    for name in ["delegate", "work-loop", "recall"] {
         let skill = document(&plugin_root, &format!("skills/{name}/SKILL.md"));
         let (frontmatter, body) = skill
             .strip_prefix("---\n")
@@ -140,6 +140,7 @@ fn local_marketplace_resolves_the_real_contained_plugin() {
     assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
     document(&plugin_root, "skills/delegate/SKILL.md");
     document(&plugin_root, "skills/work-loop/SKILL.md");
+    document(&plugin_root, "skills/recall/SKILL.md");
 }
 
 fn assert_no_service_declarations(value: &Value) {

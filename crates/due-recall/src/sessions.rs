@@ -400,6 +400,7 @@ fn list_inner(ctx: &Ctx, opts: &ListOpts) -> Result<ListResult, Error> {
             .unwrap_or_else(|| archive::read_meta(e, &ctx.limits))
     });
     loop {
+        crate::cancel::check()?;
         // Past a full page the only question is whether another match exists. When the
         // bound ends the search, report that more may follow and let `next_offset` resume
         // at the first unreturned session; the next page fills before it looks ahead, so
@@ -798,6 +799,7 @@ pub struct SearchResult {
 pub fn search(ctx: &Ctx, opts: &SearchOpts) -> Result<SearchResult, Error> {
     let started = std::time::Instant::now();
     let r = search_inner(ctx, opts);
+    let r = crate::cancel::check().map_err(Error::from).and(r);
     // The query is the caller's own text, but it may hold a secret they searched for.
     let query = crate::redact::redact_str(&opts.query);
     match &r {
@@ -820,6 +822,7 @@ pub fn search(ctx: &Ctx, opts: &SearchOpts) -> Result<SearchResult, Error> {
 }
 
 fn search_inner(ctx: &Ctx, opts: &SearchOpts) -> Result<SearchResult, Error> {
+    crate::cancel::check()?;
     if opts.query.trim().is_empty() {
         return Err(Error::Query("query is empty".into()));
     }
@@ -864,6 +867,7 @@ fn search_inner(ctx: &Ctx, opts: &SearchOpts) -> Result<SearchResult, Error> {
         }
         Err(error) => return Err(error.into()),
     };
+    crate::cancel::check()?;
     let (limit, limit_note) = capped(
         opts.limit,
         ctx.limits.search_default,
@@ -909,6 +913,7 @@ fn search_inner(ctx: &Ctx, opts: &SearchOpts) -> Result<SearchResult, Error> {
         .into_iter()
         .map(|e| ((e.provider, e.session_id.clone()), e))
         .collect();
+    crate::cancel::check()?;
     let raw = idx
         .search(opts, &vis, limit, per_session, ctx.limits.redact)
         .map_err(|e| search_error(e, opts))?;
@@ -922,6 +927,7 @@ fn search_inner(ctx: &Ctx, opts: &SearchOpts) -> Result<SearchResult, Error> {
     let mut chars = 0usize;
     let mut budget_note = None;
     for (i, h) in raw.hits.into_iter().enumerate() {
+        crate::cancel::check()?;
         let Some(e) = entries.get(&(h.provider, h.session_id.clone())) else {
             continue;
         };
@@ -1130,7 +1136,13 @@ pub fn index_status(ctx: &Ctx) -> Result<Option<index::IndexStatus>, Error> {
 fn search_error(error: IndexError, opts: &SearchOpts) -> Error {
     match error {
         // A malformed FTS5 expression is the caller's to fix, not an index failure.
-        IndexError::Sql(err) if opts.fts => Error::Query(err.to_string()),
+        IndexError::Sql(err)
+            if opts.fts
+                && (err.sqlite_error_code() == Some(rusqlite::ErrorCode::Unknown)
+                    || crate::cancel::current().is_none()) =>
+        {
+            Error::Query(err.to_string())
+        }
         // Issue #33: callback failures remain invalid queries if validation diverges.
         // SQLite loses the callback kind; only tagged regex failures are query errors.
         IndexError::Sql(err)
