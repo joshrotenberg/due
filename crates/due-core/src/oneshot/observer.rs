@@ -52,6 +52,8 @@ pub trait RunObserver: Send + Sync + 'static {
     }
     /// Reports environment changes ahead of launch, including during buffered execution.
     fn environment(&self, _env: &InvocationEnv) {}
+    /// Reports the network opt-in ahead of launch, including during buffered execution.
+    fn network_enabled(&self) {}
     /// Reports the child PID and its process group, when available.
     fn spawned(&self, _pid: u32, _pgid: Option<u32>) {}
     /// Reports a native session ID observed during the run.

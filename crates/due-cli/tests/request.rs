@@ -1025,6 +1025,351 @@ printf '%s\n' "${CODEX_THREAD_ID-unset}" "${ANTHROPIC_MODEL-unset}" "${CLAUDE_CO
 }
 
 #[test]
+fn net_reaches_each_provider_and_reports_the_policy_without_exposing_secrets() {
+    for provider in ["claude", "codex"] {
+        for mode in ["read", "edit"] {
+            let fixture = Fixture::new(provider);
+            let command = || {
+                let mut command = fixture.command("capture_environment");
+                command
+                    .args([
+                        "--provider",
+                        provider,
+                        "-p",
+                        "test",
+                        "--access",
+                        mode,
+                        "--net",
+                        "--output",
+                        "json",
+                    ])
+                    .env("DUE_FIXTURE_TOKEN", "synthetic-secret");
+                command
+            };
+            let planned = result(&run(command().arg("--dry-run")), 0, "planned");
+            assert!(!fixture.was_spawned());
+            let executed = result(&run(&mut command()), 0, "succeeded");
+            for reported in [&planned, &executed] {
+                assert_eq!(reported["access"], mode);
+                assert_eq!(reported["net"], true);
+                assert_eq!(reported["env"]["removed"], json!(["DUE_FIXTURE_TOKEN"]));
+                assert!(!reported.to_string().contains("synthetic-secret"));
+            }
+            let names = String::from_utf8(fixture.capture("variable-names")).unwrap();
+            assert!(!names.lines().any(|name| name == "DUE_FIXTURE_TOKEN"));
+
+            let plan_args: Vec<_> = planned["invocation"]["args"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|arg| arg.as_str().unwrap().to_owned())
+                .collect();
+            for args in [plan_args, fixture.argv()] {
+                if provider == "claude" {
+                    let index = args.iter().position(|arg| arg == "--settings").unwrap();
+                    let settings: Value = serde_json::from_str(&args[index + 1]).unwrap();
+                    let network = &settings["sandbox"]["network"];
+                    assert_eq!(network["allowedDomains"], json!(["*"]));
+                    assert_eq!(network["allowLocalBinding"], true);
+                    assert!(network.get("allowAllUnixSockets").is_none());
+                    let paths = network["allowUnixSockets"].as_array().unwrap();
+                    assert_eq!(paths[0], planned["invocation"]["cwd"]);
+                    assert!(paths[1].as_str().unwrap().starts_with("/tmp/claude-"));
+                    assert_eq!(
+                        paths.len(),
+                        if settings["sandbox"]["filesystem"]
+                            .get("allowWrite")
+                            .is_some()
+                        {
+                            3
+                        } else {
+                            2
+                        }
+                    );
+                    assert!(
+                        planned["net_note"]
+                            .as_str()
+                            .unwrap()
+                            .contains("network namespace")
+                    );
+                } else if mode == "read" {
+                    assert!(
+                        args.iter()
+                            .any(|arg| arg == r#"default_permissions="pilot-net""#)
+                    );
+                    assert!(args.iter().any(|arg| arg == r#"permissions.pilot-net={extends=":read-only",network={enabled=true}}"#));
+                    assert!(!args.iter().any(|arg| arg.starts_with("sandbox_mode=")));
+                    assert!(planned["net_note"].as_str().unwrap().contains("unverified"));
+                } else {
+                    assert!(
+                        args.iter()
+                            .any(|arg| arg == "sandbox_workspace_write.network_access=true")
+                    );
+                    assert!(
+                        planned.get("net_note").is_none() && executed.get("net_note").is_none()
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn net_request_boolean_overlays_and_requires_access_before_launch() {
+    let fixture = Fixture::new("codex");
+    for (profile_net, cli_net, expected) in [
+        (true, false, true),
+        (false, true, true),
+        (false, false, false),
+    ] {
+        let profile = fixture.request(&json!({
+            "schema_version": 1, "provider": "codex", "prompt": "test", "access": "edit", "net": profile_net,
+        }));
+        let mut command = fixture.command("success");
+        command
+            .arg("--request")
+            .arg(profile)
+            .args(["--dry-run", "--output", "json"]);
+        if cli_net {
+            command.arg("--net");
+        }
+        assert_eq!(result(&run(&mut command), 0, "planned")["net"], expected);
+    }
+    for (cli_net, source) in [
+        (true, "--net on the command line"),
+        (false, "request field net"),
+    ] {
+        let profile = fixture.request(&json!({
+            "schema_version": 1, "provider": "codex", "prompt": "test", "net": !cli_net,
+        }));
+        let mut command = fixture.command("success");
+        command.arg("--request").arg(profile).args([
+            "--output",
+            "json",
+            "--trace=json",
+            "--trace-file",
+            "refused-net.jsonl",
+        ]);
+        if cli_net {
+            command.arg("--net");
+        }
+        let output = run(&mut command);
+        let value = result(&output, 2, "failed");
+        let message = value["error"]["message"].as_str().unwrap();
+        assert!(message.starts_with(source));
+        assert!(message.contains("requires --access or the request's access field"));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output.stderr).unwrap()["message"],
+            message
+        );
+        assert!(!fixture.root.path().join("refused-net.jsonl").exists());
+        assert!(!fixture.was_spawned());
+    }
+    let invalid = fixture.request(&json!({"schema_version":1,"net":"true"}));
+    let output = run(fixture
+        .command("success")
+        .arg("--request")
+        .arg(invalid)
+        .args([
+            "--provider",
+            "codex",
+            "-p",
+            "test",
+            "--access",
+            "read",
+            "--net",
+            "--output",
+            "json",
+        ]));
+    assert!(
+        result(&output, 2, "failed")["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("expected a boolean")
+    );
+    assert!(!fixture.was_spawned());
+}
+
+#[test]
+fn net_warns_once_before_execution_and_json_trace_stays_jsonl() {
+    const WARNING: &str = "[run: With --net, commands can reach any host, connect to any service listening on localhost, and use Unix sockets under the working and temporary directories where the provider sandbox permits it.]";
+    let fixture = Fixture::new("codex");
+    let command = || {
+        let mut command = fixture.command("success");
+        command.args([
+            "--provider",
+            "codex",
+            "-p",
+            "test",
+            "--access",
+            "read",
+            "--net",
+        ]);
+        command
+    };
+    let text_plan = run(command().arg("--dry-run"));
+    assert!(text_plan.status.success());
+    assert!(text_plan.stderr.is_empty());
+    let plan = String::from_utf8(text_plan.stdout).unwrap();
+    assert!(plan.contains("access: read\nnet: true\n"));
+    assert!(plan.contains("Codex read networking is unverified"));
+
+    let text = run(&mut command());
+    assert!(text.status.success());
+    assert_eq!(
+        String::from_utf8(text.stderr).unwrap(),
+        format!("{WARNING}\n")
+    );
+
+    let traced = run(command().args(["--trace=json", "--env", "DUE_MISSING_FIXTURE_VAR"]));
+    assert!(traced.status.success());
+    let records: Vec<Value> = String::from_utf8(traced.stderr)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let notices: Vec<_> = records
+        .iter()
+        .filter(|record| record["event"] == "network_enabled")
+        .collect();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0]["message"], WARNING);
+    assert!(records.iter().any(|record| {
+        record["event"] == "env_warning"
+            && record["message"]
+                .as_str()
+                .unwrap()
+                .contains("DUE_MISSING_FIXTURE_VAR")
+    }));
+    let started = records
+        .iter()
+        .find(|record| record["event"] == "process_started")
+        .unwrap();
+    assert!(notices[0]["seq"].as_u64().unwrap() < started["seq"].as_u64().unwrap());
+
+    for (flag, file) in [
+        (None, "file-only.jsonl"),
+        (Some("--trace=text"), "text.jsonl"),
+    ] {
+        let mut launch = command();
+        launch.args(["--output", "json", "--trace-file", file]);
+        if let Some(flag) = flag {
+            launch.arg(flag);
+        }
+        let output = run(&mut launch);
+        result(&output, 0, "succeeded");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(stderr.lines().filter(|line| *line == WARNING).count(), 1);
+        let log = fs::read_to_string(fixture.root.path().join(file)).unwrap();
+        let warnings: Vec<Value> = log
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|record| record["event"] == "network_enabled")
+            .collect();
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0]["message"], WARNING);
+    }
+}
+
+#[test]
+fn only_net_runs_strip_and_refuse_caller_service_variables() {
+    let script = r#"#!/bin/sh
+printf '%s%s%s' "${SSH_AUTH_SOCK+x}" "${TMUX+x}" "${TMUX_PANE+x}" > "$DUE_TEST_DIR/service-markers"
+"#
+    .to_owned()
+        + include_str!("fixtures/fake-agent.sh");
+    for provider in ["claude", "codex"] {
+        let fixture = Fixture::with_script(provider, script.as_bytes());
+        let names = ["SSH_AUTH_SOCK", "TMUX", "TMUX_PANE"];
+        let command = || {
+            let mut command = fixture.command("success");
+            command.args(["--provider", provider, "-p", "test", "--access", "read"]);
+            for name in names {
+                command.env(name, "fixture-service-path");
+            }
+            command
+        };
+        for name in names {
+            let output = run(command().args(["--net", "--env", name, "--output", "json"]));
+            let failure = result(&output, 2, "failed");
+            let reason = failure["error"]["message"].as_str().unwrap();
+            assert!(
+                reason.contains(name) && reason.contains("caller's") && reason.contains("--net")
+            );
+            assert!(!fixture.was_spawned());
+        }
+        let plain_plan = run(command().arg("--dry-run"));
+        assert!(plain_plan.status.success());
+        let text = String::from_utf8(plain_plan.stdout).unwrap();
+        assert!(text.contains("access: read\n") && !text.contains("net:"));
+        let output = run(command().args([
+            "--env",
+            "SSH_AUTH_SOCK",
+            "--env",
+            "TMUX",
+            "--env",
+            "TMUX_PANE",
+            "--output",
+            "json",
+        ]));
+        let offline = result(&output, 0, "succeeded");
+        assert_eq!(offline["net"], false);
+        assert!(offline.get("net_note").is_none());
+        assert_eq!(offline["env"]["passed"], json!(names));
+        assert_eq!(fixture.capture("service-markers"), b"xxx");
+        let plan = result(
+            &run(command().args(["--net", "--dry-run", "--output", "json"])),
+            0,
+            "planned",
+        );
+        let output = run(command().args(["--net", "--output", "json"]));
+        let executed = result(&output, 0, "succeeded");
+        for value in [plan, executed] {
+            assert_eq!(value["env"]["removed"], json!(names));
+            assert!(!value.to_string().contains("fixture-service-path"));
+        }
+        assert!(fixture.capture("service-markers").is_empty());
+    }
+}
+
+#[test]
+fn json_trace_preserves_missing_name_and_cloud_sign_in_warnings() {
+    let fixture = Fixture::new("claude");
+    let output = run(fixture
+        .command("success")
+        .env("CLAUDE_CODE_USE_BEDROCK", "1")
+        .env("AWS_SECRET_ACCESS_KEY", "synthetic-cloud-secret")
+        .args([
+            "--provider",
+            "claude",
+            "-p",
+            "test",
+            "--access",
+            "read",
+            "--env",
+            "MISSING",
+            "--trace=json",
+        ]));
+    assert!(output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!stderr.contains("synthetic-cloud-secret"));
+    let warnings: Vec<Value> = stderr
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|record| record["event"] == "env_warning")
+        .collect();
+    assert_eq!(warnings.len(), 2);
+    assert_eq!(
+        warnings[0]["message"],
+        "due: warning: requested environment variable \"MISSING\" was not set"
+    );
+    assert_eq!(
+        warnings[1]["message"],
+        "due: warning: CLAUDE_CODE_USE_BEDROCK is enabled. Pass the filtered credential variables with --env AWS_SECRET_ACCESS_KEY"
+    );
+}
+
+#[test]
 fn access_filters_secrets_from_the_child_without_reporting_values() {
     const NAMED: &str = "opaque-fixture-value-for-token";
     const SHAPED: &str = "fixture-prefix sk-abcdefghijklmnopqrstuvwxyz fixture-suffix";

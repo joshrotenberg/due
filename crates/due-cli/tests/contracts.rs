@@ -178,6 +178,18 @@ fn schema_exports_are_offline_embedded_documents() {
         &json!({"schema_version":1,"provider":null}),
         &request
     ));
+    assert!(matches(
+        &request,
+        &json!({"schema_version":1,"net":true}),
+        &request
+    ));
+    for invalid in [json!("true"), json!(null)] {
+        assert!(!matches(
+            &request,
+            &json!({"schema_version":1,"net":invalid}),
+            &request
+        ));
+    }
     let invalid = Command::new(env!("CARGO_BIN_EXE_due"))
         .args(["schema", "missing"])
         .output()
@@ -220,6 +232,19 @@ fn result_schema_covers_plans_and_input_errors_and_rejects_broken_presence() {
             "/nonexistent-due-contract-request",
             "--output",
             "json",
+        ],
+        vec![
+            "run",
+            "--provider",
+            "codex",
+            "-p",
+            "test",
+            "--access",
+            "read",
+            "--net",
+            "--output",
+            "json",
+            "--dry-run",
         ],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_due"))
@@ -278,6 +303,7 @@ fn actual_success_failure_and_trace_records_match_exported_contracts() {
                     "--trace=json",
                     "--access",
                     "read",
+                    "--net",
                     "--env",
                     "MISSING",
                     "--binary",
@@ -325,6 +351,50 @@ fn actual_success_failure_and_trace_records_match_exported_contracts() {
             );
             assert_eq!(summary["runs"][0]["status"], result["status"]);
         }
+    }
+}
+
+#[test]
+fn intake_errors_match_the_trace_contract_without_run_ids() {
+    let schema = exported("trace");
+    let directory = tempfile::tempdir().unwrap();
+    let trace = directory.path().join("stderr.jsonl");
+    let profile = directory.path().join("profile.json");
+    std::fs::write(&profile, r#"{"schema_version":1,"provider":"codex"}"#).unwrap();
+    for (provider, request, expected) in [
+        (None, "missing.json", None),
+        (Some("claude"), "missing.json", Some("claude")),
+        (None, "profile.json", Some("codex")),
+    ] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_due"));
+        command
+            .env_clear()
+            .current_dir(directory.path())
+            .env("PATH", "")
+            .args(["run", "--request", request, "--trace=json"]);
+        if let Some(provider) = provider {
+            command.args(["--provider", provider]);
+        }
+        let output = command.output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let record: Value = serde_json::from_slice(&output.stderr).unwrap();
+        assert!(matches(&schema, &record, &schema), "{record}");
+        assert_eq!(record["event"], "run_error");
+        assert_eq!(record.get("provider").and_then(Value::as_str), expected);
+        assert!(record.get("run_id").is_none() && record.get("seq").is_none());
+        assert_eq!(record["error_kind"], "invalid_input");
+        std::fs::write(&trace, output.stderr).unwrap();
+        let summary = Command::new(env!("CARGO_BIN_EXE_due"))
+            .env_clear()
+            .args(["trace", "summarize"])
+            .arg(&trace)
+            .args(["--output", "json"])
+            .output()
+            .unwrap();
+        assert!(summary.status.success());
+        let summary: Value = serde_json::from_slice(&summary.stdout).unwrap();
+        assert_eq!(summary["records"], 1);
+        assert_eq!(summary["runs"], json!([]));
     }
 }
 

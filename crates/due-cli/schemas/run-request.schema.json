@@ -40,6 +40,11 @@
       "enum": ["read", "edit"],
       "description": "Apply the selected sandboxed access policy to a foreground run. Omit to use native defaults."
     },
+    "net": {
+      "type": "boolean",
+      "default": false,
+      "description": "Allow sandboxed command networking, subject to provider limits. Requires read or edit access after merging. --net turns it on, and only the request can turn it off."
+    },
     "env": {
       "type": "array",
       "items": {

@@ -83,6 +83,9 @@ impl OpenInput {
                 "request profile contains access, which is supported only by due run".into(),
             );
         }
+        if profile.net {
+            return Err("request profile contains net, which is supported only by due run".into());
+        }
         if !profile.env.is_empty() {
             return Err("request profile contains env, which is supported only by due run".into());
         }

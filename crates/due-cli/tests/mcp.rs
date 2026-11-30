@@ -599,6 +599,30 @@ async fn run_returns_the_answer_and_applies_the_requested_access_and_cwd() {
 }
 
 #[tokio::test]
+async fn run_rejects_net_input_before_launch() {
+    let workspace = tempfile::tempdir().unwrap();
+    let mut peer = oneshot_peer(workspace.path(), "codex", "success");
+    peer.initialize().await;
+    let tools = peer.call("tools/list", json!({})).await;
+    let run_tool = tools["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "run")
+        .unwrap();
+    assert!(run_tool["inputSchema"]["properties"].get("net").is_none());
+    let response = peer.call("tools/call", json!({
+        "name": "run",
+        "arguments": {"provider": "codex", "prompt": "Do one turn.", "access": "read", "net": true},
+    })).await;
+    assert_eq!(response["isError"], true, "{response}");
+    let error = &response["structuredContent"]["error"];
+    assert_eq!(error["kind"], "invalid_input");
+    assert!(error["message"].as_str().unwrap().contains("net"));
+    assert!(fixture_runs(workspace.path()).is_empty());
+}
+
+#[tokio::test]
 async fn run_rejects_resume_ids_that_look_like_options() {
     let workspace = tempfile::tempdir().unwrap();
     let mut peer = oneshot_peer(workspace.path(), "claude", "success");

@@ -85,7 +85,8 @@ transcript details.
 `edit` also allows edits in the working directory. Both modes filter
 calling-session markers and secret-looking names and values from the server
 environment. The selected provider's sign-in and endpoint variables skip value
-checks and can be exposed to commands. The tool rejects an `env` input.
+checks and can be exposed to commands. The tool rejects `env` and has no `net`
+input. Clients cannot enable command networking under `read` or `edit`.
 With `inherit`, or with a resident worker started by `spawn`, the provider
 gets the server's whole environment. This also applies to the caller's
 environment in `due run` when `--access` is omitted. Rejecting `env` on the tool
