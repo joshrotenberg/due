@@ -18,7 +18,7 @@ configuration; there is no new configuration format.
 
 `due run` keeps its one-shot behavior. For an MCP client that needs multiple
 workers on one stdio connection, see the
-[MCP adapter guide](../crates/due-cli/embedded-skills/mcp/SKILL.md).
+[MCP adapter guide](../generated/guides/mcp.md).
 
 For simultaneous RPC workers, start one child per worker and drain each child's
 stdout independently. Keep session handles, request IDs, and cursors with their
@@ -125,7 +125,7 @@ Resident `native_args` deliberately supports a narrower set than `due run`:
   `features.multi_agent_v2`, `features.multi_agent`, and
   `sandbox_workspace_write.{network_access,writable_roots,exclude_slash_tmp,exclude_tmpdir_env_var}`.
   This includes every restriction in the checked-in
-  [workspace profile](../examples/codex-workspace-profile.json). This is Codex's
+  [workspace profile](https://github.com/joshrotenberg/due/blob/main/examples/codex-workspace-profile.json). This is Codex's
   existing argument syntax; the Due profile remains JSON.
 - Claude: `--allowedTools` / `--allowed-tools`, `--disallowedTools` /
   `--disallowed-tools`, and `--permission-mode`, each with one argument value.

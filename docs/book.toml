@@ -1,0 +1,19 @@
+[book]
+title = "Due"
+description = "A toolkit for running, managing, and searching Claude Code and Codex sessions"
+authors = ["Josh Rotenberg"]
+language = "en"
+src = "src"
+
+[build]
+create-missing = false
+
+[preprocessor.guides]
+command = "python3 generate.py --render-guides"
+
+[output.html]
+site-url = "/due/"
+git-repository-url = "https://github.com/joshrotenberg/due"
+default-theme = "light"
+preferred-dark-theme = "navy"
+smart-punctuation = false

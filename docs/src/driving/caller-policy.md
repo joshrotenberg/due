@@ -22,7 +22,7 @@ model choice or per-turn permissions. Make those requirements explicit.
 Use the intended checkout for native project instructions. For working
 preferences that should travel with an assignment, compose a caller-owned
 instruction file with the task prompt. See the example under **Give workers
-consistent instructions** in [the installed overview](../crates/due-cli/embedded-skills/overview/SKILL.md#give-workers-consistent-instructions)
+consistent instructions** in [the installed overview](../generated/guides/overview.md#give-workers-consistent-instructions)
 (`due skills show overview`). Use profiles for execution settings.
 
 The worker's authority comes from the task. Delegation does not authorize external
@@ -49,7 +49,7 @@ traces read `observe`. For resident items read the guide for `mcp` or `rpc`.
 ## Report useful problems
 
 Concrete defects, confusing behavior and repeated caller glue are useful feedback.
-Use the [reporting guide](dogfooding.md) for a minimal sanitized reproduction,
+Use the [reporting guide](../dogfooding.md) for a minimal sanitized reproduction,
 versions, source commit and observed effects. Search existing issues before
 filing. Publish issues or comments only when the task authorizes that action;
 otherwise provide a draft. Successful routine calls need no separate report.

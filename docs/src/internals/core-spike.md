@@ -7,13 +7,13 @@ do `due-mcp` and the comparison example.
 ## Source use and API status
 
 A Due source checkout includes the Rust execution library `due-core`, the
-[stdio adapter `due-mcp`](../crates/due-mcp/README.md), and an independent
+[stdio adapter `due-mcp`](https://github.com/joshrotenberg/due/blob/main/crates/due-mcp/README.md), and an independent
 consumer example in `due-core-compare`.
 
 The current workspace packages set `publish = false`. The library API may
 change between commits. [Issue #95](https://github.com/joshrotenberg/due/issues/95)
 tracks the decision about a supported public API and crates.io publication.
-The [library API audit](library-api.md) compares the one-shot and resident
+The [library API audit](../library-api.md) compares the one-shot and resident
 entry points and proposes a stable surface.
 
 ### Depending on `due-core` from source
@@ -76,7 +76,7 @@ the result, and translates observer callbacks into its trace format. Its
 The current single-session RPC command uses the hidden compatibility export.
 Profiles, command parsing, and wire schemas live in the application.
 
-The [comparison example](../examples/core-compare) is a second executable
+The [comparison example](https://github.com/joshrotenberg/due/tree/main/examples/core-compare) is a second executable
 that depends on `due-core` and Tokio. It runs the same prompt in independent
 Claude and Codex workers, sends a follow-up to both, and reads each session's
 journal after cleanup. It exercises the resident API through a path dependency
@@ -100,7 +100,7 @@ contract.
 
 ## Try a separate author and reviewer
 
-Run the [offline walkthrough](../examples/core-compare/tests/author_reviewer.rs)
+Run the [offline walkthrough](https://github.com/joshrotenberg/due/blob/main/examples/core-compare/tests/author_reviewer.rs)
 from the repository root:
 
 ```sh
