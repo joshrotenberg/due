@@ -5,6 +5,7 @@ members = [
     "crates/due-mcp",
     "crates/due-pilot",
     "crates/due-plugin",
+    "crates/due-recall",
     "crates/due-session",
     "examples/core-compare",
 ]
@@ -23,6 +24,7 @@ due-core = { path = "crates/due-core", default-features = false }
 due-mcp = { path = "crates/due-mcp" }
 due-pilot = { path = "crates/due-pilot" }
 due-plugin = { path = "crates/due-plugin" }
+due-recall = { path = "crates/due-recall" }
 due-session = { path = "crates/due-session" }
 
 clap = "4.5"
@@ -31,11 +33,14 @@ codex-wrapper = "=0.4.9"
 futures-util = { version = "0.3", default-features = false }
 humantime = "2"
 libc = "0.2"
+memchr = "2.8.3"
 regex = "1"
+rusqlite = { version = "0.40.2", features = ["bundled", "functions"] }
 schemars = "1.2"
 serde = "1"
 serde_json = "1"
 tempfile = "3"
+thiserror = "2.0.21"
 tokio = "1"
 tokio-util = "0.7"
 toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }

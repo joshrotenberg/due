@@ -197,6 +197,7 @@ fn run(args: &PilotArgs) -> Result<u8, Error> {
                             "[turn {turn} quiet for {}s. Check due pilot screen.]",
                             idle.as_secs()
                         ),
+                        _ => {}
                     }
                 }
             })?;
@@ -294,7 +295,8 @@ fn render_answer(answer: &Answer, json: bool) -> u8 {
     match answer.end {
         TurnEnd::Ended => 0,
         TurnEnd::Open => 124,
-        TurnEnd::Interrupted | TurnEnd::Lost => 1,
+        // The last two, and any outcome a later library version adds.
+        _ => 1,
     }
 }
 

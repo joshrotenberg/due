@@ -64,6 +64,9 @@ fn expected_features() -> Vec<&'static str> {
     if cfg!(feature = "pilot") {
         features.push("pilot");
     }
+    if cfg!(feature = "recall") {
+        features.push("recall");
+    }
     if cfg!(feature = "rpc") {
         features.push("rpc");
     }

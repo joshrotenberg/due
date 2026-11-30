@@ -67,6 +67,9 @@ jobs:
       - run: cargo test --locked --workspace
       - run: cargo clippy --offline --locked -p due-cli --all-targets --features pilot -- -D warnings
       - run: cargo test --offline --locked -p due-cli --features pilot --test pilot --test skills --test build_info
+      - run: cargo test --offline --locked -p due-cli --features recall-mcp-tests --test recall
+      - run: cargo clippy --offline --locked -p due-recall --all-targets --all-features -- -D warnings
+      - run: cargo test --offline --locked -p due-recall --all-features
       - run: cargo clippy --locked -p due-cli --all-targets --features rpc -- -D warnings
       - run: cargo test --locked -p due-cli --features rpc
       - name: Install from source and smoke-test offline commands
@@ -83,7 +86,9 @@ jobs:
           PATH='' "$binary" skills list --output json > due-installed-skills.json
           PATH='' "$binary" skills show run --output json > due-installed-run-guide.json
           PATH='' "$binary" skills show mcp --output json > due-installed-mcp-guide.json
+          PATH='' "$binary" skills show recall --output json > due-installed-recall-guide.json
           PATH='' "$binary" mcp --help > /dev/null
+          PATH='' "$binary" recall --help > /dev/null
           PATH='' "$binary" schema request > due-installed-request.schema.json
           PATH='' "$binary" schema trace-summary > due-installed-summary.schema.json
           : > due-empty-trace.jsonl
@@ -92,7 +97,7 @@ jobs:
           import json
           from pathlib import Path
           info = json.loads(Path('due-installed-build-info.json').read_text())
-          assert info['features'] == ['mcp-stdio'], info
+          assert info['features'] == ['mcp-stdio', 'recall'], info
           PY
       - name: Install with the RPC feature and smoke-test its commands
         shell: bash
@@ -111,7 +116,7 @@ jobs:
           from pathlib import Path
           assert not Path('due-empty-rpc.jsonl').read_bytes()
           info = json.loads(Path('due-rpc-build-info.json').read_text())
-          assert info['features'] == ['core', 'mcp-stdio', 'rpc'], info
+          assert info['features'] == ['core', 'mcp-stdio', 'recall', 'rpc'], info
           PY
   compatibility:
     strategy:
@@ -148,7 +153,7 @@ jobs:
             PATH='' "$binary" mcp --help
             PATH='' "$binary" skills show mcp
           )
-          DUE_MCP_TEST_BINARY="$binary" cargo test --locked -p due-cli --test mcp
+          DUE_MCP_TEST_BINARY="$binary" cargo test --offline --locked -p due-cli --test mcp
   msrv:
     runs-on: ubuntu-latest
     steps:

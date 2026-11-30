@@ -60,13 +60,14 @@ if dist_version:
 else:
     assert archive == f"due-v{version}-{target}.tar.gz", (archive, info)
 assert info["source"] == {"status": "recorded", "revision": revision, "tree": "clean"}, info
-assert info["features"] == ["mcp-stdio"], info
+assert info["features"] == ["mcp-stdio", "recall"], info
 print(json.dumps(info))
 PY
-for command in run plugin mcp; do
+for command in run plugin mcp recall; do
   PATH='' ./due "$command" --help > /dev/null
 done
 for command in install uninstall status; do
   PATH='' ./due plugin "$command" --help > /dev/null
 done
 PATH='' ./due skills show mcp > /dev/null
+PATH='' ./due skills show recall > /dev/null
