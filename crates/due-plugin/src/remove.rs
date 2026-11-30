@@ -491,8 +491,8 @@ where
             report.completed_steps.push(step);
         }
         if host.name == "codex" && !cancelled && (result.done() || !host.available) {
-            let hook = hook.take().expect("Codex hook preflight");
-            match hook.apply() {
+            let mut hook = hook.take().expect("Codex hook preflight");
+            match hook.apply_for_uninstall() {
                 Ok(()) => {
                     clear_hook_record = true;
                     result.hook = if hook.change.is_some() {

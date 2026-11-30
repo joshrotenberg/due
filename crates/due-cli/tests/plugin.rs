@@ -1252,6 +1252,139 @@ fn matching_user_hook_is_reported_and_never_adopted() {
 
 #[cfg(all(unix, feature = "recall"))]
 #[test]
+fn reinstall_preserves_a_users_replacement_hooks_file() {
+    for copy_original in [false, true] {
+        let f = Fixture::new();
+        let path = f.create_codex_home().join("hooks.json");
+        let install = || report(&f.run(&["--host", "codex", "--hook"]), 0, "installed");
+        install();
+
+        let replacement = path.with_file_name("replacement.json");
+        let expected = if copy_original {
+            // Identical bytes in a distinct file exercise the identity check.
+            fs::copy(&path, &replacement).unwrap();
+            serde_json::json!({"hooks": {"SessionStart": []}})
+        } else {
+            fs::write(&replacement, b"{}").unwrap();
+            serde_json::json!({})
+        };
+        fs::rename(replacement, &path).unwrap();
+        install();
+        let marker = read_json(&f.install.join(".due-install.json"));
+        assert_eq!(
+            marker["codex_hook"]["created"],
+            if copy_original { "nothing" } else { "hooks" }
+        );
+        report(&f.uninstall(&["--host", "codex"]), 0, "uninstalled");
+        assert_eq!(read_json(&path), expected);
+    }
+}
+
+#[cfg(all(unix, feature = "recall"))]
+#[test]
+fn reinstall_requires_exact_hook_bytes_with_and_without_evidence() {
+    for (legacy, reformat) in [(false, true), (true, false), (true, true)] {
+        let f = Fixture::new();
+        let path = f.create_codex_home().join("hooks.json");
+        let install = || report(&f.run(&["--host", "codex", "--hook"]), 0, "installed");
+        let marker = f.install.join(".due-install.json");
+        install();
+        if legacy {
+            let mut metadata = read_json(&marker);
+            assert!(
+                metadata["codex_hook"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("file_evidence")
+                    .is_some()
+            );
+            fs::write(&marker, serde_json::to_vec(&metadata).unwrap()).unwrap();
+        }
+        if reformat {
+            // Keep the inode and the recorded group, changing only formatting.
+            fs::write(&path, serde_json::to_vec(&read_json(&path)).unwrap()).unwrap();
+        }
+        install();
+        let record = &read_json(&marker)["codex_hook"];
+        assert_eq!(record["created"], if reformat { "nothing" } else { "file" });
+        assert_eq!(record["file_evidence"].is_object(), !reformat);
+        report(&f.uninstall(&["--host", "codex"]), 0, "uninstalled");
+        if reformat {
+            assert_eq!(
+                read_json(&path),
+                serde_json::json!({"hooks": {"SessionStart": []}})
+            );
+        } else {
+            assert!(!path.exists());
+        }
+    }
+}
+
+#[cfg(all(unix, feature = "recall"))]
+#[test]
+fn reinstall_updates_evidence_after_rewriting_an_owned_hook() {
+    use std::os::unix::fs::MetadataExt;
+
+    let mut f = Fixture::new();
+    let path = f.create_codex_home().join("hooks.json");
+    let marker = f.install.join(".due-install.json");
+    let flags = ["--host", "codex", "--hook"];
+    report(&f.run(&flags), 0, "installed");
+    let mut previous = read_json(&marker);
+    let old = previous["codex_hook"].clone();
+    let inode = fs::metadata(&path).unwrap().ino();
+    assert_eq!(
+        old["file_evidence"]["identity"],
+        serde_json::json!({"index": inode})
+    );
+    // A marker from a version that stored a device number still works after a remount.
+    previous["codex_hook"]["file_evidence"]["identity"]["device"] = serde_json::json!(u64::MAX);
+    fs::write(&marker, serde_json::to_vec(&previous).unwrap()).unwrap();
+    let relocated = f.binary.with_file_name("relocated-due");
+    fs::rename(&f.binary, &relocated).unwrap();
+    f.binary = relocated;
+    report(&f.run(&flags), 0, "installed");
+    let new = &read_json(&marker)["codex_hook"];
+    let new_inode = fs::metadata(&path).unwrap().ino();
+    assert_ne!(new_inode, inode);
+    assert_ne!(new["entry"], old["entry"]);
+    assert_ne!(
+        new["file_evidence"]["sha256"],
+        old["file_evidence"]["sha256"]
+    );
+    assert_eq!(
+        new["file_evidence"]["identity"],
+        serde_json::json!({"index": new_inode})
+    );
+    assert_eq!(new["created"], "file");
+    report(&f.uninstall(&["--host", "codex"]), 0, "uninstalled");
+    assert!(!path.exists());
+}
+
+#[cfg(all(unix, feature = "recall"))]
+#[test]
+fn changed_birth_time_alone_relinquishes_hook_file_ownership() {
+    let f = Fixture::new();
+    let path = f.create_codex_home().join("hooks.json");
+    let flags = ["--host", "codex", "--hook"];
+    report(&f.run(&flags), 0, "installed");
+    let marker = f.install.join(".due-install.json");
+    let mut metadata = read_json(&marker);
+    metadata["codex_hook"]["file_evidence"]["birth_time"] =
+        serde_json::json!({"secs": 1, "nanos": 0});
+    fs::write(&marker, serde_json::to_vec(&metadata).unwrap()).unwrap();
+
+    report(&f.run(&flags), 0, "installed");
+    assert_eq!(read_json(&marker)["codex_hook"]["created"], "nothing");
+    report(&f.uninstall(&["--host", "codex"]), 0, "uninstalled");
+    assert_eq!(
+        read_json(&path),
+        serde_json::json!({"hooks": {"SessionStart": []}})
+    );
+}
+
+#[cfg(all(unix, feature = "recall"))]
+#[test]
 fn codex_hook_preserves_mode_and_recreated_file_is_owned() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -1277,6 +1410,7 @@ fn codex_hook_preserves_mode_and_recreated_file_is_owned() {
         read_json(&f.install.join(".due-install.json"))["codex_hook"]["created"],
         "file"
     );
+    report(&f.run(&["--host", "codex", "--hook"]), 0, "installed");
     report(&f.uninstall(&["--host", "codex"]), 0, "uninstalled");
     assert!(!path.exists());
 }
