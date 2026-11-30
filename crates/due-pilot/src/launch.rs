@@ -1,9 +1,11 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use due_core::Access;
-use due_core::oneshot::{interactive_claude_args, interactive_codex_args, interactive_env};
+use due_core::oneshot::{interactive_claude_args, interactive_codex_args, interactive_env_with};
+use due_core::result::InvocationEnv;
 use due_session::{find_active, status_of_checked};
 
 use crate::host::SessionHost;
@@ -23,6 +25,7 @@ pub struct Start {
     pub manual: bool,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub env: Vec<String>,
 }
 
 impl Start {
@@ -35,6 +38,7 @@ impl Start {
             manual: false,
             model: None,
             effort: None,
+            env: Vec::new(),
         }
     }
 
@@ -87,6 +91,28 @@ impl Driver<'_> {
     /// Start a provider TUI and wait until its composer is ready. A dialog
     /// can leave the pilot running for a person to answer.
     pub fn start(&self, settings: &Start) -> Result<Pilot, Error> {
+        self.start_with_env(settings).map(|(pilot, _)| pilot)
+    }
+
+    /// Start a TUI and return the access policy's environment report.
+    pub fn start_with_env(&self, settings: &Start) -> Result<(Pilot, InvocationEnv), Error> {
+        self.start_with_env_observer(settings, |_| {})
+    }
+
+    /// Start a TUI and deliver the environment report immediately before launch.
+    pub fn start_with_env_observer(
+        &self,
+        settings: &Start,
+        report: impl FnOnce(&InvocationEnv),
+    ) -> Result<(Pilot, InvocationEnv), Error> {
+        settings.validate()?;
+        let core_provider = match settings.provider {
+            Provider::Claude => due_core::Provider::Claude,
+            Provider::Codex => due_core::Provider::Codex,
+        };
+        let (env, changes) =
+            interactive_env_with(core_provider, std::env::vars_os(), &settings.env)
+                .map_err(|error| Error::Usage(format!("--env: {}", error.message)))?;
         let version = self.require_tmux()?;
         if !supported_tmux(&version) {
             return Err(self.slot.refused(
@@ -97,7 +123,6 @@ impl Driver<'_> {
                 ),
             ));
         }
-        settings.validate()?;
         let slot = &self.slot;
         let running = self.server_exists(slot)?;
         if slot.dir.try_exists()? || running {
@@ -273,7 +298,8 @@ impl Driver<'_> {
                 }
             })?;
         }
-        let pane = self.start_server(settings.provider, &token)?;
+        report(&changes);
+        let pane = self.start_server(&env, &token)?;
         slot.write("pane", &pane)?;
         let began = Instant::now();
         loop {
@@ -295,18 +321,21 @@ impl Driver<'_> {
                 ));
             }
             if view.at_prompt {
-                return Ok(Pilot {
-                    cwd: Some(self.cwd.clone()),
-                    provider: Some(settings.provider),
-                    session_id: id,
-                    file: resumed.map(|file| file.path),
-                    state: crate::State::Idle,
-                    state_dir: slot.dir.clone(),
-                    problem: None,
-                    owner: Some("due".into()),
-                    taken: false,
-                    watching: 0,
-                });
+                return Ok((
+                    Pilot {
+                        cwd: Some(self.cwd.clone()),
+                        provider: Some(settings.provider),
+                        session_id: id,
+                        file: resumed.map(|file| file.path),
+                        state: crate::State::Idle,
+                        state_dir: slot.dir.clone(),
+                        problem: None,
+                        owner: Some("due".into()),
+                        taken: false,
+                        watching: 0,
+                    },
+                    changes,
+                ));
             }
             if began.elapsed() >= Duration::from_secs(15) {
                 return Err(self.not_at_prompt(&view));
@@ -370,12 +399,7 @@ impl Driver<'_> {
         Ok(args)
     }
 
-    fn start_server(&self, provider: Provider, token: &str) -> Result<String, Error> {
-        let core_provider = match provider {
-            Provider::Claude => due_core::Provider::Claude,
-            Provider::Codex => due_core::Provider::Codex,
-        };
-        let env = interactive_env(core_provider, std::env::vars_os());
+    fn start_server(&self, env: &BTreeMap<String, String>, token: &str) -> Result<String, Error> {
         let launch = self.slot.dir.canonicalize()?.join("launch.sh");
         let launch = tmux_arg(checked_path(&launch)?);
         let cwd = tmux_arg(&checked_path(&self.cwd)?.replace('#', "##"));
@@ -426,7 +450,7 @@ impl Driver<'_> {
                 "@due-owner",
                 token,
             ],
-            Mode::Start(&env),
+            Mode::Start(env),
             "start the pilot",
         )?;
         Ok(output.text().trim().to_owned())

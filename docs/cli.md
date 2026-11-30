@@ -175,6 +175,7 @@ committed for reproducible application builds.
 | `--model ID` | Native model name/alias. Omitted values inherit the profile, then the provider default. |
 | `--effort low\|medium\|high` | Native effort level. Support and computation vary by provider/model. |
 | `--access read\|edit` | Apply the provider's isolated sandbox policy for this run. Omission inherits the profile, then native defaults. |
+| `--env NAME` | Repeat to pass caller variables through the access filter. Requires `--access` or request `access`. |
 | `-C, --cwd DIR` | Child working directory, resolved from the caller's cwd. |
 | `--timeout 30s` | Absolute execution limit; supports durations such as `5m`. No default. See [deadlines and monitoring](#deadlines-and-monitoring). |
 | `--output text\|json` | Final answer text by default, or one versioned JSON result. |
@@ -263,6 +264,8 @@ the children's reports.
 | Access the network from commands | No | No |
 | List processes with `ps` | No | No |
 | Read files elsewhere through a command | Yes | Yes |
+| Read the caller's environment through a command | Variables the provider exposes to commands from its filtered launch environment | Same as `read` |
+| Read Due's own environment through `/proc/PID/environ` on Linux | A command running as the same user may be able to read it if the sandbox exposes it | Same as `read` |
 
 Claude can write its own temporary files under `/tmp/claude-UID` in read mode.
 In edit mode Codex grants writes to the caller's `TMPDIR`, including `/tmp` if
@@ -282,9 +285,64 @@ writable in Codex edit mode.
 Put required context in the prompt. The policy disables caller settings,
 hooks, plugins, configured MCP servers, memory and project instruction files.
 Codex still loads `~/.codex/AGENTS.md` and can list standalone user skills.
-Due removes environment markers identifying the calling session. Claude also
-drops the caller's model and effort environment overrides, disables background
-tasks and refuses messages from other Claude sessions.
+Due removes environment markers identifying the calling session. The name
+filter ignores case. It matches `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`,
+`PASSPHRASE`, `CREDENTIAL`, `COOKIE`, `AUTH_CONFIG`, `WEBHOOK`, `API_KEY`,
+`APIKEY`, `ACCESS_KEY` and `PRIVATE_KEY` anywhere in the name. It also matches
+the suffixes `_KEY`, `_PASS`, `_PWD`, `_AUTH`, `_PAT`, `_DSN` and `_SESSION`,
+the prefix `OP_SESSION_`, and the exact name `ANTHROPIC_CUSTOM_HEADERS`.
+`TOKEN` occurrences inside `TOKENS` or `TOKENIZER` are exempt. Names ending
+in `_FILE`, `_PATH`, `_DIR` or `_TTL_MS` and the names `PWD`, `OLDPWD` and
+`GOOGLE_APPLICATION_CREDENTIALS` are exempt from the name filter.
+
+The value filter still applies to exempt names. It removes values that contain
+a recognized session-redaction pattern or a URL with a password in its userinfo,
+such as `scheme://user:password@host`. URLs with a username alone or a host port
+can pass this check. The policy drops a name or value that is invalid UTF-8. A
+requested name with an invalid UTF-8 value appears under `removed`.
+An ordinary `SSH_AUTH_SOCK` path is kept as a capability. A command can use
+the agent only if the sandbox allows it to connect to the socket.
+
+Claude drops the caller's model and effort environment overrides, disables
+background tasks and refuses messages from other Claude sessions.
+
+Due keeps the selected provider's own sign-in and endpoint variables. Claude
+keeps `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`
+and `ANTHROPIC_BASE_URL`. Codex keeps `OPENAI_API_KEY`, `CODEX_API_KEY`,
+`CODEX_ACCESS_TOKEN` and `OPENAI_BASE_URL`. The selected provider's variables
+skip the value checks. Due filters those variables from the other provider's
+environment by default. These values are available to the provider and can
+be exposed to the commands it runs. The filter covers the launch environment.
+A command can still obtain credentials from other sources it can read.
+
+Use `--env NAME` to restore a caller variable. Repeat the option for multiple
+names. Supply names without `=value`. Pass-through rejects calling-session
+markers, variables Due sets, and Claude's model and effort overrides.
+`due pilot start` also rejects `TMUX` and `TMUX_PANE`. Requests for absent
+variables appear in the JSON report. Text execution warns about each missing
+name before launch. `--env` requires `--access` or a request `access` setting.
+
+When upgrading, add `--env NAME` if a delegated run under an access mode
+relied on an inherited token that the filter now removes.
+
+For cloud or custom sign-in under an access mode:
+
+- For Claude on Bedrock, enable `CLAUDE_CODE_USE_BEDROCK` in the caller and
+  pass `--env AWS_ACCESS_KEY_ID --env AWS_SECRET_ACCESS_KEY` for environment
+  access keys. Add `--env AWS_SESSION_TOKEN` for temporary credentials or
+  use `--env AWS_BEARER_TOKEN_BEDROCK` for bearer-token sign-in.
+- For Claude on Vertex, enable `CLAUDE_CODE_USE_VERTEX` and configure
+  Google Application Default Credentials. An ordinary
+  `GOOGLE_APPLICATION_CREDENTIALS` file path passes the name check.
+  If using an explicit token, pass `--env GOOGLE_OAUTH_ACCESS_TOKEN`.
+- For a Claude gateway that needs custom headers, add
+  `--env ANTHROPIC_CUSTOM_HEADERS`.
+- For a Codex model provider that reads `AZURE_OPENAI_API_KEY` or another
+  custom key, pass that variable with `--env NAME`.
+
+Enabled Claude cloud routes warn when the filter removed credential variables
+for that route. The warning names the switch and the `--env` flags to use.
+The JSON report carries the same names in `env.cloud_auth`.
 
 Due rejects the following native options when either mode is selected,
 including attached values:
@@ -305,9 +363,11 @@ including attached values:
   Other keys pass through subject to Due's existing managed-option checks. A caller may still supply
   `--skip-git-repo-check`.
 
-Native options unknown to Due pass through. Resident sessions, `due mcp` and
-`due rpc` do not implement access modes. A CLI flag can replace a profile's
-access mode. Clearing it requires omitting the field from the profile.
+Native options unknown to Due pass through. The MCP `run` tool applies the
+same environment filter with `read` or `edit`. Without an access mode, the
+provider gets the caller's whole environment. MCP `run` with `inherit` and
+resident workers started with `spawn` get the MCP server's whole environment.
+Rejecting `env` on MCP `run` does not change those inheritance paths.
 
 ### Dry runs
 
@@ -319,12 +379,14 @@ may create an explicitly requested trace file and a temporary schema snapshot.
 Provider options themselves are shown in dry-run output, including an inline
 Claude schema, so secrets in native options or schemas are not redacted.
 
-With `--access`, the plan includes the policy arguments and an
-`invocation.env` object. Its `set` map holds the values Due supplies. Its
-`removed` array lists names present in the parent, sorted, without their
-values. For example, a Codex plan can contain
-`"env":{"set":{},"removed":["CLAUDECODE","CODEX_THREAD_ID"]}`.
-Plans using native defaults omit the field.
+Under an access mode, executed JSON results and JSON plans report environment
+changes in top-level `env`. Plans also retain `invocation.env` for compatibility.
+The `set` map holds fixed values Due supplies. The `removed`, `passed` and
+`not_set` arrays list sorted names of removed, explicitly passed and absent
+variables. Empty `passed`, `not_set` and `cloud_auth` lists are omitted. Text
+plans show counts. Runs using native defaults omit the environment report.
+Consumers validating against a pinned result schema should update it for
+the top-level `env` field and the newer `passed` and `not_set` fields within it.
 
 ### Process lifetime and cancellation
 
@@ -483,7 +545,7 @@ when someone may need to watch or take the keyboard.
 
 | Command | Behavior |
 | --- | --- |
-| `due pilot start PROVIDER` | Start `claude` or `codex`. Use `-r ID` to resume an existing session by full ID or unique prefix, `-m MODEL` and `-e EFFORT` to choose settings. Effort defaults to `medium`. |
+| `due pilot start PROVIDER` | Start `claude` or `codex`. Use `-r ID` to resume an existing session by full ID or unique prefix, `-m MODEL` and `-e EFFORT` to choose settings, and repeat `--env NAME` to pass caller variables through the filter. Effort defaults to `medium`. |
 | `due pilot say [PROMPT...]` | Paste the prompt into the composer, submit it once, and print the answer. Omit the words to read stdin. With `--timeout 30s`, an open turn exits 124 and can be collected with `due pilot wait`. |
 | `due pilot wait` | Read the answer to the last prompt sent by `say`. Use `--timeout 30s` to limit the wait, or `--timeout 0s` to check once. |
 | `due pilot screen` | Print the pane, including the last screen of an exited TUI. |
@@ -497,6 +559,11 @@ Use one driver at a time. A TUI does not see turns appended by another
 process. To move a saved session to a TUI, use
 `due pilot start PROVIDER -r ID`. To move back, use `due pilot stop` and
 then `due run --provider PROVIDER --resume ID` with a new prompt.
+
+Both providers use the access environment filter at startup. Use
+`due pilot start PROVIDER --env NAME` to pass a variable through.
+`--output json` reports the environment changes in `env`. The provider can
+expose its retained sign-in variables and pass-throughs to commands.
 
 Claude gets the same read or edit policy as `due run --access`. Read is
 the default, `--edit` allows changes in the working directory, and
@@ -741,6 +808,7 @@ are examples. There is no profile search path, inheritance chain, or config stor
 | `model` | Nonempty native model string; omitted or null keeps the provider default. |
 | `effort` | `low`, `medium`, `high`, or null. |
 | `access` | `read` or `edit`, for `due run` only. Remove the field from the profile to clear it. |
+| `env` | Array of caller variable names to pass through, default empty. Requires a merged access mode. Repeated `--env NAME` replaces the entire list. |
 | `cwd` | Working directory string or null; defaults to the caller's directory. |
 | `timeout` | Positive duration string such as `30s` or `5m`, or null for no deadline. Omitting `--timeout` inherits it. |
 | `schema` | Answer-schema filename string or null. |
@@ -762,6 +830,11 @@ the list. Replacement removes permission grants and restrictions too; supply the
 complete intended list if replacing it. Switching providers keeps inherited
 policy and other values, which must remain valid for the selected provider;
 Due does not silently discard options.
+
+Repeated `--env NAME` flags replace the entire `env` list. Omitting the flags
+inherits it. To clear the list, omit `env` from the request or set it to `[]`.
+The CLI has no flag to clear it. Clearing a profile's access mode likewise
+requires omitting its `access` field.
 
 `--prompt` or `--stdin` replaces the profile prompt. `--editor` uses it as
 the initial text. `--request -` reads all stdin as JSON and can be combined

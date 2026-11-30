@@ -52,6 +52,7 @@ case "$DUE_TEST_MODE" in
 esac
 
 case "$DUE_TEST_MODE" in
+    capture_environment) /bin/bash -c 'compgen -e' > "$DUE_TEST_DIR/variable-names" ;;
     success_stderr) printf 'fixture progress diagnostic\n' >&2 ;;
     auth)
         printf 'Not authenticated. Run `claude login`.\n' >&2

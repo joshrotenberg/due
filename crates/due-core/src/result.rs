@@ -63,6 +63,8 @@ pub struct RunResult {
     pub error: Option<RunError>,
     /// Resolved command for a dry run.
     pub invocation: Option<Invocation>,
+    /// Environment changes recorded when the access policy resolved the child environment.
+    pub env: Option<InvocationEnv>,
     /// Bounded execution diagnostics.
     pub diagnostics: String,
 }
@@ -180,7 +182,8 @@ impl Serialize for RunResult {
             + usize::from(self.run_id.is_some())
             + usize::from(self.trace.is_some())
             + usize::from(self.resume_check.is_some())
-            + usize::from(self.invocation.is_some());
+            + usize::from(self.invocation.is_some())
+            + usize::from(self.env.is_some());
         let mut fields = serializer.serialize_struct("RunResult", count)?;
         fields.serialize_field("schema_version", &self.schema_version)?;
         if let Some(run_id) = &self.run_id {
@@ -214,6 +217,9 @@ impl Serialize for RunResult {
         fields.serialize_field("error", &self.error)?;
         if let Some(invocation) = &self.invocation {
             fields.serialize_field("invocation", invocation)?;
+        }
+        if let Some(env) = &self.env {
+            fields.serialize_field("env", env)?;
         }
         fields.end()
     }
@@ -285,7 +291,7 @@ pub struct Usage {
     pub total_tokens: Option<u64>,
 }
 
-/// Environment changes for a planned invocation.
+/// Environment changes for a provider launch under the access policy.
 #[derive(Debug, Clone, Default, Serialize)]
 #[non_exhaustive]
 pub struct InvocationEnv {
@@ -293,6 +299,25 @@ pub struct InvocationEnv {
     pub set: std::collections::BTreeMap<String, String>,
     /// Variables removed from the child's environment.
     pub removed: Vec<String>,
+    /// Caller variables passed through by explicit request.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub passed: Vec<String>,
+    /// Requested names absent from the caller's environment.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub not_set: Vec<String>,
+    /// Removed credential variables for enabled Claude cloud sign-in paths.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cloud_auth: Vec<CloudAuthHint>,
+}
+
+/// A cloud sign-in switch and the names of credentials to pass explicitly.
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct CloudAuthHint {
+    /// The enabled provider routing switch.
+    pub switch: &'static str,
+    /// Removed variable names that the sign-in path can use.
+    pub pass: Vec<String>,
 }
 
 /// Resolved provider command reported by a dry run.
@@ -461,6 +486,7 @@ impl RunResult {
             duration_ms: 0,
             error: None,
             invocation: None,
+            env: None,
             diagnostics: String::new(),
         }
     }

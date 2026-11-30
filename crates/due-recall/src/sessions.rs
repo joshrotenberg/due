@@ -346,7 +346,10 @@ pub fn list(ctx: &Ctx, opts: &ListOpts) -> Result<ListResult, Error> {
             ms = started.elapsed().as_millis() as u64,
             "list"
         ),
-        Err(error) => tracing::debug!(target: "trovador::sessions", %error, "list failed"),
+        Err(error) => tracing::debug!(target: "trovador::sessions",
+            error = %crate::output::source(&error.to_string(), &ctx.limits),
+            "list failed"
+        ),
     }
     r
 }
@@ -521,7 +524,11 @@ pub(crate) fn show_with_resumability(
 ) -> Result<SessionDetail, Error> {
     let index = Index::open_existing(&ctx.paths, &ctx.limits)?;
     let e = archive::find_session(&ctx.paths, id, provider)?;
-    tracing::debug!(target: "trovador::sessions", id, file = %e.file.display(), "show");
+    tracing::debug!(target: "trovador::sessions",
+        id = crate::output::source(id, &ctx.limits).as_ref(),
+        file = %e.file.display(),
+        "show"
+    );
     let meta = index
         .and_then(|i| i.read_meta_entry(&e, &ctx.limits))
         .unwrap_or_else(|| archive::read_meta(&e, &ctx.limits));
@@ -804,10 +811,9 @@ pub fn search(ctx: &Ctx, opts: &SearchOpts) -> Result<SearchResult, Error> {
     let r = search_inner(ctx, opts, None);
     let r = crate::cancel::check().map_err(Error::from).and(r);
     // The query is the caller's own text, but it may hold a secret they searched for.
-    let query = crate::redact::redact_str(&opts.query);
     match &r {
         Ok(s) => tracing::debug!(target: "trovador::sessions",
-            %query,
+            query = %crate::output::source(&opts.query, &ctx.limits),
             fts = opts.fts,
             regex = opts.regex,
             matched = s.sessions_matched,
@@ -817,9 +823,11 @@ pub fn search(ctx: &Ctx, opts: &SearchOpts) -> Result<SearchResult, Error> {
             ms = started.elapsed().as_millis() as u64,
             "search"
         ),
-        Err(error) => {
-            tracing::debug!(target: "trovador::sessions", %query, %error, "search failed")
-        }
+        Err(error) => tracing::debug!(target: "trovador::sessions",
+            query = %crate::output::source(&opts.query, &ctx.limits),
+            error = %crate::output::source(&error.to_string(), &ctx.limits),
+            "search failed"
+        ),
     }
     r
 }

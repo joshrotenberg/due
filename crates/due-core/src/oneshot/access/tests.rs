@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     Effort,
-    oneshot::{RunOptions, execute},
+    oneshot::{RunObserver, RunOptions, execute_turn},
     result::{ErrorKind, Invocation, RunResult, Status},
 };
 use serde_json::{Value, json};
@@ -42,7 +42,7 @@ fn child_environment_filters_session_names_and_preserves_provider_inputs() {
         "CLAUDE_CODE_USE_BEDROCK",
         "CLAUDE_CODE_SSE2",
         "CLAUDE_CODE_PID_FILE",
-        "OTHER_SESSION",
+        "OTHER_SESSION_LABEL",
         "CLAUDE_CODE_ASSETS",
     ];
     let claude_omit = ["ANTHROPIC_MODEL", "CLAUDE_CODE_EFFORT_LEVEL"];
@@ -60,6 +60,8 @@ fn child_environment_filters_session_names_and_preserves_provider_inputs() {
                 .chain(claude_omit)
                 .chain(["CLAUDE_CODE_DISABLE_AUTO_MEMORY"])
                 .map(|key| (key.into(), "original".into())),
+            &[],
+            false,
         );
         let mut removed = markers.to_vec();
         for name in keep {
@@ -101,16 +103,257 @@ fn child_environment_drops_non_utf8_entries() {
             (invalid.clone(), "value".into()),
             ("BAD_VALUE".into(), invalid),
         ],
+        &["BAD_VALUE".into()],
+        false,
     );
     assert!(env.vars.is_empty());
     assert_eq!(env.changes.removed, ["BAD_VALUE"]);
+    assert!(env.changes.passed.is_empty() && env.changes.not_set.is_empty());
+}
+
+#[test]
+fn secret_names_match_each_rule_case_insensitively() {
+    for name in [
+        "client_Token_label",
+        "client_Secret_label",
+        "client_Password_label",
+        "client_Passwd_label",
+        "client_Passphrase_label",
+        "client_Credential_label",
+        "client_Cookie_label",
+        "client_Auth_Config_label",
+        "client_Webhook_label",
+        "client_Api_Key_label",
+        "client_ApiKey_label",
+        "client_Access_Key_label",
+        "client_Private_Key_label",
+        "Starship_Session_Key",
+        "client_Pass",
+        "client_Pwd",
+        "client_Auth",
+        "client_Pat",
+        "client_Dsn",
+        "client_Session",
+        "op_session_cli",
+        "anthropic_custom_headers",
+        "TOKENIZERS_PARALLELISM_TOKEN_VALUE",
+    ] {
+        assert!(secret_name(name), "{name}");
+    }
+    for name in [
+        "KEY",
+        "KEYBOARD_LAYOUT",
+        "SSH_AUTH_SOCK",
+        "KEY_PATH",
+        "OAUTH",
+        "CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+        "MAX_THINKING_TOKENS",
+        "TOKENIZERS_PARALLELISM",
+        "PWD",
+        "OLDPWD",
+        "SECRET_FILE",
+        "SECRET_PATH",
+        "SECRET_DIR",
+        "SECRET_TTL_MS",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+    ] {
+        assert!(!secret_name(name), "{name}");
+    }
+}
+
+#[test]
+fn userinfo_passwords_and_recognized_values_are_filtered_even_for_exempt_names() {
+    for value in [
+        "postgresql://test:opaque@db.invalid:5432/db",
+        "redis://:opaque@cache.invalid",
+        "mongodb+srv://test:opaque@database.invalid",
+        r#"proxy="https://test:abc%40123@proxy.invalid:8080""#,
+    ] {
+        assert!(url_has_password(value));
+        assert!(filtered(Provider::Codex, "SECRET_PATH", value));
+    }
+    for value in [
+        "https://test@host.invalid",
+        "https://host.invalid:8080",
+        "https://[::1]:8080",
+        "https://host.invalid:8080/path@host.invalid",
+        "https://test:@host.invalid",
+    ] {
+        assert!(!url_has_password(value));
+        assert!(!filtered(Provider::Codex, "SECRET_FILE", value));
+    }
+    assert!(filtered(
+        Provider::Codex,
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "sk-abcdefghijklmnopqrstuvwxyz",
+    ));
+    assert!(!filtered(
+        Provider::Codex,
+        "OPENAI_BASE_URL",
+        "https://test:opaque@proxy.invalid:8080",
+    ));
+}
+
+#[test]
+fn cloud_hints_list_only_removed_credentials_for_enabled_claude_routes() {
+    let parent = || {
+        [
+            ("CLAUDE_CODE_USE_BEDROCK", " TRUE "),
+            ("CLAUDE_CODE_USE_VERTEX", "1"),
+            ("AWS_ACCESS_KEY_ID", "opaque"),
+            ("AWS_SECRET_ACCESS_KEY", "opaque"),
+            ("AWS_BEARER_TOKEN_BEDROCK", "opaque"),
+            ("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "/fixture"),
+            ("GOOGLE_OAUTH_ACCESS_TOKEN", "opaque"),
+            ("GOOGLE_APPLICATION_CREDENTIALS", "/fixture/adc.json"),
+            ("UNRELATED_TOKEN", "opaque"),
+        ]
+        .map(|(name, value)| (name.into(), value.into()))
+    };
+    let names = ["AWS_SECRET_ACCESS_KEY".into()];
+    let env = child_env(Provider::Claude, parent(), &names, false);
+    let hints = &env.changes.cloud_auth;
+    assert_eq!(hints.len(), 2);
+    assert_eq!(hints[0].switch, "CLAUDE_CODE_USE_BEDROCK");
+    assert_eq!(
+        hints[0].pass,
+        [
+            "AWS_ACCESS_KEY_ID",
+            "AWS_BEARER_TOKEN_BEDROCK",
+            "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"
+        ]
+    );
+    assert_eq!(hints[1].switch, "CLAUDE_CODE_USE_VERTEX");
+    assert_eq!(hints[1].pass, ["GOOGLE_OAUTH_ACCESS_TOKEN"]);
+    assert!(env.vars.contains_key("GOOGLE_APPLICATION_CREDENTIALS"));
+    assert!(
+        child_env(Provider::Codex, parent(), &[], false)
+            .changes
+            .cloud_auth
+            .is_empty()
+    );
+    let disabled = [
+        ("CLAUDE_CODE_USE_BEDROCK".into(), "false".into()),
+        ("AWS_SESSION_TOKEN".into(), "opaque".into()),
+    ];
+    assert!(
+        child_env(Provider::Claude, disabled, &[], false)
+            .changes
+            .cloud_auth
+            .is_empty()
+    );
+}
+
+#[test]
+fn environment_pass_through_cannot_override_correctness_settings() {
+    for &(name, _) in CLAUDE_ENV_SET {
+        let error = validate_env_names(&[name.into()]).unwrap_err();
+        assert!(error.message.contains("managed by Due"));
+    }
+    for &name in CLAUDE_MODEL_ENV {
+        let error = validate_env_names(&[name.into()]).unwrap_err();
+        assert!(error.message.contains("model or effort"));
+    }
+    for &name in TMUX_ENV {
+        let names = [name.into()];
+        assert!(validate_env_names(&names).is_ok());
+        let error = interactive_env_with(Provider::Codex, [], &names).unwrap_err();
+        assert!(error.message.contains("tmux session"));
+    }
+}
+
+#[test]
+fn recognized_values_are_filtered_and_provider_inputs_are_scoped() {
+    const CLAUDE: &[&str] = &[
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+    ];
+    const CODEX: &[&str] = &[
+        "OPENAI_API_KEY",
+        "CODEX_API_KEY",
+        "CODEX_ACCESS_TOKEN",
+        "OPENAI_BASE_URL",
+    ];
+    for (provider, kept, excluded) in [
+        (Provider::Claude, CLAUDE, CODEX),
+        (Provider::Codex, CODEX, CLAUDE),
+    ] {
+        let parent = kept
+            .iter()
+            .map(|&name| (name, "sk-abcdefghijklmnopqrstuvwxyz"))
+            .chain(excluded.iter().map(|&name| (name, "opaque")))
+            .chain([
+                (
+                    "OTHER_SETTING",
+                    "prefix sk-abcdefghijklmnopqrstuvwxyz suffix",
+                ),
+                ("FORMAT", "TOKEN_COUNT=123456"),
+                ("SSH_AUTH_SOCK", "/tmp/caller-agent"),
+            ]);
+        let env = child_env(
+            provider,
+            parent.map(|(name, value)| (name.into(), value.into())),
+            &[],
+            false,
+        );
+        for name in kept.iter().copied().chain(["FORMAT", "SSH_AUTH_SOCK"]) {
+            assert!(env.vars.contains_key(name), "{name}");
+        }
+        let mut removed = [excluded, &["OTHER_SETTING"]].concat();
+        removed.sort_unstable();
+        assert_eq!(env.changes.removed, removed);
+    }
+}
+
+#[test]
+fn explicit_names_are_reported_and_never_restore_calling_session_markers() {
+    let parent = || {
+        [
+            ("OTHER_TOKEN".into(), "synthetic token".into()),
+            ("CLAUDE_CODE_OTHER_SOCKET".into(), "synthetic socket".into()),
+            ("FORMAT".into(), "plain".into()),
+        ]
+    };
+    let names = ["OTHER_TOKEN", "FORMAT", "MISSING", "OTHER_TOKEN"].map(str::to_owned);
+    let (vars, report) = interactive_env_with(Provider::Codex, parent(), &names).unwrap();
+    assert_eq!(vars["OTHER_TOKEN"], "synthetic token");
+    assert_eq!(report.passed, ["FORMAT", "OTHER_TOKEN"]);
+    assert_eq!(report.not_set, ["MISSING"]);
+    assert_eq!(report.removed, ["CLAUDE_CODE_OTHER_SOCKET"]);
+
+    for name in [
+        "",
+        "NAME=literal",
+        "NAME\0",
+        "CLAUDE_CODE_OTHER_SOCKET",
+        "CODEX_THREAD_ID",
+    ] {
+        assert!(interactive_env_with(Provider::Codex, parent(), &[name.to_owned()]).is_err());
+    }
+    let env = child_env(
+        Provider::Codex,
+        parent(),
+        &["CLAUDE_CODE_OTHER_SOCKET".into()],
+        false,
+    );
+    assert!(!env.vars.contains_key("CLAUDE_CODE_OTHER_SOCKET"));
+    assert!(env.changes.passed.is_empty());
 }
 
 fn dry_run(options: &RunOptions) -> RunResult {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
-    runtime.block_on(execute(options, "hi", Arc::new(()), std::future::pending()))
+    let progress: Arc<dyn RunObserver> = Arc::new(());
+    runtime.block_on(execute_turn(
+        options,
+        "hi",
+        &progress,
+        std::future::pending(),
+        || [],
+    ))
 }
 
 fn plan(options: &RunOptions) -> Invocation {

@@ -1,5 +1,7 @@
 use serde::Serialize;
 
+use crate::result::InvocationEnv;
+
 /// Categories describe observed native activity, not equal units of work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -48,6 +50,8 @@ pub trait RunObserver: Send + Sync + 'static {
     fn detail_enabled(&self) -> bool {
         false
     }
+    /// Reports environment changes ahead of launch, including during buffered execution.
+    fn environment(&self, _env: &InvocationEnv) {}
     /// Reports the child PID and its process group, when available.
     fn spawned(&self, _pid: u32, _pgid: Option<u32>) {}
     /// Reports a native session ID observed during the run.

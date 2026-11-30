@@ -429,6 +429,55 @@ async fn new_tools_advertise_their_input_schemas() {
 }
 
 #[tokio::test]
+async fn run_read_access_filters_caller_environment_and_reports_removed_names() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    let binary = root.join("fixture-provider");
+    fs::write(&binary, include_bytes!("fixtures/fake-agent.sh")).unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut peer = Peer::start_with(root, None, |command| {
+        command
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("TMPDIR", root)
+            .env("DUE_MCP_CLAUDE_BINARY", &binary)
+            .env("DUE_TEST_DIR", root)
+            .env("DUE_TEST_PROVIDER", "claude")
+            .env("DUE_TEST_MODE", "capture_environment")
+            .env(
+                "DATABASE_URL",
+                "postgresql://test:fixture-password@db.invalid",
+            )
+            .env("AWS_BEARER_TOKEN_BEDROCK", "fixture-cloud-token")
+            .env("CLAUDE_CODE_USE_BEDROCK", "1")
+            .env("MAX_THINKING_TOKENS", "1024");
+    });
+    peer.initialize().await;
+    let response = peer.call("tools/call", json!({
+        "name":"run", "arguments":{"provider":"claude","prompt":"Do one turn.","access":"read"}
+    })).await;
+    assert_ne!(response["isError"], true, "{response}");
+    let result = &response["structuredContent"];
+    assert_eq!(result["status"], "succeeded");
+    assert_eq!(
+        result["env"]["removed"],
+        json!(["AWS_BEARER_TOKEN_BEDROCK", "DATABASE_URL"])
+    );
+    assert_eq!(
+        result["env"]["cloud_auth"],
+        json!([{"switch":"CLAUDE_CODE_USE_BEDROCK","pass":["AWS_BEARER_TOKEN_BEDROCK"]}])
+    );
+    let names = fs::read_to_string(root.join("variable-names")).unwrap();
+    assert!(names.lines().any(|name| name == "MAX_THINKING_TOKENS"));
+    for absent in ["DATABASE_URL", "AWS_BEARER_TOKEN_BEDROCK"] {
+        assert!(!names.lines().any(|name| name == absent));
+    }
+    for value in ["fixture-password", "fixture-cloud-token"] {
+        assert!(!response.to_string().contains(value));
+    }
+}
+
+#[tokio::test]
 async fn run_returns_the_answer_and_applies_the_requested_access_and_cwd() {
     let workspace = tempfile::tempdir().unwrap();
     let root = workspace.path();

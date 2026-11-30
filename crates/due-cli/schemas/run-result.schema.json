@@ -212,6 +212,7 @@
         }
       ]
     },
+    "env": { "$ref": "#/$defs/invocation_env" },
     "invocation": {
       "type": "object",
       "additionalProperties": false,
@@ -234,22 +235,7 @@
             "type": "string"
           }
         },
-        "env": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["set", "removed"],
-          "properties": {
-            "set": {
-              "type": "object",
-              "additionalProperties": { "type": "string" }
-            },
-            "removed": {
-              "type": "array",
-              "items": { "type": "string" }
-            }
-          },
-          "description": "Environment changes for an access policy. Removed variables are reported by name in sorted order."
-        },
+        "env": { "$ref": "#/$defs/invocation_env" },
         "stdin_bytes": {
           "type": "integer",
           "minimum": 0
@@ -259,6 +245,45 @@
     }
   },
   "$defs": {
+    "invocation_env": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["set", "removed"],
+      "properties": {
+        "set": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "removed": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "passed": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Names of caller variables passed through by request, sorted. Omitted when empty."
+        },
+        "not_set": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Requested names absent from the caller's environment, sorted. Omitted when empty."
+        },
+        "cloud_auth": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["switch", "pass"],
+            "properties": {
+              "switch": { "enum": ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"] },
+              "pass": { "type": "array", "minItems": 1, "items": { "type": "string" } }
+            }
+          },
+          "description": "Removed credential names for enabled Claude cloud sign-in switches. Omitted when empty."
+        }
+      },
+      "description": "Environment changes for an access policy. Caller variables are reported by name only."
+    },
     "usage": {
       "type": "object",
       "additionalProperties": false,

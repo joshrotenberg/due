@@ -3,6 +3,7 @@ use std::process::{Command, Stdio};
 
 fn exported(name: &str) -> Value {
     let output = Command::new(env!("CARGO_BIN_EXE_due"))
+        .env_clear()
         .args(["schema", name])
         .env("PATH", "")
         .stdin(Stdio::null())
@@ -64,6 +65,9 @@ fn matches(schema: &Value, value: &Value, root: &Value) -> bool {
         return false;
     }
     if let Some(text) = value.as_str() {
+        if schema["pattern"] == "[=\\u0000]" && !text.contains(['=', '\0']) {
+            return false;
+        }
         if schema
             .get("minLength")
             .and_then(Value::as_u64)
@@ -258,6 +262,11 @@ fn actual_success_failure_and_trace_records_match_exported_contracts() {
             let answer_schema = dir.path().join("answer.json");
             fs::write(&answer_schema, "true").unwrap();
             let output = Command::new(env!("CARGO_BIN_EXE_due"))
+                .env_clear()
+                .current_dir(dir.path())
+                .env("PATH", "/usr/bin:/bin")
+                .env("TMPDIR", dir.path())
+                .env("FIXTURE_TOKEN", "synthetic")
                 .args([
                     "run",
                     "--provider",
@@ -267,6 +276,10 @@ fn actual_success_failure_and_trace_records_match_exported_contracts() {
                     "--output",
                     "json",
                     "--trace=json",
+                    "--access",
+                    "read",
+                    "--env",
+                    "MISSING",
                     "--binary",
                 ])
                 .arg(&binary)
@@ -285,6 +298,8 @@ fn actual_success_failure_and_trace_records_match_exported_contracts() {
                 "{provider}/{mode}: {result}"
             );
             assert_eq!(result["structured_output_present"], mode != "missing");
+            assert_eq!(result["env"]["removed"], json!(["FIXTURE_TOKEN"]));
+            assert_eq!(result["env"]["not_set"], json!(["MISSING"]));
             let trace_text = String::from_utf8(output.stderr).unwrap();
             for line in trace_text.lines() {
                 let record: Value = serde_json::from_str(line).unwrap();
@@ -296,6 +311,7 @@ fn actual_success_failure_and_trace_records_match_exported_contracts() {
             let path = dir.path().join("trace.jsonl");
             fs::write(&path, trace_text).unwrap();
             let summarized = Command::new(env!("CARGO_BIN_EXE_due"))
+                .env_clear()
                 .args(["trace", "summarize"])
                 .arg(path)
                 .args(["--output", "json"])
@@ -395,6 +411,17 @@ fn request_access_and_planned_environment_have_version_one_schemas() {
             matches!(access, "read" | "edit")
         );
     }
+    for (env, accepted) in [
+        (json!(["BUILD_TOKEN", "custom.setting"]), true),
+        (json!([]), true),
+        (json!(["NAME=value"]), false),
+        (json!(["NAME\0"]), false),
+        (json!([""]), false),
+        (json!("BUILD_TOKEN"), false),
+    ] {
+        let value = json!({"schema_version":1, "access":"read", "env":env});
+        assert_eq!(matches(&request, &value, &request), accepted, "{value}");
+    }
     let result = exported("result");
     let schema = &result["properties"]["invocation"];
     let mut invocation = json!({"args":[], "binary":"claude", "cwd":"/", "stdin_bytes":2});
@@ -402,11 +429,24 @@ fn request_access_and_planned_environment_have_version_one_schemas() {
     invocation["env"] =
         json!({"set":{"CLAUDE_CODE_DISABLE_AUTO_MEMORY":"1"}, "removed":["CLAUDECODE"]});
     assert!(matches(schema, &invocation, &result));
+    invocation["env"]["passed"] = json!(["BUILD_TOKEN"]);
+    invocation["env"]["not_set"] = json!(["OPTIONAL_TOKEN"]);
+    invocation["env"]["cloud_auth"] = json!([{
+        "switch": "CLAUDE_CODE_USE_BEDROCK",
+        "pass": ["AWS_SESSION_TOKEN"]
+    }]);
+    assert!(matches(schema, &invocation, &result));
+    let report = &result["properties"]["env"];
+    assert!(matches(report, &invocation["env"], &result));
     for invalid in [
         json!({"set":{}}),
         json!({"removed":[]}),
         json!({"set":{"X":1},"removed":[]}),
         json!({"set":{},"removed":{"X":"value"}}),
+        json!({"set":{},"removed":[],"passed":{"X":"value"}}),
+        json!({"set":{},"removed":[],"not_set":[5]}),
+        json!({"set":{},"removed":[],"cloud_auth":[{"switch":"unknown","pass":["AWS_SESSION_TOKEN"]}]}),
+        json!({"set":{},"removed":[],"cloud_auth":[{"switch":"CLAUDE_CODE_USE_VERTEX","pass":["X"],"value":"private"}]}),
     ] {
         invocation["env"] = invalid;
         assert!(!matches(schema, &invocation, &result));

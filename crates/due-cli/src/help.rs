@@ -140,6 +140,9 @@ DRIVING A SESSION
   Claude gets the due run access policy, read by default. --manual lets
   Claude ask for permission. --net lets commands reach any host. A Codex
   TUI loads user configuration and allow rules, which can bypass the sandbox.
+  Both providers start with a filtered environment. Repeat --env NAME to pass
+  caller variables through. The provider can expose these to commands along
+  with its sign-in and endpoint variables. JSON start output reports names.
 
 OUTPUT AND EXIT CODES
   Start, say, wait, list and stop accept --output json. 0 means done,
@@ -302,6 +305,12 @@ ACCESS
   Supply required context in the prompt. The child skips caller settings, hooks,
   plugins, configured MCP servers, memory and project instruction files. Codex
   still loads ~/.codex/AGENTS.md and can list standalone user skills.
+  Due filters calling-session markers and secret-looking names and values.
+  The selected provider's sign-in and endpoint variables skip value checks
+  and can be exposed to commands.
+  Repeat --env NAME to pass variables through. This requires --access or request
+  access. JSON output reports removed, passed and missing names. Text execution
+  warns before launch for requested names that were not set.
 
   Either mode rejects these native options, including attached values:
     Claude  --permission-mode, --permission-prompts, --settings, --setting-sources,

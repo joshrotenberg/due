@@ -16,6 +16,79 @@ pub struct Cli {
     pub command: Command,
 }
 
+#[cfg(not(feature = "recall"))]
+pub fn parse() -> Cli {
+    Cli::parse()
+}
+
+#[cfg(feature = "recall")]
+pub fn parse() -> Cli {
+    use std::io::{IsTerminal, Write};
+
+    let args: Vec<_> = std::env::args_os().collect();
+    match Cli::try_parse_from(&args) {
+        Ok(cli) => cli,
+        Err(error) => {
+            if error.use_stderr() && redact_usage_error(&args) {
+                let rendered = error.render();
+                let message = rendered.to_string();
+                let redacted = due_recall::redact::redact_str(&message);
+                if redacted != message {
+                    let mut stderr = std::io::stderr().lock();
+                    let styled = (stderr.is_terminal() && std::env::var_os("NO_COLOR").is_none())
+                        .then(|| redact_styled_error(&rendered, &redacted))
+                        .flatten();
+                    let _ = stderr.write_all(styled.as_deref().unwrap_or(&redacted).as_bytes());
+                    std::process::exit(error.exit_code());
+                }
+            }
+            error.exit()
+        }
+    }
+}
+
+#[cfg(feature = "recall")]
+fn redact_usage_error(args: &[std::ffi::OsString]) -> bool {
+    match args {
+        [_, command, ..] if command == "recall" => !no_redact_before_error(args),
+        [_, help, command, ..] => help == "help" && command == "recall",
+        _ => false,
+    }
+}
+
+#[cfg(feature = "recall")]
+fn redact_styled_error(rendered: &clap::builder::StyledStr, redacted: &str) -> Option<String> {
+    let ansi = rendered.ansi().to_string();
+    let styled = clap::builder::StyledStr::from(due_recall::redact::redact(&ansi));
+    // A style escape can split a secret. Keep styling only if the visible text
+    // matches the redaction of clap's plain rendering.
+    (styled.to_string() == redacted).then(|| styled.ansi().to_string())
+}
+
+#[cfg(feature = "recall")]
+fn no_redact_before_error(args: &[std::ffi::OsString]) -> bool {
+    use clap::error::ErrorKind;
+
+    let Some(flag) = args
+        .iter()
+        .enumerate()
+        .skip(2)
+        .take_while(|(_, arg)| *arg != "--")
+        .find_map(|(i, arg)| (arg == "--no-redact").then_some(i))
+    else {
+        return false;
+    };
+    // A prefix ending at the opt-out may be incomplete. A token or value error
+    // in that prefix means clap did not reach the opt-out.
+    match Cli::try_parse_from(&args[..=flag]) {
+        Ok(_) => true,
+        Err(error) => matches!(
+            error.kind(),
+            ErrorKind::MissingRequiredArgument | ErrorKind::MissingSubcommand
+        ),
+    }
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Command {
     /// Run one assignment, optionally continuing a saved native session.
@@ -147,6 +220,10 @@ pub struct RunCommand {
     #[arg(long, value_parser = access_parser(), help_heading = "Execution")]
     pub access: Option<Access>,
 
+    /// Pass a caller environment variable through the access filter. Repeat for more names.
+    #[arg(long, value_name = "NAME", help_heading = "Execution")]
+    pub env: Vec<String>,
+
     /// Child working directory; defaults to the caller's current directory.
     #[arg(short = 'C', long, value_name = "DIR", help_heading = "Execution")]
     pub cwd: Option<PathBuf>,
@@ -238,6 +315,7 @@ pub struct RunArgs {
     pub model: Option<String>,
     pub effort: Option<Effort>,
     pub access: Option<Access>,
+    pub env: Vec<String>,
     pub cwd: Option<PathBuf>,
     pub timeout: Option<Duration>,
     pub output: Output,
@@ -260,6 +338,7 @@ impl RunArgs {
         options.model = self.model.clone();
         options.effort = self.effort;
         options.access = self.access;
+        options.env = self.env.clone();
         options.cwd = self.cwd.clone();
         options.timeout = self.timeout;
         options.schema = self.schema.clone();

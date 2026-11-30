@@ -5,11 +5,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use tower_mcp::context::{CancellationToken, RequestContext};
-use tower_mcp::extract::{Context, Json, State};
+use tower_mcp::extract::{Context, FromToolRequest, HasSchema, Json, State};
 use tower_mcp::protocol::ReadResourceResult;
 use tower_mcp::{CallToolResult, JsonRpcError, McpRouter, ResourceTemplateBuilder, ToolBuilder};
 
@@ -27,6 +27,17 @@ pub struct ServeOpts {
 impl Default for ServeOpts {
     fn default() -> Self {
         Self { redact: true }
+    }
+}
+
+impl ServeOpts {
+    fn diagnostic(self, message: String) -> String {
+        if self.redact
+            && let std::borrow::Cow::Owned(redacted) = crate::redact::redact_str(&message)
+        {
+            return redacted;
+        }
+        message
     }
 }
 
@@ -204,27 +215,19 @@ impl QueryError {
         Self::new(kind, error.to_string())
     }
 
-    // Error text can quote session content too, such as a provider's failure message.
-    fn redact(&mut self, opts: ServeOpts) {
-        if opts.redact {
-            self.message = crate::redact::redact_str(&self.message).into_owned();
-        }
-    }
-
-    fn tool_result(mut self, opts: ServeOpts) -> CallToolResult {
-        self.redact(opts);
-        let mut result = CallToolResult::error(&self.message);
-        result.structured_content =
-            Some(json!({"error": {"kind": self.kind, "message": self.message}}));
+    fn tool_result(self, opts: ServeOpts) -> CallToolResult {
+        let message = opts.diagnostic(self.message);
+        let mut result = CallToolResult::error(&message);
+        result.structured_content = Some(json!({"error": {"kind": self.kind, "message": message}}));
         result
     }
 
-    fn resource_error(mut self, opts: ServeOpts) -> tower_mcp::Error {
-        self.redact(opts);
+    fn resource_error(self, opts: ServeOpts) -> tower_mcp::Error {
+        let message = opts.diagnostic(self.message);
         let error = if self.kind == "session_lookup" {
-            JsonRpcError::invalid_params(self.message)
+            JsonRpcError::invalid_params(message)
         } else {
-            JsonRpcError::internal_error(self.message)
+            JsonRpcError::internal_error(message)
         };
         tower_mcp::Error::JsonRpc(error.with_data(json!({"kind": self.kind})))
     }
@@ -330,12 +333,15 @@ fn resource_json(
     ))
 }
 
-fn template_args(vars: &HashMap<String, String>) -> tower_mcp::Result<(Option<Provider>, String)> {
+fn template_args(
+    vars: &HashMap<String, String>,
+    opts: ServeOpts,
+) -> tower_mcp::Result<(Option<Provider>, String)> {
     let provider = vars
         .get("provider")
         .map(|b| b.parse::<Provider>())
         .transpose()
-        .map_err(tower_mcp::Error::invalid_params)?;
+        .map_err(|error| tower_mcp::Error::invalid_params(opts.diagnostic(error)))?;
     let id = vars.get("id").cloned().unwrap_or_default();
     Ok((provider, id))
 }
@@ -346,6 +352,29 @@ struct Recall {
     slots: Arc<Semaphore>,
     sessions_name: String,
     shutdown: CancellationToken,
+}
+
+/// Keep the JSON extractor's schema and validation while redacting its rejection.
+struct RecallInput<T>(T);
+
+impl<T: JsonSchema> HasSchema for RecallInput<T> {
+    fn schema() -> Option<Value> {
+        Json::<T>::schema()
+    }
+}
+
+impl<T: DeserializeOwned> FromToolRequest<Arc<Recall>> for RecallInput<T> {
+    type Rejection = tower_mcp::Error;
+
+    fn from_tool_request(
+        ctx: &RequestContext,
+        recall: &Arc<Recall>,
+        args: &Value,
+    ) -> Result<Self, Self::Rejection> {
+        Json::<T>::from_tool_request(ctx, recall, args)
+            .map(|Json(input)| Self(input))
+            .map_err(|error| tower_mcp::Error::tool(recall.opts.diagnostic(error.to_string())))
+    }
 }
 
 struct CancelOnDrop(CancellationToken);
@@ -530,7 +559,7 @@ fn build_router(
             recall.clone(),
             |State(recall): State<Arc<Recall>>,
              context: Context,
-             Json(input): Json<SessionsInput>| async move {
+             RecallInput(input): RecallInput<SessionsInput>| async move {
                 recall
                     .tool(context, move |recall| {
                         sessions_call(&recall.ctx, input, recall.opts, &recall.sessions_name)
@@ -557,22 +586,25 @@ fn build_router(
             recall.clone(),
             |State(recall): State<Arc<Recall>>,
              context: Context,
-             Json(input): Json<SearchOpts>| async move {
+             RecallInput(input): RecallInput<SearchOpts>| async move {
                 recall
-                    .tool(context, move |recall| match sessions::search(&recall.ctx, &input) {
-                        Ok(result) => json_result(&result, recall.opts),
-                        Err(error) => Ok(QueryError::from_session(error).tool_result(recall.opts)),
+                    .tool(context, move |recall| {
+                        match sessions::search(&recall.ctx, &input) {
+                            Ok(result) => json_result(&result, recall.opts),
+                            Err(error) => {
+                                Ok(QueryError::from_session(error).tool_result(recall.opts))
+                            }
+                        }
                     })
                     .await
             },
         )
         .build();
 
-    let find_tool =
-        ToolBuilder::new(&find_name)
-            .title("Find matches by turn")
-            .description(format!(
-                "Use {find_name} to locate where something was said. Takes the same inputs as \
+    let find_tool = ToolBuilder::new(&find_name)
+        .title("Find matches by turn")
+        .description(format!(
+            "Use {find_name} to locate where something was said. Takes the same inputs as \
              {search_name} and defaults to five sessions and three matches per session. Each \
              hit gives turns_total and each match gives a turn number or a reason it could \
              not be placed. Brings the index up to date within a time budget, then reads each \
@@ -580,26 +612,26 @@ fn build_router(
              types, open the transcript with {sessions_name} at the match's index. \
              Follow next_offset as offset for more sessions. Check coverage if exhaustive=false. \
              Costs no model tokens.{UNTRUSTED}"
-            ))
-            .read_only_safe()
-            .extractor_handler(
-                recall.clone(),
-                |State(recall): State<Arc<Recall>>,
-                 context: Context,
-                 Json(input): Json<SearchOpts>| async move {
-                    recall
-                        .tool(context, move |recall| {
-                            match sessions::find(&recall.ctx, &input) {
-                                Ok(result) => json_result(&result, recall.opts),
-                                Err(error) => {
-                                    Ok(QueryError::from_session(error).tool_result(recall.opts))
-                                }
+        ))
+        .read_only_safe()
+        .extractor_handler(
+            recall.clone(),
+            |State(recall): State<Arc<Recall>>,
+             context: Context,
+             RecallInput(input): RecallInput<SearchOpts>| async move {
+                recall
+                    .tool(context, move |recall| {
+                        match sessions::find(&recall.ctx, &input) {
+                            Ok(result) => json_result(&result, recall.opts),
+                            Err(error) => {
+                                Ok(QueryError::from_session(error).tool_result(recall.opts))
                             }
-                        })
-                        .await
-                },
-            )
-            .build();
+                        }
+                    })
+                    .await
+            },
+        )
+        .build();
 
     let state = recall.clone();
     let session_resource = ResourceTemplateBuilder::new("session://{provider}/{id}")
@@ -611,7 +643,7 @@ fn build_router(
         .handler_with_context(move |context, uri, vars| {
             let recall = state.clone();
             async move {
-                let (provider, id) = template_args(&vars)?;
+                let (provider, id) = template_args(&vars, recall.opts)?;
                 recall
                     .resource(context, move |recall| {
                         let detail = show(&recall.ctx, &id, provider, &recall.sessions_name)
@@ -632,7 +664,7 @@ fn build_router(
         .handler_with_context(move |context, uri, vars| {
             let recall = state.clone();
             async move {
-                let (provider, id) = template_args(&vars)?;
+                let (provider, id) = template_args(&vars, recall.opts)?;
                 recall
                     .resource(context, move |recall| {
                         let page = sessions::transcript(&recall.ctx, &id, provider, 0, None)
