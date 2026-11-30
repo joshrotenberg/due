@@ -37,6 +37,7 @@ are examples. There is no profile search path, inheritance chain, or config stor
 | `model` | Nonempty native model string; omitted or null keeps the provider default. |
 | `effort` | `low`, `medium`, `high`, or null. |
 | `access` | `read` or `edit`, for `due run` only. Remove the field from the profile to clear it. |
+| `net` | Boolean, default false. True enables networking and requires a merged access mode. |
 | `env` | Array of caller variable names to pass through, default empty. Requires a merged access mode. Repeated `--env NAME` replaces the entire list. |
 | `cwd` | Working directory string or null; defaults to the caller's directory. |
 | `timeout` | Positive duration string such as `30s` or `5m`, or null for no deadline. Omitting `--timeout` inherits it. |
@@ -53,6 +54,9 @@ invalid duration string. The request schema therefore documents structure;
 with a schema regex.
 
 `--ephemeral` and `--no-ephemeral` explicitly override the profile's boolean.
+`--net` turns on `net` even if the request contains `false`. To turn off a
+request's `net: true`, omit the field or set it to `false` in the file. There is
+no CLI flag to turn it off.
 Native arguments after `--` replace the **entire** `native_args` list; they do not
 append. `--clear-native-args` provides an empty replacement. A bare `--` inherits
 the list. Replacement removes permission grants and restrictions too; supply the
@@ -77,9 +81,9 @@ not request fields. Output still defaults to text. Request intake errors in JSON
 mode use the result envelope with `provider: null`, `error.kind: invalid_input`,
 and exit 2. After resolution, runtime errors identify the selected provider.
 Clap syntax errors use stderr and exit 2. Intake precedes tracing, so intake
-failures may create no log. With both `--editor` and `--trace=json`, Due reports
-intake failures as `editor_run_error` JSON lines on stderr. Other prompt sources
-may print plain-text intake diagnostics.
+failures may create no log. With `--trace=json`, Due reports intake failures
+as `run_error` JSON lines on stderr. `--editor` uses `editor_run_error` for
+its notices. Without JSON tracing, Due prints plain-text intake diagnostics.
 
 ## A calling-agent workflow
 

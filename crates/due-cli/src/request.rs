@@ -6,7 +6,7 @@ use due_core::oneshot::{ResumeCheck, validate_env_names};
 use serde::{Deserialize, Deserializer, de};
 
 use crate::{
-    cli::{PromptSource, RunArgs, RunCommand, parse_timeout},
+    cli::{PromptSource, Provider, RunArgs, RunCommand, parse_timeout},
     result::RunError,
 };
 
@@ -24,6 +24,8 @@ pub(crate) struct Request {
     pub(crate) effort: Option<String>,
     #[serde(default, deserialize_with = "present_string")]
     pub(crate) access: Option<String>,
+    #[serde(default)]
+    pub(crate) net: bool,
     #[serde(default, deserialize_with = "env_names")]
     pub(crate) env: Vec<String>,
     pub(crate) cwd: Option<PathBuf>,
@@ -81,7 +83,10 @@ pub(crate) fn decode(source: &str) -> Result<Request, RunError> {
     Ok(request)
 }
 
-pub fn resolve(input: RunCommand) -> Result<RunArgs, RunError> {
+pub fn resolve(
+    input: RunCommand,
+    known_provider: &mut Option<Provider>,
+) -> Result<RunArgs, RunError> {
     let request = read_request(&input)?;
     let provider = match input.provider {
         Some(provider) => provider,
@@ -96,6 +101,7 @@ pub fn resolve(input: RunCommand) -> Result<RunArgs, RunError> {
             .parse()
             .map_err(|error| RunError::invalid(format!("invalid request provider: {error}")))?,
     };
+    *known_provider = Some(provider);
     let prompt = if input.editor {
         PromptSource::Editor(request.prompt)
     } else if input.stdin {
@@ -167,6 +173,7 @@ pub fn resolve(input: RunCommand) -> Result<RunArgs, RunError> {
         model,
         effort,
         access,
+        net: input.net || request.net,
         env: if input.env.is_empty() {
             request.env
         } else {

@@ -20,7 +20,7 @@ impl Turn {
     fn new(run: &RunOptions, prompt: &str, output_path: &str, schema_path: Option<&str>) -> Self {
         // The wrapper has separate typed builders because native exec/resume
         // accept different option sets. Keep that distinction at this boundary.
-        let extra_args = access::codex_args(run.access, &run.native_args);
+        let extra_args = access::codex_args(run.access, run.net, &run.native_args);
         if let Some(id) = &run.resume {
             let mut command = ExecResumeCommand::from_stdin(prompt)
                 .session_id(id)

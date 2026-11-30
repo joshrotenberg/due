@@ -19,6 +19,7 @@ mod cancel;
 mod codex;
 pub mod doctor;
 mod env;
+mod find;
 pub mod index;
 pub mod limits;
 #[cfg(feature = "mcp")]

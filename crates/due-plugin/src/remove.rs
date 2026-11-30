@@ -10,10 +10,10 @@ use std::{
 use serde::Serialize;
 
 use super::{
-    Action, HOST_TIMEOUT, Host, HostCommand, InstallLock, MARKER, MARKETPLACE, Metadata, PLUGIN_ID,
-    Plan, Result, Selection, Step, acquire_lock, directory, installed, list_plugins,
-    missing_bundle_files, package, read_metadata, registered, resolve_hosts, run_host, unavailable,
-    validate_tree, write_metadata,
+    Action, HOST_TIMEOUT, HookPlan, Host, HostCommand, InstallLock, MARKER, MARKETPLACE, Metadata,
+    PLUGIN_ID, Plan, ResolvedHost, Result, Selection, Step, acquire_lock, directory, installed,
+    list_plugins, missing_bundle_files, package_paths, registered, resolve_hosts, run_host,
+    unavailable, validate_tree, write_metadata,
 };
 
 /// Inputs for removing the bundled delegate plugin.
@@ -44,15 +44,18 @@ pub struct HostRemoval {
     pub plugin: &'static str,
     /// Outcome for the marketplace registration.
     pub marketplace: &'static str,
+    /// Outcome for the managed Codex user hook.
+    pub hook: &'static str,
     /// Diagnostic, if this host was not fully uninstalled.
     pub error: Option<String>,
 }
 
 impl HostRemoval {
     fn done(&self) -> bool {
-        [self.plugin, self.marketplace]
-            .iter()
-            .all(|outcome| matches!(*outcome, "removed" | "absent"))
+        self.error.is_none()
+            && [self.plugin, self.marketplace]
+                .iter()
+                .all(|outcome| matches!(*outcome, "removed" | "absent"))
     }
 }
 
@@ -85,6 +88,8 @@ pub struct UninstallReport {
     /// Whether the package being removed predates files in the current bundle.
     pub update_available: bool,
     files_removed: Vec<PathBuf>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    files_written: Vec<PathBuf>,
     completed_steps: Vec<Step>,
     skipped_steps: Vec<HostCommand>,
     /// Failed native steps, at most one for each host.
@@ -105,6 +110,7 @@ impl UninstallReport {
             directory: None,
             update_available: false,
             files_removed: Vec::new(),
+            files_written: Vec::new(),
             completed_steps: Vec::new(),
             skipped_steps: Vec::new(),
             failed_steps: Vec::new(),
@@ -120,13 +126,17 @@ struct Package {
     exists: bool,
 }
 
-fn plan(args: &UninstallOptions) -> Result<(Plan, Package)> {
+fn plan(args: &UninstallOptions) -> Result<(Plan, Package, Vec<ResolvedHost>)> {
     let root = directory(args.install_dir.as_deref())?;
     let mut plan = Plan {
         ready: true,
         install_dir: root.clone(),
         binary: None,
         files: Vec::new(),
+        files_removed: Vec::new(),
+        marker_update: None,
+        codex_hooks: None,
+        codex_hook_unmanaged: None,
         commands: Vec::new(),
         issues: Vec::new(),
     };
@@ -136,16 +146,19 @@ fn plan(args: &UninstallOptions) -> Result<(Plan, Package)> {
     };
     match validate_tree(&root, false) {
         Err(error) => plan.issues.push(error),
-        Ok(()) if root.join(MARKER).exists() => {
-            found.metadata = Some(read_metadata(&root)?);
-            plan.files = package()
-                .iter()
-                .map(|(name, _)| root.join(name))
-                .chain([root.join(MARKER)])
+        Ok(Some(metadata)) => {
+            plan.files = package_paths(&root, metadata.bundle)
                 .filter(|path| path.exists())
                 .collect();
+            if args.host != Host::Claude {
+                match HookPlan::prepare(&root, metadata.codex_hook.as_ref(), None) {
+                    Ok(hook) => plan.codex_hooks = hook.change,
+                    Err(error) => plan.issues.push(error),
+                }
+            }
+            found.metadata = Some(metadata);
         }
-        Ok(()) => {}
+        Ok(None) => {}
     }
     let selection = Selection {
         host: args.host,
@@ -153,9 +166,20 @@ fn plan(args: &UninstallOptions) -> Result<(Plan, Package)> {
         claude_bin: args.claude_bin.as_deref(),
         codex_bin: args.codex_bin.as_deref(),
     };
-    for host in resolve_hosts(&selection)? {
+    let hosts = resolve_hosts(&selection)?;
+    let hook_only_fallback = found
+        .metadata
+        .as_ref()
+        .is_some_and(|metadata| metadata.codex_hook.is_some())
+        && hosts
+            .iter()
+            .any(|host| host.name == "codex" && !host.available);
+    for host in &hosts {
         if !host.available {
-            plan.issues.push(unavailable(&host));
+            if !hook_only_fallback {
+                plan.issues.push(unavailable(host));
+            }
+            continue;
         }
         let claude = host.name == "claude";
         let mut uninstall = vec![
@@ -176,7 +200,7 @@ fn plan(args: &UninstallOptions) -> Result<(Plan, Package)> {
                 Action::InspectMarketplace,
                 vec!["plugin", "marketplace", "list", "--json"],
             ),
-            (Action::InspectPlugins, list_plugins(&host)),
+            (Action::InspectPlugins, list_plugins(host)),
             (Action::Uninstall, uninstall),
             (Action::RemoveMarketplace, remove),
         ] {
@@ -184,7 +208,7 @@ fn plan(args: &UninstallOptions) -> Result<(Plan, Package)> {
         }
     }
     plan.ready = plan.issues.is_empty();
-    Ok((plan, found))
+    Ok((plan, found, hosts))
 }
 
 /// Hosts still recorded as using the directory once `done` are uninstalled.
@@ -207,6 +231,9 @@ fn keep_reason(host: Host, found: &Package, done: &[&str]) -> Option<String> {
     if host == Host::Both {
         return None;
     }
+    if host == Host::Claude && metadata.codex_hook.is_some() {
+        return Some("the managed Codex hook still uses its metadata".into());
+    }
     match remaining(metadata, done) {
         Some(users) if users.is_empty() => None,
         Some(users) => Some(format!(
@@ -227,11 +254,11 @@ fn remove_package(
     lock: Option<InstallLock>,
     removed: &mut Vec<PathBuf>,
 ) -> Result<()> {
-    validate_tree(root, lock.is_some())?;
-    let files: Vec<PathBuf> = package()
-        .iter()
-        .map(|(name, _)| root.join(name))
-        .chain([root.join(MARKER)])
+    let metadata = validate_tree(root, lock.is_some())?
+        .ok_or_else(|| "managed package disappeared during removal".to_owned())?;
+    let marker = root.join(MARKER);
+    let files: Vec<PathBuf> = package_paths(root, metadata.bundle)
+        .filter(|path| path != &marker)
         .collect();
     for path in &files {
         match fs::remove_file(path) {
@@ -240,11 +267,10 @@ fn remove_package(
             Err(error) => return Err(format!("{}: {error}", path.display())),
         }
     }
-    drop(lock);
     let mut directories: Vec<&Path> = files
         .iter()
         .flat_map(|path| path.ancestors().skip(1))
-        .filter(|dir| dir.starts_with(root))
+        .filter(|dir| *dir != root && dir.starts_with(root))
         .collect();
     // Deepest first, so each directory is empty by the time it is removed.
     directories.sort_by(|a, b| (b.components().count(), b).cmp(&(a.components().count(), a)));
@@ -256,6 +282,10 @@ fn remove_package(
             Err(error) => return Err(format!("{}: {error}", dir.display())),
         }
     }
+    fs::remove_file(&marker).map_err(|error| format!("{}: {error}", marker.display()))?;
+    removed.push(marker);
+    drop(lock);
+    fs::remove_dir(root).map_err(|error| format!("{}: {error}", root.display()))?;
     Ok(())
 }
 
@@ -277,7 +307,7 @@ where
     F: Future<Output = ()>,
 {
     let mut report = UninstallReport::not_ready(&args.cli_version, None);
-    let (plan, found) = match plan(args) {
+    let (plan, mut found, hosts) = match plan(args) {
         Ok(planned) => planned,
         Err(error) => {
             report.error = Some(error);
@@ -285,28 +315,37 @@ where
         }
     };
     let root = plan.install_dir.clone();
-    report.update_available = found.metadata.is_some() && missing_bundle_files(&root);
+    report.update_available = found
+        .metadata
+        .as_ref()
+        .is_some_and(|metadata| missing_bundle_files(&root, metadata));
     let ready = plan.ready;
     let commands = plan.commands.clone();
     report.plan = Some(plan);
-    let mut names: Vec<&str> = Vec::new();
-    for command in &commands {
-        if names.last() != Some(&command.host.as_str()) {
-            names.push(&command.host);
-        }
-    }
     if !ready {
         return report;
     }
     if args.dry_run {
         report.status = "planned";
-        report.hosts = names
+        report.hosts = hosts
             .iter()
-            .map(|name| HostRemoval {
-                host: (*name).into(),
-                plugin: "planned",
-                marketplace: "planned",
-                error: None,
+            .map(|host| {
+                let native = if host.available {
+                    "planned"
+                } else {
+                    "not_attempted"
+                };
+                HostRemoval {
+                    host: host.name.into(),
+                    plugin: native,
+                    marketplace: native,
+                    hook: if host.name == "codex" {
+                        "planned"
+                    } else {
+                        "not_attempted"
+                    },
+                    error: (!host.available).then(|| unavailable(host)),
+                }
             })
             .collect();
         report.directory = Some(if !found.exists {
@@ -316,10 +355,25 @@ where
                 reason: None,
             }
         } else {
-            let reason = keep_reason(args.host, &found, &names);
+            let available: Vec<_> = hosts
+                .iter()
+                .filter(|host| host.available)
+                .map(|host| host.name)
+                .collect();
+            let reason = if available.len() != hosts.len() {
+                Some("a selected host CLI is unavailable".into())
+            } else {
+                keep_reason(args.host, &found, &available)
+            };
             if reason.is_some() {
-                // A kept directory loses no files, so the preview lists none.
-                report.plan.as_mut().expect("prepared plan").files.clear();
+                let plan = report.plan.as_mut().expect("prepared plan");
+                plan.files.clear();
+                if found.metadata.as_ref().is_some_and(|metadata| {
+                    remaining(metadata, &available) != metadata.hosts
+                        || (args.host != Host::Claude && metadata.codex_hook.is_some())
+                }) {
+                    plan.marker_update = Some(root.join(MARKER));
+                }
             }
             DirectoryOutcome {
                 path: root,
@@ -352,17 +406,40 @@ where
     } else {
         None
     };
+    let hook = (|| {
+        found.metadata = validate_tree(&root, lock.is_some())?;
+        if lock.is_none() && found.metadata.is_some() {
+            return Err("managed package appeared during removal; retry the command".into());
+        }
+        if args.host == Host::Claude {
+            return Ok(None);
+        }
+        let previous = found
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.codex_hook.as_ref());
+        HookPlan::prepare(&root, previous, None).map(Some)
+    })();
+    let mut hook = match hook {
+        Ok(hook) => hook,
+        Err(error) => {
+            report.error = Some(error);
+            return report;
+        }
+    };
+    let mut clear_hook_record = false;
     let mut cancelled = false;
-    for name in &names {
+    for host in &hosts {
         let mut result = HostRemoval {
-            host: (*name).into(),
+            host: host.name.into(),
             plugin: "not_attempted",
             marketplace: "not_attempted",
-            error: None,
+            hook: "not_attempted",
+            error: (!host.available).then(|| unavailable(host)),
         };
         let mut marketplace_present = false;
         let mut plugin_present = false;
-        for command in commands.iter().filter(|c| c.host == *name) {
+        for command in commands.iter().filter(|c| c.host == host.name) {
             if cancelled {
                 break;
             }
@@ -413,6 +490,34 @@ where
             }
             report.completed_steps.push(step);
         }
+        if host.name == "codex" && !cancelled && (result.done() || !host.available) {
+            let hook = hook.take().expect("Codex hook preflight");
+            match hook.apply() {
+                Ok(()) => {
+                    clear_hook_record = true;
+                    result.hook = if hook.change.is_some() {
+                        "removed"
+                    } else {
+                        "absent"
+                    };
+                    if let Some(change) = hook.change {
+                        if change.action == "delete" {
+                            report.files_removed.push(change.path);
+                        } else {
+                            report.files_written.push(change.path);
+                        }
+                    }
+                }
+                Err(error) => {
+                    result.hook = "failed";
+                    if let Some(native) = &mut result.error {
+                        native.push_str(&format!(". {error}"));
+                    } else {
+                        result.error = Some(error);
+                    }
+                }
+            }
+        }
         report.hosts.push(result);
     }
     let done: Vec<&str> = report
@@ -421,7 +526,7 @@ where
         .filter(|host| host.done())
         .map(|host| host.host.as_str())
         .collect();
-    let complete = done.len() == names.len();
+    let complete = done.len() == hosts.len();
     let mut directory = DirectoryOutcome {
         path: root.clone(),
         status: "kept",
@@ -450,12 +555,15 @@ where
         return report;
     }
     // The directory stays, so its metadata drops the hosts that no longer use it.
-    if let Some(metadata) = &found.metadata {
+    if let Some(metadata) = &mut found.metadata {
         let users = remaining(metadata, &done);
-        if users != metadata.hosts
-            && let Err(error) = write_metadata(&root, &metadata.cli_version, &users)
-        {
-            report.error = Some(format!("record host removal: {error}"));
+        let hook_removed = clear_hook_record && metadata.codex_hook.take().is_some();
+        if users != metadata.hosts || hook_removed {
+            metadata.hosts = users;
+            match write_metadata(&root, metadata) {
+                Ok(()) => report.files_written.push(root.join(MARKER)),
+                Err(error) => report.error = Some(format!("record host removal: {error}")),
+            }
         }
     }
     report.status = if cancelled {
@@ -466,7 +574,7 @@ where
         "partial_uninstall"
     };
     if report.status == "partial_uninstall" && report.error.is_none() {
-        report.error = Some("Earlier successful host steps remain applied. Inspect the failed steps before re-running the uninstall; host policy and credentials were not changed by Due.".into());
+        report.error = Some("Earlier successful host steps remain applied. Inspect the failed steps before re-running the uninstall.".into());
     }
     report.directory = Some(directory);
     report

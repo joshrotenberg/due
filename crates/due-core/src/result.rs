@@ -4,7 +4,7 @@ use std::{fmt, io, path::PathBuf};
 
 use serde::{Serialize, Serializer, ser::SerializeStruct};
 
-use crate::types::{Effort, Provider};
+use crate::types::{Access, Effort, Provider};
 
 /// Completion status of a turn or dry run.
 #[derive(Debug, Clone, Serialize)]
@@ -63,6 +63,12 @@ pub struct RunResult {
     pub error: Option<RunError>,
     /// Resolved command for a dry run.
     pub invocation: Option<Invocation>,
+    /// Due access policy selected for the resolved run.
+    pub access: Option<Access>,
+    /// Whether the resolved run opted in to provider networking.
+    pub net: bool,
+    /// Provider-specific limits of the selected network policy, when applicable.
+    pub net_note: Option<&'static str>,
     /// Environment changes recorded when the access policy resolved the child environment.
     pub env: Option<InvocationEnv>,
     /// Bounded execution diagnostics.
@@ -183,6 +189,8 @@ impl Serialize for RunResult {
             + usize::from(self.trace.is_some())
             + usize::from(self.resume_check.is_some())
             + usize::from(self.invocation.is_some())
+            + 2 * usize::from(self.access.is_some())
+            + usize::from(self.net_note.is_some())
             + usize::from(self.env.is_some());
         let mut fields = serializer.serialize_struct("RunResult", count)?;
         fields.serialize_field("schema_version", &self.schema_version)?;
@@ -217,6 +225,13 @@ impl Serialize for RunResult {
         fields.serialize_field("error", &self.error)?;
         if let Some(invocation) = &self.invocation {
             fields.serialize_field("invocation", invocation)?;
+        }
+        if let Some(access) = self.access {
+            fields.serialize_field("access", &access)?;
+            fields.serialize_field("net", &self.net)?;
+        }
+        if let Some(note) = self.net_note {
+            fields.serialize_field("net_note", note)?;
         }
         if let Some(env) = &self.env {
             fields.serialize_field("env", env)?;
@@ -486,6 +501,9 @@ impl RunResult {
             duration_ms: 0,
             error: None,
             invocation: None,
+            access: None,
+            net: false,
+            net_note: None,
             env: None,
             diagnostics: String::new(),
         }

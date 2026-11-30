@@ -12,6 +12,8 @@ async fn host_can_plan_without_the_due_executable_or_host_registration() {
     let due_binary = Path::new("/example/bin/due");
     let options = InstallOptions {
         dry_run: true,
+        mcp: false,
+        hook: false,
         host: Host::Claude,
         install_dir: Some(target.clone()),
         claude_bin: Some("/bin/sh".into()),

@@ -53,7 +53,7 @@ plugin setup, updates, and rollback.
 | `due plugin` | Install, inspect, or remove the bundled `due:delegate`, `due:work-loop`, and `due:recall` skills in Claude Code, Codex, or both, with `install`, `status`, and `uninstall`. See the [plugin setup guide](docs/src/install.md#install-the-bundled-plugin). |
 
 The default build includes `due run`, `due recall`, and `due mcp`, including
-the `recall_search` and `recall_sessions` MCP tools. On Unix it
+the `recall_search`, `recall_find`, and `recall_sessions` MCP tools. On Unix it
 also includes `due repl`. Configure an MCP client to launch
 `due mcp --cwd /path/to/workspace`. The delegate skill uses the CLI by default
 and can use a Due MCP server configured by the host operator.

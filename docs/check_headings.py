@@ -9,7 +9,7 @@ from pathlib import Path
 DOCS = Path(__file__).resolve().parent
 # The last main commit before the split. The file no longer exists at HEAD
 # after the book is merged.
-BASELINE = "c33f9cca49d50efb56b7872231379c291ef494b6"
+BASELINE = "49929e54d52143934730f89476557c5403af2de9"
 
 
 def headings(markdown):

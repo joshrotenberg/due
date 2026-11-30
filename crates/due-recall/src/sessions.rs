@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use crate::archive::{self, ArchiveEntry, LookupError, Provider, SessionMeta};
+use crate::find::FindSource;
 use crate::index::{
     self, AUTOMATED_ORIGINS, Hidden, Index, IndexError, Match, RefreshOpts, RefreshReport,
     SearchOpts, Visibility,
@@ -15,6 +16,8 @@ use crate::limits::Limits;
 use crate::paths::Paths;
 use crate::revision;
 use crate::transcript::{self, TranscriptPage};
+
+pub use crate::find::{FindHit, FindMatch, FindResult, UnplacedReason, find};
 
 /// What every operation needs: where things are and how much to return.
 #[derive(Clone, Debug)]
@@ -766,7 +769,7 @@ pub struct Coverage {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-pub struct SearchResult {
+pub struct SearchResult<H = SearchHit> {
     pub query: String,
     /// `terms`, `fts`, or `regex`.
     pub mode: String,
@@ -781,7 +784,7 @@ pub struct SearchResult {
     /// Pass as `offset` to get the next page. Absent on the last page.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub next_offset: Option<usize>,
-    pub hits: Vec<SearchHit>,
+    pub hits: Vec<H>,
     /// Set when this page holds less than asked for because of a ceiling: a `limit` above
     /// `DUE_RECALL_SEARCH_MAX`, a `per_session` above `DUE_RECALL_PER_SESSION_MAX`, or hits that
     /// would have passed `DUE_RECALL_RESPONSE_MAX_CHARS`. `next_offset` continues from there.
@@ -805,7 +808,7 @@ pub struct SearchResult {
 /// Brings the index up to date within the search budget, then queries it.
 pub fn search(ctx: &Ctx, opts: &SearchOpts) -> Result<SearchResult, Error> {
     let started = std::time::Instant::now();
-    let r = search_inner(ctx, opts);
+    let r = search_inner(ctx, opts, None);
     let r = crate::cancel::check().map_err(Error::from).and(r);
     // The query is the caller's own text, but it may hold a secret they searched for.
     match &r {
@@ -829,7 +832,11 @@ pub fn search(ctx: &Ctx, opts: &SearchOpts) -> Result<SearchResult, Error> {
     r
 }
 
-fn search_inner(ctx: &Ctx, opts: &SearchOpts) -> Result<SearchResult, Error> {
+pub(crate) fn search_inner(
+    ctx: &Ctx,
+    opts: &SearchOpts,
+    mut find_sources: Option<&mut Vec<FindSource>>,
+) -> Result<SearchResult, Error> {
     crate::cancel::check()?;
     if opts.query.trim().is_empty() {
         return Err(Error::Query("query is empty".into()));
@@ -922,6 +929,9 @@ fn search_inner(ctx: &Ctx, opts: &SearchOpts) -> Result<SearchResult, Error> {
         .map(|e| ((e.provider, e.session_id.clone()), e))
         .collect();
     crate::cancel::check()?;
+    if find_sources.is_some() {
+        idx.begin_find_snapshot()?;
+    }
     let raw = idx
         .search(opts, &vis, limit, per_session, ctx.limits.redact)
         .map_err(|e| search_error(e, opts))?;
@@ -936,18 +946,21 @@ fn search_inner(ctx: &Ctx, opts: &SearchOpts) -> Result<SearchResult, Error> {
     let mut budget_note = None;
     for (i, h) in raw.hits.into_iter().enumerate() {
         crate::cancel::check()?;
-        let Some(e) = entries.get(&(h.provider, h.session_id.clone())) else {
+        let Some(entry) = entries.get(&(h.provider, h.session_id.clone())) else {
             continue;
         };
         // Issue #36: a complete final title without a newline is display metadata,
         // so search must use the same bounded read as list and show.
-        let meta = idx.read_meta_entry(e, &ctx.limits).unwrap_or(h.meta);
+        let meta = idx.read_meta_entry(entry, &ctx.limits).unwrap_or(h.meta);
         let hit = SearchHit {
-            row: row(e, meta, &ctx.limits),
+            row: row(entry, meta, &ctx.limits),
             match_count: h.match_count,
             matches: h.matches,
         };
-        let size = crate::output::json_chars(&hit);
+        let mut size = crate::output::json_chars(&hit);
+        if find_sources.is_some() {
+            size += crate::find::placement_budget(hit.matches.len());
+        }
         if !hits.is_empty() && chars + size > ctx.limits.response_max_chars {
             // The page ends before this hit, so the next one starts at its row, and only
             // the hits before it count toward this page.
@@ -957,6 +970,15 @@ fn search_inner(ctx: &Ctx, opts: &SearchOpts) -> Result<SearchResult, Error> {
             break;
         }
         chars += size;
+        if let Some(sources) = find_sources.as_deref_mut() {
+            let file = idx.indexed_file(hit.row.provider, &hit.row.session_id)?;
+            let text = idx.matched_text(&file, &hit.matches)?;
+            sources.push(FindSource {
+                entry: entry.clone(),
+                file,
+                text,
+            });
+        }
         hits.push(hit);
     }
     let truncated_by = [

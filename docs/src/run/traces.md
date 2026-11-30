@@ -38,8 +38,14 @@ byte counts, and `idle_ms`.
 Its `scope: "execution"` describes the normalized execution outcome before final
 stdout delivery; a later stdout write failure can independently make Due exit 1.
 The same progress records go to both sinks when file and JSON stderr tracing
-are enabled. With `--editor`, stderr can also carry standalone
-`editor_run_error` and `prompt_saved` JSON notices.
+are enabled. `network_enabled` carries the `--net` warning in its `message`.
+`env_warning` carries one missing-name or cloud sign-in warning by name only.
+JSON stderr now gives command intake failures a versioned `run_error` record
+with `timestamp_ms`, `elapsed_ms`, `error_kind`, `exit_code`, `message`, and
+`provider` when known. Failures before tracing have no `run_id`, `seq`,
+`idle_ms`, activity or delivery counters, or child identifiers. `due trace
+summarize` counts these lines without creating a run entry. `--editor` retains
+its standalone `editor_run_error` and `prompt_saved` notices.
 The final JSON result includes the matching `run_id` and a `trace` summary.
 
 ### Content limits

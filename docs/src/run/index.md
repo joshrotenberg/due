@@ -22,6 +22,7 @@ system own concurrency, scheduling, and any later retry.
 | `--model ID` | Native model name/alias. Omitted values inherit the profile, then the provider default. |
 | `--effort low\|medium\|high` | Native effort level. Support and computation vary by provider/model. |
 | `--access read\|edit` | Apply the provider's isolated sandbox policy for this run. Omission inherits the profile, then native defaults. |
+| `--net` | Allow command network and local socket access under `--access` or request `access`, subject to provider sandbox limits. |
 | `--env NAME` | Repeat to pass caller variables through the access filter. Requires `--access` or request `access`. |
 | `-C, --cwd DIR` | Child working directory, resolved from the caller's cwd. |
 | `--timeout 30s` | Absolute execution limit; supports durations such as `5m`. No default. See [deadlines and monitoring](#deadlines-and-monitoring). |
@@ -96,9 +97,11 @@ when the assignment also requires changes in the working directory.
 due run --provider codex --access edit -C ./project -p 'Fix the parser and run its unit tests.'
 ```
 
-The reference policy was tested on macOS only, with Claude Code 2.1.332 and
-codex-cli 0.171.0. Writes were checked on disk. Other capabilities reflect
-the children's reports.
+The policy without `--net` was tested on macOS with Claude Code 2.1.332 and
+codex-cli 0.171.0. Writes were checked on disk. Other baseline capabilities
+reflect the children's reports. The `--net` entries below describe native
+settings and policy code. They have no live sandbox verification on macOS,
+Linux, or WSL2.
 
 | Capability | `read` | `edit` |
 | --- | --- | --- |
@@ -108,7 +111,10 @@ the children's reports.
 | Write Git metadata, including linked worktree metadata | No | Claude denies writes. Codex can write Git directories under the caller's `TMPDIR`. |
 | Write outside the working directory and permitted temporary directories | No | No |
 | Write to the per-user temporary directory used by `mktemp` | No | Yes |
-| Access the network from commands | No | No |
+| Access the network from commands | Off by default. `--net` requests it. Codex read networking is unverified. | Off by default. `--net` requests it. |
+| Connect to Unix sockets | `--net` requests scoped connections for Claude on macOS. Codex read networking is unverified. | `--net` requests scoped connections for Claude on macOS. Codex's macOS network policy includes unscoped Unix socket access. |
+| Create a pathname Unix socket | Requires both a socket grant and a writable path, such as Claude's own temp area. Codex read grants no writable directory. | Requires both a socket grant and a writable path. |
+| Bind local ports | With `--net`, subject to the provider and platform limits below. | Same as `read` |
 | List processes with `ps` | No | No |
 | Read files elsewhere through a command | Yes | Yes |
 | Read the caller's environment through a command | Variables the provider exposes to commands from its filtered launch environment | Same as `read` |
@@ -121,6 +127,31 @@ grant. Neither mode asks for approval. A denied action can fail during a
 successful turn. Tests that use sockets, list processes or write caches can
 fail in the sandbox even when they pass for the caller. The caller reviews
 the edits and commits.
+
+Use `--net` with `--access read` or `--access edit`, or with `access` in the
+request. Before launch, Due warns that commands can reach any host, connect
+to any service listening on localhost, and use Unix sockets under the working
+and temporary directories where the provider sandbox permits it. Trace files
+and JSON stderr carry a `network_enabled` record. Other stderr modes print the
+plain warning.
+
+| Provider | Access | Native settings with `--net` |
+| --- | --- | --- |
+| Claude | `read`, `edit` | `sandbox.network.allowedDomains=["*"]` requests outbound access through Claude's proxy. `sandbox.network.allowUnixSockets` lists the working directory and `/tmp/claude-UID`, plus the macOS per-user temp directory in `edit` when Due grants it. `sandbox.network.allowLocalBinding=true` lets commands bind ports and connect to any service listening on localhost on macOS. Due also sets `sandbox.enableWeakerNetworkIsolation=true`. |
+| Codex | `read` | `default_permissions="pilot-net"` selects `permissions.pilot-net={extends=":read-only",network={enabled=true}}` in place of the legacy sandbox selector. Outbound access, scoped Unix sockets, and local binding are unverified. |
+| Codex | `edit` | `sandbox_mode="workspace-write"` with `sandbox_workspace_write.network_access=true`. The macOS network policy embedded in Codex 0.172.0 includes unrestricted outbound access, Unix socket access without directory limits, and local port binding. This is a reading of the embedded policy. Linux and WSL2 socket and port behavior was not established. |
+
+Claude's native settings describe `allowUnixSockets` as macOS-only. On Linux
+and WSL2 the path list is ignored and socket blocking depends on the native
+seccomp filter. Claude's network namespace confines binding and loopback
+connections to that namespace. These Linux and WSL2 behaviors come from
+native code inspection.
+
+Codex 0.172.0 exposes managed-proxy fields including `mode`, `domains`,
+`unix_sockets`, and `allow_local_binding`. Due could not establish a read-mode
+configuration that activates full outbound access and confines Unix sockets
+to directories under the existing read policy. The read plan flags this
+uncertainty.
 
 Claude explicitly denies writes to the Git directory and common Git directory.
 Claude rejects a canonical working directory or Git directory containing
@@ -162,14 +193,19 @@ and `ANTHROPIC_BASE_URL`. Codex keeps `OPENAI_API_KEY`, `CODEX_API_KEY`,
 skip the value checks. Due filters those variables from the other provider's
 environment by default. These values are available to the provider and can
 be exposed to the commands it runs. The filter covers the launch environment.
-A command can still obtain credentials from other sources it can read.
+A command with `--net` can still read files the sandbox exposes, including
+credentials on disk, and use variables or local services it can access.
 
 Use `--env NAME` to restore a caller variable. Repeat the option for multiple
 names. Supply names without `=value`. Pass-through rejects calling-session
 markers, variables Due sets, and Claude's model and effort overrides.
-`due pilot start` also rejects `TMUX` and `TMUX_PANE`. Requests for absent
-variables appear in the JSON report. Text execution warns about each missing
-name before launch. `--env` requires `--access` or a request `access` setting.
+`due pilot start` also rejects `TMUX` and `TMUX_PANE`. With `due run --net`, Due
+removes `TMUX`, `TMUX_PANE`, and `SSH_AUTH_SOCK` and rejects them as pass-through
+names because they identify the caller's tmux session or SSH agent. Requests
+for absent variables appear in the JSON result. Text runs warn before launch
+for each missing name. With `--trace=json`, missing-name and cloud sign-in
+warnings arrive as `env_warning` records. `--env` requires `--access` or a
+request `access` setting.
 
 When upgrading, add `--env NAME` if a delegated run under an access mode
 relied on an inherited token that the filter now removes.
@@ -201,16 +237,19 @@ including attached values:
   `--disallowedTools`, `--disallowed-tools`, `--mcp-config`, `--strict-mcp-config`,
   `--add-dir`, `--plugin-dir`, `--plugin-url`, `--name` / `-n`, `--bare`, `--chrome`, `--no-chrome`,
   `--dangerously-skip-permissions` and `--allow-dangerously-skip-permissions`.
-- Codex: `--sandbox` / `-s`, `--full-auto`, `--yolo`,
+- Codex: `--sandbox` / `-s`, `--permission-profile`, `--full-auto`, `--yolo`,
   `--dangerously-bypass-approvals-and-sandbox`, `--approve-for-me`, `--add-dir`,
   `--profile` / `-p`, `--enable`, `--disable`, `--ignore-user-config` and
   `--ignore-rules`. For `-c` / `--config`, Due rejects the top-level keys known to
   change the access policy, including their nested settings. These keys are
   `sandbox_mode`, `approval_policy`, `sandbox_workspace_write`,
   `allow_login_shell`, `project_doc_max_bytes`, `profile`, `profiles`, `features`,
-  `mcp_servers`, `notify`, `permissions`, `default_permissions` and `hooks`.
+  `mcp_servers`, `notify`, `permissions`, `default_permissions`,
+  `permission_profile` and `hooks`.
   Other keys pass through subject to Due's existing managed-option checks. A caller may still supply
   `--skip-git-repo-check`.
+
+Use Due's `--net` before `--` to enable networking under either access mode.
 
 Native options unknown to Due pass through. The MCP `run` tool applies the
 same environment filter with `read` or `edit`. Without an access mode, the
@@ -230,6 +269,9 @@ Claude schema, so secrets in native options or schemas are not redacted.
 
 Under an access mode, executed JSON results and JSON plans report environment
 changes in top-level `env`. Plans also retain `invocation.env` for compatibility.
+The top-level `access` and `net` fields report the selected policy. `net_note`
+appears where the provider's sandbox limits the network opt-in. Text plans
+display the same selection and any note.
 The `set` map holds fixed values Due supplies. The `removed`, `passed` and
 `not_set` arrays list sorted names of removed, explicitly passed and absent
 variables. Empty `passed`, `not_set` and `cloud_auth` lists are omitted. Text

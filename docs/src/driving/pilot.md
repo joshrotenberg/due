@@ -29,9 +29,13 @@ Both providers use the access environment filter at startup. Use
 `--output json` reports the environment changes in `env`. The provider can
 expose its retained sign-in variables and pass-throughs to commands.
 
-Claude gets the same read or edit policy as `due run --access`. Read is
-the default, `--edit` allows changes in the working directory, and
-`--net` lets commands reach any host. With Claude, `--manual` can show a
+Pilot defaults to read access and `--edit` allows changes in the working
+directory. Claude pilot `--net` sets the outbound wildcard and weaker network
+isolation. The scoped Unix socket list and local binding setting apply only
+to headless `due run --net`. Codex pilot read `--net` selects the same named
+profile as headless read and omits the conflicting legacy `sandbox_mode`.
+Codex pilot edit uses the workspace-write network flag.
+With Claude, `--manual` can show a
 dialog for an action the default mode refuses. Approving it can allow an edit outside the working directory or a
 network request. `due pilot key` can give that approval.
 

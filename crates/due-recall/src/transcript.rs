@@ -15,7 +15,7 @@
 //! Files are streamed line by line. Codex sessions over 370 MB exist, so nothing here reads
 //! a whole file into memory, and a page stops reading once it is full.
 
-use std::io::BufRead;
+use std::io::{self, BufRead, Read};
 
 /// Bumped whenever the projection changes what it emits, which invalidates every index row.
 pub const PROJECTION_VERSION: i64 = 12;
@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::archive::{ArchiveEntry, Provider, block_text, is_compressed, open_archive};
+use crate::find::PlacementClock;
 use crate::limits::Limits;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1264,6 +1265,48 @@ fn is_turn(k: RecordKind) -> bool {
     matches!(k, RecordKind::User | RecordKind::Assistant)
 }
 
+struct PlacementReader {
+    inner: Box<dyn BufRead + Send>,
+    clock: PlacementClock,
+}
+
+impl Read for PlacementReader {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.clock.check_read()?;
+        self.inner.read(buffer)
+    }
+}
+
+impl BufRead for PlacementReader {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        // Includes chunk reads within a long line and the Codex boundary scan.
+        self.clock.check_read()?;
+        self.inner.fill_buf()
+    }
+
+    fn consume(&mut self, amount: usize) {
+        self.inner.consume(amount);
+    }
+}
+
+struct FindScan {
+    turns: due_session::TurnStarts,
+    clock: PlacementClock,
+    lines: usize,
+}
+
+impl FindScan {
+    fn check(&self) -> io::Result<()> {
+        if self.lines == 32 {
+            tracing::debug!(target: "due_recall::find", "reading turn starts for find");
+        }
+        if self.lines.is_multiple_of(32) {
+            self.clock.check_read()?;
+        }
+        Ok(())
+    }
+}
+
 /// Streams a session's projected records, with omitted runs collapsed and indexes assigned.
 pub struct Projection {
     reader: Box<dyn BufRead + Send>,
@@ -1280,6 +1323,7 @@ pub struct Projection {
     done: bool,
     read_error: Option<std::io::Error>,
     line: Vec<u8>,
+    find_scan: Option<Box<FindScan>>,
 }
 
 impl Projection {
@@ -1288,7 +1332,7 @@ impl Projection {
     /// for callers that compare a projection with other reads of the whole file, such as
     /// the live-archive tests.
     pub fn open(e: &ArchiveEntry, limits: &Limits) -> std::io::Result<Self> {
-        Self::start(e, limits, None, false, None, false)
+        Self::start(e, limits, None, false, None, false, None)
     }
 
     /// A full read of a plain file as it was when `e` was scanned: both the fork-boundary
@@ -1302,7 +1346,7 @@ impl Projection {
     /// a replacement with the same size and mtime would go unnoticed, as the README says.
     pub fn open_snapshot(e: &ArchiveEntry, limits: &Limits) -> std::io::Result<Self> {
         let bound = (!is_compressed(&e.file)).then_some(e.size_bytes);
-        Self::start(e, limits, None, false, bound, limits.redact)
+        Self::start(e, limits, None, false, bound, limits.redact, None)
     }
 
     /// A read for the index: from `resume` when given, whole lines only, with the final
@@ -1312,7 +1356,39 @@ impl Projection {
         limits: &Limits,
         resume: Option<ProjectionState>,
     ) -> std::io::Result<Self> {
-        Self::start(e, limits, resume, true, None, false)
+        Self::start(e, limits, resume, true, None, false, None)
+    }
+
+    pub(crate) fn for_find(
+        e: &ArchiveEntry,
+        limits: &Limits,
+        inherited_end: Option<u64>,
+        clock: PlacementClock,
+    ) -> std::io::Result<Self> {
+        // Older index rows may lack the saved boundary. In that case use the
+        // projection's ordinary boundary scan.
+        let state = ProjectionState {
+            codex_inherited_end: inherited_end,
+            ..Default::default()
+        };
+        let mut projection = Self::start(
+            e,
+            &limits.for_index(),
+            Some(state),
+            false,
+            Some(e.size_bytes),
+            false,
+            Some(clock),
+        )?;
+        // Turn history counts the whole file, even when the index could only
+        // project an earlier prefix.
+        projection.scan_limit = None;
+        projection.find_scan = Some(Box::new(FindScan {
+            turns: due_session::TurnStarts::new(e.provider.into()),
+            clock,
+            lines: 0,
+        }));
+        Ok(projection)
     }
 
     fn start(
@@ -1322,11 +1398,16 @@ impl Projection {
         for_index: bool,
         bound: Option<u64>,
         redact_tools: bool,
+        placement: Option<PlacementClock>,
     ) -> std::io::Result<Self> {
         let bounded = |reader: Box<dyn BufRead + Send>| -> Box<dyn BufRead + Send> {
-            match bound {
-                Some(n) => Box::new(std::io::Read::take(reader, n)),
+            let inner: Box<dyn BufRead + Send> = match bound {
+                Some(n) => Box::new(reader.take(n)),
                 None => reader,
+            };
+            match placement {
+                Some(clock) => Box::new(PlacementReader { inner, clock }),
+                None => inner,
             }
         };
         // Every file starts in the oldest stream and moves forward only as newer
@@ -1373,6 +1454,7 @@ impl Projection {
             done: false,
             read_error: None,
             line: Vec::new(),
+            find_scan: None,
         })
     }
 
@@ -1383,6 +1465,15 @@ impl Projection {
 
     pub(crate) fn take_read_error(&mut self) -> Option<std::io::Error> {
         self.read_error.take()
+    }
+
+    /// The line ending at state.offset for a yielded record with text.
+    pub(crate) fn source_line(&self) -> &[u8] {
+        &self.line
+    }
+
+    pub(crate) fn take_turn_starts(&mut self) -> Option<Vec<due_session::TurnStart>> {
+        self.find_scan.take().map(|scan| scan.turns.finish())
     }
 
     fn fill(&mut self) {
@@ -1396,6 +1487,13 @@ impl Projection {
                 self.done = true;
                 break;
             }
+            if let Some(scan) = &self.find_scan
+                && let Err(error) = scan.check()
+            {
+                self.read_error = Some(error);
+                self.done = true;
+                break;
+            }
             self.line.clear();
             let n = match self.reader.read_until(b'\n', &mut self.line) {
                 Ok(0) => {
@@ -1405,7 +1503,7 @@ impl Projection {
                 Err(error) => {
                     // Decoding may fail after a valid Codex header. A partial projection
                     // must not look like a successful transcript or index checkpoint.
-                    if self.provider == Provider::Codex {
+                    if self.provider == Provider::Codex || self.find_scan.is_some() {
                         self.read_error = Some(error);
                     }
                     self.done = true;
@@ -1421,6 +1519,10 @@ impl Projection {
             }
             let line_start = self.state.offset;
             self.state.offset += n as u64;
+            if let Some(scan) = &mut self.find_scan {
+                scan.turns.push_line(line_start, &self.line);
+                scan.lines += 1;
+            }
             if line_start > 0 && line_start < self.inherited_end {
                 self.pending.push_back(Draft::omitted("forked_history"));
                 continue;

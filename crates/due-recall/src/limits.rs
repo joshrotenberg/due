@@ -62,6 +62,8 @@ pub struct Limits {
     /// there. The first build of a large archive takes longer; `due recall index` has no
     /// budget.
     pub index_budget_ms: usize,
+    /// Time available to place all hits after the indexed query, in milliseconds.
+    pub find_budget_ms: usize,
     /// How long an index refresh runs before it prints progress (when progress is on), so
     /// the few grown files a search usually finds stay silent and a long build says what it
     /// is doing.
@@ -131,6 +133,7 @@ impl Default for Limits {
             list_default: 20,
             list_max: 100,
             index_budget_ms: 15_000,
+            find_budget_ms: 3_000,
             progress_after_ms: 1_000,
             search_default: 20,
             search_max: 50,
@@ -207,6 +210,7 @@ impl Limits {
             list_default: num("LIST_DEFAULT", d.list_default).max(1),
             list_max: num("LIST_MAX", d.list_max).max(1),
             index_budget_ms: num("INDEX_BUDGET_MS", d.index_budget_ms),
+            find_budget_ms: num("FIND_BUDGET_MS", d.find_budget_ms),
             progress_after_ms: num("PROGRESS_AFTER_MS", d.progress_after_ms),
             search_default: num("SEARCH_DEFAULT", d.search_default).max(1),
             search_max: num("SEARCH_MAX", d.search_max).max(1),

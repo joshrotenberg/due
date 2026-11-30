@@ -292,6 +292,21 @@ fn validate(value: &Value) -> Result<(), String> {
     if !value.is_object() || value["schema_version"].as_u64() != Some(1) {
         return Err("expected a trace object with schema_version 1".into());
     }
+    if value["event"] == "run_error" {
+        for field in ["timestamp_ms", "elapsed_ms", "exit_code"] {
+            unsigned(value, field)?;
+        }
+        identifier(value, "error_kind")?;
+        if !value["message"].is_string() {
+            return Err("run_error needs a message".into());
+        }
+        if value.get("provider").is_some()
+            && !matches!(value["provider"].as_str(), Some("claude" | "codex"))
+        {
+            return Err("provider must be claude or codex".into());
+        }
+        return Ok(());
+    }
     for field in ["run_id", "event", "provider"] {
         identifier(value, field)?;
     }
@@ -349,6 +364,9 @@ fn validate(value: &Value) -> Result<(), String> {
             }
         }
         "prompt_ready" => unsigned(value, "prompt_bytes")?,
+        "network_enabled" | "env_warning" if !value["message"].is_string() => {
+            return Err("trace warning needs a message".into());
+        }
         "process_started" => unsigned(value, "pid")?,
         "session_started" => identifier(value, "session_id")?,
         "activity_started" | "activity_detail" => identifier(value, "activity")?,
@@ -402,6 +420,10 @@ fn summarize(reader: impl BufRead) -> Result<Summary, String> {
             format!("line {line_number} is invalid JSON: {error}; use a Due JSONL trace")
         })?;
         validate(&value).map_err(|error| format!("line {line_number}: {error}"))?;
+        records += 1;
+        if value["event"] == "run_error" {
+            continue;
+        }
         let id = value["run_id"].as_str().unwrap();
         if runs.len() >= MAX_RUNS && !runs.contains_key(id) {
             return Err("more than 128 runs; split the trace into smaller files".into());
@@ -411,7 +433,6 @@ fn summarize(reader: impl BufRead) -> Result<Summary, String> {
             .or_insert_with(|| RunSummary::new(&value));
         run.observe(&value)
             .map_err(|error| format!("line {line_number}: {error}"))?;
-        records += 1;
     }
     Ok(Summary {
         schema_version: 1,
