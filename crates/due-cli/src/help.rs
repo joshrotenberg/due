@@ -199,12 +199,13 @@ FIND A SESSION:
   24 hours, newest first. The -n limit counts only other sessions.
   Use --here to filter by working directory and --all to include every
   session file. Show accepts a full ID, a unique prefix, or a session file.
-  It prints the same columns as list.
+  Show keeps up to 60 UTF-16 units of the last prompt after redaction.
 
 READ HISTORY AND LIVE TURNS:
   Last prints one turn by default. Select message kinds with --types
   prompt,answer,note,tool. History from last redacts recognized secrets unless
-  you pass --no-redact. Other session commands print content as recorded.
+  you pass --no-redact. List and show redact recognized secrets only in the
+  last prompt. Follow and wait print session content without redaction.
   Follow prints answers to stdout and events to stderr in text mode. A live
   follow waits for the file of a possible ID to appear. During an open turn,
   --quiet-after SECS reports silence every SECS seconds (default 30). Use
@@ -903,14 +904,23 @@ pub const SESSION_OUTPUT: &str = r#"  --output json prints JSON objects on stdou
      For due session, the lookup found no matching ID or several matches.
   124 means wait timed out on an open turn."#;
 
-pub const SESSION_LIST: &str = r#"EXAMPLES:
+pub fn session_list() -> String {
+    let detail = format!(
+        "{SESSION_LIST}\n\nSTATUS FIELDS:\n{}",
+        due_session::LIST_FIELDS
+    );
+    session(&detail, SESSION_LIST_OUTPUT)
+}
+
+const SESSION_LIST: &str = r#"EXAMPLES:
   Find recent or local sessions
     due session list --here -n 10
-    due session list --all --output json
+    due session list --state working --state waiting
+    due session list --all --files --output json
 
 SELECTION:
   List pilot sessions first, then up to 20 other sessions from the last
-  24 hours, newest first. The -n limit counts only non-pilot sessions."#;
+  24 hours, newest first. Only matching non-pilot sessions count toward -n."#;
 
 pub const SESSION_SHOW: &str = r#"EXAMPLES:
   Inspect a session by ID or file
@@ -926,8 +936,7 @@ pub const SESSION_LAST: &str = r#"EXAMPLES:
     due session last --types prompt,answer 019ac2f4
 
 HISTORY:
-  History redacts recognized secrets unless you pass --no-redact. Other
-  session commands print content as recorded."#;
+  History redacts recognized secrets unless you pass --no-redact."#;
 
 pub const SESSION_FOLLOW: &str = r#"EXAMPLES:
   Replay a file or follow the next turn
@@ -948,10 +957,11 @@ WAITING:
   Wait prints the open turn's answer when it ends. With no open turn it
   prints the last turn's answer immediately."#;
 
-pub const SESSION_LIST_OUTPUT: &str = r#"  Text lists sessions in a table. JSON writes a session list to stdout.
+const SESSION_LIST_OUTPUT: &str = r#"  Text lists sessions in a table. JSON writes a session list to stdout.
   0 means success, 1 means an operation failed and 2 means an argument error."#;
 
-pub const SESSION_SHOW_OUTPUT: &str = r#"  Text uses the same columns as list. JSON writes a status object.
+pub const SESSION_SHOW_OUTPUT: &str = r#"  Text displays one status row. JSON includes the transcript path.
+  Only the last prompt preview is redacted, then limited to 60 UTF-16 units.
   0 means success, 1 means failure and 2 means an argument error.
   3 means the lookup found no matching ID or several matches."#;
 

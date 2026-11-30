@@ -47,7 +47,7 @@ the plugin and its integrations.
 | `interrupt` | Interrupt the specified active `run` and wait for its outcome. |
 | `release_run` | Free a finished `run` slot and keep the live worker and session journal. |
 | `release_session` | Close an idle or ended `session` and free its session and retained run slots. |
-| `session_list` | List local session status. Defaults to 20 recent sessions within 24 hours. Use `here: true` for the server's working directory or `all: true` for every session file. |
+| `session_list` | List local session status. Matching pilots appear first, then up to 20 matching sessions from the last 24 hours. Use `state: ["working", "waiting"]` to match either state and `exclude` to omit one full session ID. Set `prompt_chars` (1 to 255, default 160) for the redacted preview and `files: true` for transcript paths. Use `here: true` for the server's working directory or `all: true` for files of any age. |
 | `session_show` | Return the status of one local session by `id`. |
 | `session_last` | Read redacted turns by `id`, or select messages with a `types` array containing `prompt`, `answer`, `note`, or `tool`. |
 | `session_wait` | Observe a local session by `id`. The default wait is 1000 ms and the maximum is 10000 ms. Use `timeout_ms: 0` to poll. Expiry returns `end: open`. |

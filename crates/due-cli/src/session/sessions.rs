@@ -1,10 +1,11 @@
 //! List local sessions and show the status of one session.
 
+use std::num::NonZeroU8;
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime};
 
 use clap::Args;
-use due_session::{Holders, Machine, Query, Roots, Status, json, sessions, status_of};
+use due_session::{Holders, Machine, Query, Roots, State, Status, json, sessions, status_of};
 
 use crate::cli::Output;
 
@@ -31,6 +32,23 @@ pub struct ListArgs {
     #[arg(long_help = "Include only sessions whose working directory matches the current one.")]
     #[arg(long, help_heading = "Selection")]
     here: bool,
+
+    /// Match any requested state (repeatable).
+    #[arg(long, value_name = "STATE", help_heading = "Selection")]
+    state: Vec<State>,
+
+    /// Omit this full session ID.
+    #[arg(long, value_name = "ID", help_heading = "Selection")]
+    exclude: Option<String>,
+
+    /// Prompt preview length (1 to 255).
+    #[arg(long, value_name = "N", default_value_t = Query::DEFAULT_PROMPT_CHARS, help_heading = "Output",
+        long_help = "Keep this many UTF-16 units of the redacted first prompt line (1 to 255). Append ... when truncated.")]
+    prompt_chars: NonZeroU8,
+
+    /// Include transcript paths in JSON.
+    #[arg(long, help_heading = "Output")]
+    files: bool,
 
     /// Include sessions of any age.
     #[arg(
@@ -69,6 +87,9 @@ fn rows(args: &ListArgs, roots: &Roots, now: SystemTime) -> Result<Vec<Status>, 
     query.within = (!args.all).then_some(args.hours);
     query.here = here;
     query.every_file = args.all;
+    query.states.clone_from(&args.state);
+    query.exclude.clone_from(&args.exclude);
+    query.prompt_chars = args.prompt_chars;
     let holders = Holders::read(roots, &Machine).map_err(|error| failed(error.to_string()))?;
     sessions(roots, &holders, &query, now)
         .map_err(|unread_file| unread(&unread_file.file, &unread_file.error))
@@ -174,6 +195,7 @@ pub fn list(args: &ListArgs, output: Output) -> ExitCode {
         "list",
         rows(args, &Roots::from_env(), SystemTime::now()),
         output,
+        args.files,
     )
 }
 
@@ -185,14 +207,19 @@ pub fn show(args: &ShowArgs, output: Output) -> ExitCode {
             .map(|status| vec![status])
             .map_err(|error| unread(&file, &error))
     });
-    print_rows("show", rows, output)
+    print_rows("show", rows, output, true)
 }
 
-fn print_rows(command: &str, rows: Result<Vec<Status>, Stop>, output: Output) -> ExitCode {
+fn print_rows(
+    command: &str,
+    rows: Result<Vec<Status>, Stop>,
+    output: Output,
+    files: bool,
+) -> ExitCode {
     match rows {
         Ok(rows) => {
             if output == Output::Json {
-                println!("{}", json::status(&rows));
+                println!("{}", json::list_status(&rows, files));
             } else {
                 print!("{}", table(&rows));
             }
