@@ -44,6 +44,11 @@ Claude gets the same read or edit policy as `due run --access`. Read is
 the default. `--edit` allows edits in the working directory and `--net`
 allows commands to reach any host.
 
+Both providers start with a filtered environment. Repeat `--env NAME` on
+`due pilot start` to pass caller variables through. The provider can expose
+those variables and its own sign-in and endpoint variables to commands.
+Start with `--output json` to see filtered, passed and absent names.
+
 With Claude, `--manual` can show a dialog for an action the default mode
 refuses. Approving it can allow an edit outside the working directory or a
 network request. `due pilot key` can give that approval.

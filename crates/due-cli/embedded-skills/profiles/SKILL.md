@@ -34,6 +34,7 @@ flag or parameter would have replaced the field.
 | `model` | Nonempty native model string, or null for the provider default |
 | `effort` | `low`, `medium`, `high`, or null |
 | `access` | `read` or `edit` for `due run`. Resident sessions reject this field |
+| `env` | Array of caller variable names to pass through with a merged access mode |
 | `cwd` | Directory string or null |
 | `timeout` | Positive duration such as `30s` or `5m`, or null for no deadline |
 | `schema` | Answer-schema file path, or null. Used by `due run` only; RPC rejects a non-null value |
@@ -73,6 +74,10 @@ Native arguments replace as a whole list everywhere. Supplying `-- ARGS` to
 `due run`, or `native_args` to `session.open`, discards the profile's list,
 including any permission grants and restrictions. Copy the complete intended
 list when you change one entry.
+
+Repeated `--env NAME` flags replace the entire profile `env` list. Omitting
+the flags inherits it. Remove the field from the file or set it to `[]`
+to clear it.
 
 Switching `provider` keeps the inherited `native_args` and validates them for the
 new provider; Due never silently drops an option. Review inherited policy when

@@ -24,16 +24,19 @@ use tracing_subscriber::{
 };
 
 use crate::{
-    cli::{Provider, RunArgs, TraceFormat},
-    result::{RunError, RunResult, TraceSummary},
+    cli::{Output, Provider, RunArgs, TraceFormat},
+    result::{InvocationEnv, RunError, RunResult, TraceSummary},
 };
 
 const TARGET: &str = "due::progress";
 const QUEUE_CAPACITY: usize = 1024;
 
 /// The sole source of trace records. Only explicit, bounded detail labels may enter.
-#[derive(Clone, Default)]
-pub struct Progress(Option<Arc<Run>>);
+#[derive(Clone)]
+pub struct Progress {
+    trace: Option<Arc<Run>>,
+    text_warnings: bool,
+}
 
 struct Run {
     id: String,
@@ -71,6 +74,7 @@ pub struct TraceGuard {
 }
 
 pub fn start(run: &RunArgs) -> Result<(Progress, Option<TraceGuard>), RunError> {
+    let text_warnings = run.output == Output::Text;
     if run.trace.is_none() && run.trace_file.is_none() {
         if run.trace_detail {
             return Err(RunError::invalid(
@@ -82,7 +86,13 @@ pub fn start(run: &RunArgs) -> Result<(Progress, Option<TraceGuard>), RunError> 
                 "--trace-interval requires --trace or --trace-file",
             ));
         }
-        return Ok((Progress::default(), None));
+        return Ok((
+            Progress {
+                trace: None,
+                text_warnings,
+            },
+            None,
+        ));
     }
     let file = run
         .trace_file
@@ -136,7 +146,7 @@ pub fn start(run: &RunArgs) -> Result<(Progress, Option<TraceGuard>), RunError> 
     let id = uuid::Uuid::new_v4().to_string();
     let span =
         tracing::info_span!(target: TARGET, "run", run_id = %id, provider = run.provider.as_str());
-    let progress = Progress(Some(Arc::new(Run {
+    let trace = Some(Arc::new(Run {
         id,
         provider: run.provider,
         start: now,
@@ -155,9 +165,12 @@ pub fn start(run: &RunArgs) -> Result<(Progress, Option<TraceGuard>), RunError> 
             active_activities: HashMap::new(),
         }),
         dropped: Arc::clone(&dropped),
-    })));
+    }));
     Ok((
-        progress,
+        Progress {
+            trace,
+            text_warnings,
+        },
         Some(TraceGuard {
             sender,
             done,
@@ -167,9 +180,35 @@ pub fn start(run: &RunArgs) -> Result<(Progress, Option<TraceGuard>), RunError> 
     ))
 }
 
+pub(crate) fn write_env_warnings(env: &InvocationEnv, launching: bool) {
+    if env.cloud_auth.is_empty() && (!launching || env.not_set.is_empty()) {
+        return;
+    }
+    let mut stderr = io::stderr().lock();
+    if launching {
+        for name in &env.not_set {
+            let _ = writeln!(
+                stderr,
+                "due: warning: requested environment variable {name:?} was not set"
+            );
+        }
+    }
+    for hint in &env.cloud_auth {
+        let _ = write!(
+            stderr,
+            "due: warning: {} is enabled. Pass the filtered credential variables with",
+            hint.switch
+        );
+        for name in &hint.pass {
+            let _ = write!(stderr, " --env {name}");
+        }
+        let _ = writeln!(stderr);
+    }
+}
+
 impl Progress {
     pub fn run_id(&self) -> Option<&str> {
-        self.0.as_ref().map(|run| run.id.as_str())
+        self.trace.as_ref().map(|run| run.id.as_str())
     }
 
     pub fn started(&self, args: &RunArgs) {
@@ -248,7 +287,7 @@ impl Progress {
         active: bool,
         change: impl FnOnce(&mut State, &mut Map<String, Value>),
     ) {
-        let Some(run) = &self.0 else { return };
+        let Some(run) = &self.trace else { return };
         let mut state = run.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut fields = Map::new();
         change(&mut state, &mut fields);
@@ -504,11 +543,17 @@ impl TraceGuard {
 
 impl RunObserver for Progress {
     fn enabled(&self) -> bool {
-        self.0.is_some()
+        self.trace.is_some()
     }
 
     fn detail_enabled(&self) -> bool {
-        self.0.as_ref().is_some_and(|run| run.detail)
+        self.trace.as_ref().is_some_and(|run| run.detail)
+    }
+
+    fn environment(&self, env: &InvocationEnv) {
+        if self.text_warnings {
+            write_env_warnings(env, true);
+        }
     }
 
     fn spawned(&self, pid: u32, pgid: Option<u32>) {
@@ -519,7 +564,7 @@ impl RunObserver for Progress {
     }
 
     fn session(&self, id: &str) {
-        let Some(run) = &self.0 else { return };
+        let Some(run) = &self.trace else { return };
         let id = identifier(id);
         let mut state = run.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.session.as_ref() == Some(&id) {

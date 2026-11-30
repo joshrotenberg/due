@@ -162,9 +162,35 @@ required context in the prompt because the policy suppresses caller settings and
 project instruction files. Codex still loads `~/.codex/AGENTS.md`. Use
 `due run --help` for the conflicting native options and sandbox limits.
 
+Access modes filter calling-session markers and secret-looking environment
+names and values, including URLs with a password in their userinfo. The
+selected provider's own sign-in and endpoint variables skip the value
+checks and can be exposed to commands. Repeat `--env NAME` to pass a caller
+variable through, or set `env` to an array of names in the request. Repeated
+flags replace that array. To clear it, edit the request to omit `env` or
+set it to `[]`. JSON results and plans report removed, passed and missing
+names in `env`. Text execution warns before launch for missing names.
+Upgrading a run that relied on an inherited token may require `--env NAME`.
+
+- Claude on Bedrock uses `CLAUDE_CODE_USE_BEDROCK`. For environment access
+  keys, pass `--env AWS_ACCESS_KEY_ID --env AWS_SECRET_ACCESS_KEY`. Add
+  `--env AWS_SESSION_TOKEN` for temporary credentials. For bearer-token
+  sign-in, use `--env AWS_BEARER_TOKEN_BEDROCK`.
+- Claude on Vertex uses `CLAUDE_CODE_USE_VERTEX` and Google Application
+  Default Credentials. An ordinary `GOOGLE_APPLICATION_CREDENTIALS` file
+  path passes the name filter. Pass `--env GOOGLE_OAUTH_ACCESS_TOKEN` if
+  using an explicit token.
+- For a Claude gateway that requires custom headers, pass
+  `--env ANTHROPIC_CUSTOM_HEADERS`. For a Codex model provider using Azure
+  or a custom key, pass `--env AZURE_OPENAI_API_KEY` or the configured name.
+
+For enabled Claude cloud routes, warnings identify credential names that
+were removed. JSON reports include the same hint in `env.cloud_auth`.
+
 By default, the worker starts with the provider's ordinary user, project and
-managed settings for the selected cwd and noninteractive mode. Leave native
-permission options unset unless the assignment calls for explicit controls.
+managed settings for the selected cwd and noninteractive mode, and inherits the
+caller environment. Leave native permission options unset unless the assignment
+calls for explicit controls.
 Due cannot read the calling session's effective permission mode, temporary
 grants or approvals. Carry the user's authorization into the prompt and state
 whether delegation is allowed. A prompt sets scope but cannot enforce a tool

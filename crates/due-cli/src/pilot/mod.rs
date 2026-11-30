@@ -52,6 +52,9 @@ enum PilotCommand {
         /// Provider effort (default medium)
         #[arg(short = 'e', value_name = "EFFORT")]
         effort: Option<String>,
+        /// Pass a caller environment variable through the access filter. Repeat for more names.
+        #[arg(long, value_name = "NAME")]
+        env: Vec<String>,
     },
     /// Send a prompt and print its answer
     #[command(after_help = crate::help::SHORT, after_long_help = crate::help::PILOT)]
@@ -141,24 +144,34 @@ fn run(args: &PilotArgs) -> Result<u8, Error> {
             manual,
             model,
             effort,
+            env,
         } => {
             if *manual && *provider == Provider::Codex {
                 return Err(Error::Usage(
                     "--manual is only supported for Claude.".into(),
                 ));
             }
-            let pilot = driver.start(&Start {
-                provider: *provider,
-                resume: resume.clone(),
-                edit: *edit,
-                net: *net,
-                manual: *manual,
-                model: model.clone(),
-                effort: effort.clone(),
-            })?;
+            let (pilot, env) = driver.start_with_env_observer(
+                &Start {
+                    provider: *provider,
+                    resume: resume.clone(),
+                    edit: *edit,
+                    net: *net,
+                    manual: *manual,
+                    model: model.clone(),
+                    effort: effort.clone(),
+                    env: env.clone(),
+                },
+                |env| {
+                    if !json {
+                        crate::telemetry::write_env_warnings(env, true);
+                    }
+                },
+            )?;
             if json {
                 let mut result = pilot_json(&pilot);
                 result["outcome"] = "ok".into();
+                result["env"] = json!(env);
                 if *provider == Provider::Codex {
                     result["warning"] = CODEX_WARNING.into();
                 }

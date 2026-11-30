@@ -61,8 +61,19 @@ async fn run_command(input: RunCommand) -> ExitCode {
     let start = Instant::now();
     let output = input.output;
     let explicit_schema = input.schema.is_some();
-    let run = match request::resolve(input) {
-        Ok(run) => run,
+    let env_source = if input.env.is_empty() {
+        "request field env"
+    } else {
+        "--env on the command line"
+    };
+    let (run, options) = match request::resolve(input).and_then(|run| {
+        let options = run.execution_options();
+        options
+            .validate_env()
+            .map_err(|error| RunError::invalid(format!("{env_source}: {}", error.message)))?;
+        Ok((run, options))
+    }) {
+        Ok(resolved) => resolved,
         Err(error) => {
             let mut result = RunResult::rejected(error);
             if explicit_schema {
@@ -84,7 +95,6 @@ async fn run_command(input: RunCommand) -> ExitCode {
         }
     };
     progress.started(&run);
-    let options = run.execution_options();
     let mut result = match prepare_prompt(&run, &options) {
         Ok(prompt) => {
             progress.prompt_ready(prompt.len());
@@ -205,9 +215,15 @@ fn render(output: Output, result: &RunResult, diagnostics: bool) -> io::Result<(
             if let Some(invocation) = &result.invocation {
                 writeln!(stdout, "cwd: {}", invocation.cwd.display())?;
                 if let Some(env) = &invocation.env {
-                    write!(stdout, "env: ")?;
-                    serde_json::to_writer(&mut stdout, env)?;
-                    writeln!(stdout)?;
+                    telemetry::write_env_warnings(env, false);
+                    writeln!(
+                        stdout,
+                        "env: {} set, {} removed, {} passed, {} not set (details in JSON output)",
+                        env.set.len(),
+                        env.removed.len(),
+                        env.passed.len(),
+                        env.not_set.len(),
+                    )?;
                 }
                 let args = invocation
                     .args

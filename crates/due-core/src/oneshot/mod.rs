@@ -10,11 +10,15 @@ mod resume;
 mod schema;
 
 use crate::provenance;
-pub use access::{interactive_claude_args, interactive_codex_args, interactive_env};
+pub use access::{
+    interactive_claude_args, interactive_codex_args, interactive_env, interactive_env_with,
+    validate_env_names,
+};
 pub use observer::{ActivityKind, ActivityStatus, RunObserver};
 pub use resume::ResumeCheck;
 
 use std::{
+    ffi::OsString,
     future::Future,
     path::{Path, PathBuf},
     sync::Arc,
@@ -44,6 +48,8 @@ pub struct RunOptions {
     pub effort: Option<Effort>,
     /// Sandbox access to request. None uses the native configuration.
     pub access: Option<Access>,
+    /// Caller environment variable names to pass through when using an access policy.
+    pub env: Vec<String>,
     /// Working directory. None uses the caller's current directory.
     pub cwd: Option<PathBuf>,
     /// Optional provider execution budget. It must be positive and fit the monotonic clock.
@@ -72,6 +78,7 @@ impl RunOptions {
             model: None,
             effort: None,
             access: None,
+            env: Vec::new(),
             cwd: None,
             timeout: None,
             schema: None,
@@ -88,6 +95,17 @@ impl RunOptions {
     pub fn validate_native_args(&self) -> Result<(), RunError> {
         policy::native_args(self)
     }
+
+    /// Return an error if the requested environment pass-through is invalid.
+    pub fn validate_env(&self) -> Result<(), RunError> {
+        validate_env_names(&self.env)?;
+        if self.access.is_none() && !self.env.is_empty() {
+            return Err(RunError::invalid(
+                "environment pass-through requires --access or the request's access field because the environment is already inherited without an access mode",
+            ));
+        }
+        Ok(())
+    }
 }
 
 struct Context {
@@ -98,7 +116,10 @@ struct Context {
 }
 
 impl Context {
-    pub fn resolve(run: &RunOptions) -> Result<Self, RunError> {
+    pub fn resolve<I>(run: &RunOptions, parent_env: impl FnOnce() -> I) -> Result<Self, RunError>
+    where
+        I: IntoIterator<Item = (OsString, OsString)>,
+    {
         if let Some(cwd) = &run.cwd {
             require_utf8_path(cwd, "working directory")?;
         }
@@ -153,7 +174,7 @@ impl Context {
         Ok(Self {
             env: run
                 .access
-                .map(|_| access::child_env(run.provider, std::env::vars_os())),
+                .map(|_| access::child_env(run.provider, parent_env(), &run.env, false)),
             binary,
             cwd,
             schema,
@@ -195,7 +216,7 @@ pub async fn execute<C>(
 where
     C: Future<Output = ()> + Send,
 {
-    let result = execute_turn(run, prompt, &progress, cancel).await;
+    let result = execute_turn(run, prompt, &progress, cancel, std::env::vars_os).await;
     result
         .with_requested(
             run.model
@@ -206,18 +227,21 @@ where
         .with_schema_requested(run.schema.is_some())
 }
 
-async fn execute_turn<C>(
+async fn execute_turn<C, I>(
     run: &RunOptions,
     prompt: &str,
     progress: &Progress,
     cancel: C,
+    parent_env: impl FnOnce() -> I,
 ) -> RunResult
 where
     C: Future<Output = ()> + Send,
+    I: IntoIterator<Item = (OsString, OsString)>,
 {
     let validation = validate_native_input(run.model.as_deref(), &run.native_args)
         .map_err(RunError::invalid)
         .and_then(|()| run.validate_native_args())
+        .and_then(|()| run.validate_env())
         .and_then(|()| {
             validate_prompt(prompt).map_err(RunError::invalid)?;
             validate_model(run.model.as_deref()).map_err(RunError::invalid)?;
@@ -231,12 +255,27 @@ where
                 Ok(())
             }
         });
-    let context = match validation.and_then(|()| Context::resolve(run)) {
+    let context = match validation.and_then(|()| Context::resolve(run, parent_env)) {
         Ok(context) => context,
         Err(error) => return RunResult::new(run.provider).fail(error),
     };
+    let mut result = execute_resolved(run, &context, prompt, progress, cancel).await;
+    result.env = context.env.map(|env| env.changes);
+    result
+}
+
+async fn execute_resolved<C>(
+    run: &RunOptions,
+    context: &Context,
+    prompt: &str,
+    progress: &Progress,
+    cancel: C,
+) -> RunResult
+where
+    C: Future<Output = ()> + Send,
+{
     let Some(id) = run.resume.as_deref() else {
-        return execute_provider(run, &context, prompt, progress, cancel).await;
+        return execute_provider(run, context, prompt, progress, cancel).await;
     };
     let resume_check = match resume::check(run.resume_check, run.provider, id).await {
         Ok(check) => check,
@@ -245,7 +284,7 @@ where
     let mut result = if let ResumeCheckResult::Refused { reason, holder, .. } = &resume_check {
         RunResult::new(run.provider).fail(resume::busy(id, reason, holder.as_deref()))
     } else {
-        execute_provider(run, &context, prompt, progress, cancel).await
+        execute_provider(run, context, prompt, progress, cancel).await
     };
     result.resume_check = Some(resume_check);
     result
@@ -261,6 +300,11 @@ async fn execute_provider<C>(
 where
     C: Future<Output = ()> + Send,
 {
+    if !run.dry_run
+        && let Some(env) = &context.env
+    {
+        progress.environment(&env.changes);
+    }
     let result = match run.provider {
         Provider::Claude => claude::execute(run, context, prompt, progress, cancel).await,
         Provider::Codex => codex::execute(run, context, prompt, progress, cancel).await,

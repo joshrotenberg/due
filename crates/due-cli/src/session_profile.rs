@@ -83,6 +83,9 @@ impl OpenInput {
                 "request profile contains access, which is supported only by due run".into(),
             );
         }
+        if !profile.env.is_empty() {
+            return Err("request profile contains env, which is supported only by due run".into());
+        }
         if profile.schema.is_some() {
             return Err(
                 "request profile contains schema; resident answer schemas are unsupported".into(),

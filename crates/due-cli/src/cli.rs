@@ -143,6 +143,10 @@ pub struct RunCommand {
     #[arg(long, value_parser = access_parser(), help_heading = "Execution")]
     pub access: Option<Access>,
 
+    /// Pass a caller environment variable through the access filter. Repeat for more names.
+    #[arg(long, value_name = "NAME", help_heading = "Execution")]
+    pub env: Vec<String>,
+
     /// Child working directory; defaults to the caller's current directory.
     #[arg(short = 'C', long, value_name = "DIR", help_heading = "Execution")]
     pub cwd: Option<PathBuf>,
@@ -227,6 +231,7 @@ pub struct RunArgs {
     pub model: Option<String>,
     pub effort: Option<Effort>,
     pub access: Option<Access>,
+    pub env: Vec<String>,
     pub cwd: Option<PathBuf>,
     pub timeout: Option<Duration>,
     pub output: Output,
@@ -249,6 +254,7 @@ impl RunArgs {
         options.model = self.model.clone();
         options.effort = self.effort;
         options.access = self.access;
+        options.env = self.env.clone();
         options.cwd = self.cwd.clone();
         options.timeout = self.timeout;
         options.schema = self.schema.clone();

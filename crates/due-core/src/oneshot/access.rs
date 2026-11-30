@@ -1,11 +1,49 @@
-use std::{collections::BTreeMap, ffi::OsString, path::Path, process::Command};
+use std::{borrow::Cow, collections::BTreeMap, ffi::OsString, path::Path, process::Command};
 
+use due_session::redact::redact_str;
 use serde::Serialize;
 
 use crate::{
     Access, Provider,
-    result::{InvocationEnv, RunError},
+    result::{CloudAuthHint, InvocationEnv, RunError},
 };
+
+const CLAUDE_ENV_SET: &[(&str, &str)] = &[
+    ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1"),
+    ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
+    ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1"),
+];
+const CLAUDE_MODEL_ENV: &[&str] = &["ANTHROPIC_MODEL", "CLAUDE_CODE_EFFORT_LEVEL"];
+const TMUX_ENV: &[&str] = &["TMUX", "TMUX_PANE"];
+const CLOUD_AUTH: &[(&str, &[&str])] = &[
+    (
+        "CLAUDE_CODE_USE_BEDROCK",
+        &[
+            "AWS_ACCESS_KEY_ID",
+            "AWS_BEARER_TOKEN_BEDROCK",
+            "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+            "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+            "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+            "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+            "AWS_SECRET_ACCESS_KEY",
+            "AWS_SECURITY_TOKEN",
+            "AWS_SESSION_TOKEN",
+            "AWS_SHARED_CREDENTIALS_FILE",
+            "AWS_WEB_IDENTITY_TOKEN_FILE",
+        ],
+    ),
+    (
+        "CLAUDE_CODE_USE_VERTEX",
+        &[
+            "CLOUDSDK_AUTH_ACCESS_TOKEN",
+            "CLOUDSDK_AUTH_ACCESS_TOKEN_FILE",
+            "CLOUDSDK_AUTH_AUTHORIZATION_TOKEN_FILE",
+            "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+            "GOOGLE_OAUTH_ACCESS_TOKEN",
+        ],
+    ),
+];
 
 fn calling_session(name: &str) -> bool {
     matches!(
@@ -42,44 +80,198 @@ pub(super) struct ChildEnv {
     pub changes: InvocationEnv,
 }
 
+fn secret_name(name: &str) -> bool {
+    const PARTS: &[&str] = &[
+        "SECRET",
+        "PASSWORD",
+        "PASSWD",
+        "PASSPHRASE",
+        "CREDENTIAL",
+        "COOKIE",
+        "AUTH_CONFIG",
+        "WEBHOOK",
+        "API_KEY",
+        "APIKEY",
+        "ACCESS_KEY",
+        "PRIVATE_KEY",
+    ];
+    const SUFFIXES: &[&str] = &["_KEY", "_PASS", "_PWD", "_AUTH", "_PAT", "_DSN", "_SESSION"];
+    const SAFE_SUFFIXES: &[&str] = &["_FILE", "_PATH", "_DIR", "_TTL_MS"];
+    const SAFE_NAMES: &[&str] = &["PWD", "OLDPWD", "GOOGLE_APPLICATION_CREDENTIALS"];
+    const SAFE_TOKEN_ENDINGS: &[&str] = &["S", "IZER"];
+
+    let name = name.to_ascii_uppercase();
+    if SAFE_NAMES.contains(&name.as_str())
+        || SAFE_SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
+    {
+        return false;
+    }
+    name == "ANTHROPIC_CUSTOM_HEADERS"
+        || name.starts_with("OP_SESSION_")
+        || SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
+        || PARTS.iter().any(|part| name.contains(part))
+        || name.match_indices("TOKEN").any(|(index, part)| {
+            let rest = &name[index + part.len()..];
+            !SAFE_TOKEN_ENDINGS
+                .iter()
+                .any(|ending| rest.starts_with(ending))
+        })
+}
+
+fn url_has_password(value: &str) -> bool {
+    value.match_indices("://").any(|(index, delimiter)| {
+        let scheme = value[..index]
+            .rsplit(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '+' | '-' | '.')))
+            .next()
+            .unwrap_or_default();
+        if !scheme.starts_with(|ch: char| ch.is_ascii_alphabetic()) {
+            return false;
+        }
+        let authority = value[index + delimiter.len()..]
+            .split(|ch: char| {
+                ch.is_whitespace() || matches!(ch, '/' | '?' | '#' | '"' | '\'' | '<' | '>')
+            })
+            .next()
+            .unwrap_or_default();
+        authority.rsplit_once('@').is_some_and(|(userinfo, host)| {
+            !host.is_empty()
+                && userinfo
+                    .split_once(':')
+                    .is_some_and(|(_, password)| !password.is_empty())
+        })
+    })
+}
+
+fn provider_env(name: &str) -> Option<Provider> {
+    match name {
+        // Claude wrapper auth detection and the native CLI's gateway configuration.
+        "ANTHROPIC_API_KEY"
+        | "ANTHROPIC_AUTH_TOKEN"
+        | "ANTHROPIC_BASE_URL"
+        | "CLAUDE_CODE_OAUTH_TOKEN" => Some(Provider::Claude),
+        "OPENAI_BASE_URL" => Some(Provider::Codex),
+        name if codex_wrapper::auth::AUTH_ENV_VARS.contains(&name) => Some(Provider::Codex),
+        _ => None,
+    }
+}
+
+fn platform_name(name: &str) -> Cow<'_, str> {
+    if cfg!(windows) {
+        Cow::Owned(name.to_ascii_uppercase())
+    } else {
+        Cow::Borrowed(name)
+    }
+}
+
+/// Validate the names in a request to pass caller variables through the access policy.
+pub fn validate_env_names(names: &[String]) -> Result<(), RunError> {
+    for name in names {
+        if name.is_empty() || name.contains(['=', '\0']) {
+            return Err(RunError::invalid(
+                "expected a nonempty variable name without '=' or NUL",
+            ));
+        }
+        let name = platform_name(name);
+        if calling_session(&name) {
+            return Err(RunError::invalid(format!(
+                "{name:?} is a calling-session marker"
+            )));
+        }
+        if CLAUDE_ENV_SET.iter().any(|(key, _)| *key == name) {
+            return Err(RunError::invalid(format!(
+                "{name:?} is managed by Due for the child"
+            )));
+        }
+        if CLAUDE_MODEL_ENV.contains(&name.as_ref()) {
+            return Err(RunError::invalid(format!(
+                "{name:?} could override the selected Claude model or effort"
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn child_env(
     provider: Provider,
     parent: impl IntoIterator<Item = (OsString, OsString)>,
+    names: &[String],
+    interactive: bool,
 ) -> ChildEnv {
-    let mut set = BTreeMap::new();
+    let mut changes = InvocationEnv::default();
     if provider == Provider::Claude {
-        for name in [
-            "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS",
-            "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
-            "CLAUDE_CODE_DISABLE_CLAUDE_MDS",
-        ] {
-            set.insert(name.to_owned(), "1".to_owned());
-        }
+        changes.set.extend(
+            CLAUDE_ENV_SET
+                .iter()
+                .map(|&(name, value)| (name.to_owned(), value.to_owned())),
+        );
     }
     let mut vars = BTreeMap::new();
-    let mut removed = Vec::new();
+    let mut cloud_switches = Vec::new();
+    let mut not_set: BTreeMap<_, _> = names
+        .iter()
+        .map(|name| (platform_name(name), name))
+        .collect();
     for (key, value) in parent {
         let Ok(key) = key.into_string() else { continue };
-        if set.contains_key(&key) {
+        let name = platform_name(&key);
+        let requested = not_set.remove(name.as_ref()).is_some();
+        if changes.set.contains_key(name.as_ref()) {
             continue;
         }
-        if calling_session(&key)
-            || (provider == Provider::Claude
-                && matches!(key.as_str(), "ANTHROPIC_MODEL" | "CLAUDE_CODE_EFFORT_LEVEL"))
+        let Ok(value) = value.into_string() else {
+            changes.removed.push(key);
+            continue;
+        };
+        if provider == Provider::Claude
+            && let Some(&(switch, credentials)) =
+                CLOUD_AUTH.iter().find(|(switch, _)| *switch == name)
+            && matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
         {
-            removed.push(key);
-        } else if let Ok(value) = value.into_string() {
-            vars.insert(key, value);
-        } else {
-            removed.push(key);
+            cloud_switches.push((switch, credentials));
         }
+        if calling_session(&name)
+            || ((provider == Provider::Claude || interactive)
+                && CLAUDE_MODEL_ENV.contains(&name.as_ref()))
+            || (interactive && TMUX_ENV.contains(&name.as_ref()))
+            || (!requested && filtered(provider, &name, &value))
+        {
+            changes.removed.push(key);
+            continue;
+        }
+        if requested {
+            changes.passed.push(key.clone());
+        }
+        vars.insert(key, value);
     }
-    removed.sort_unstable();
-    vars.extend(set.clone());
-    ChildEnv {
-        vars,
-        changes: InvocationEnv { set, removed },
+    changes.removed.sort_unstable();
+    changes.passed.sort_unstable();
+    changes.not_set = not_set.into_values().cloned().collect();
+    changes.not_set.sort_unstable();
+    cloud_switches.sort_unstable_by_key(|(switch, _)| *switch);
+    changes.cloud_auth = cloud_switches
+        .into_iter()
+        .filter_map(|(switch, credentials)| {
+            let pass: Vec<_> = changes
+                .removed
+                .iter()
+                .filter(|name| credentials.contains(&platform_name(name).as_ref()))
+                .cloned()
+                .collect();
+            (!pass.is_empty()).then_some(CloudAuthHint { switch, pass })
+        })
+        .collect();
+    vars.extend(changes.set.clone());
+    ChildEnv { vars, changes }
+}
+
+fn filtered(provider: Provider, name: &str, value: &str) -> bool {
+    if let Some(owner) = provider_env(name) {
+        return owner != provider;
     }
+    secret_name(name) || url_has_password(value) || redact_str(value) != value
 }
 
 fn claude_directory_pattern(path: &str) -> Result<String, RunError> {
@@ -383,16 +575,26 @@ pub fn interactive_env(
     provider: Provider,
     parent: impl IntoIterator<Item = (OsString, OsString)>,
 ) -> BTreeMap<String, String> {
-    let mut vars = child_env(provider, parent).vars;
-    for name in [
-        "ANTHROPIC_MODEL",
-        "CLAUDE_CODE_EFFORT_LEVEL",
-        "TMUX",
-        "TMUX_PANE",
-    ] {
-        vars.remove(name);
+    child_env(provider, parent, &[], true).vars
+}
+
+/// Environment and names-only policy report for a new TUI with explicit pass-through names.
+pub fn interactive_env_with(
+    provider: Provider,
+    parent: impl IntoIterator<Item = (OsString, OsString)>,
+    names: &[String],
+) -> Result<(BTreeMap<String, String>, InvocationEnv), RunError> {
+    validate_env_names(names)?;
+    if let Some(name) = names
+        .iter()
+        .find(|name| TMUX_ENV.contains(&platform_name(name).as_ref()))
+    {
+        return Err(RunError::invalid(format!(
+            "{name:?} identifies the caller's tmux session"
+        )));
     }
-    vars
+    let ChildEnv { vars, changes } = child_env(provider, parent, names, true);
+    Ok((vars, changes))
 }
 
 #[cfg(test)]

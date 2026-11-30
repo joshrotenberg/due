@@ -2,8 +2,8 @@
 
 use std::{io, path::PathBuf};
 
-use due_core::oneshot::ResumeCheck;
-use serde::{Deserialize, Deserializer};
+use due_core::oneshot::{ResumeCheck, validate_env_names};
+use serde::{Deserialize, Deserializer, de};
 
 use crate::{
     cli::{RunArgs, RunCommand, parse_timeout},
@@ -24,6 +24,8 @@ pub(crate) struct Request {
     pub(crate) effort: Option<String>,
     #[serde(default, deserialize_with = "present_string")]
     pub(crate) access: Option<String>,
+    #[serde(default, deserialize_with = "env_names")]
+    pub(crate) env: Vec<String>,
     pub(crate) cwd: Option<PathBuf>,
     pub(crate) timeout: Option<String>,
     pub(crate) schema: Option<PathBuf>,
@@ -36,6 +38,14 @@ pub(crate) struct Request {
 
 fn present_string<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
     String::deserialize(deserializer).map(Some)
+}
+
+fn env_names<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    let names = Vec::deserialize(deserializer)
+        .map_err(|_| de::Error::custom("env must be an array of variable names"))?;
+    validate_env_names(&names)
+        .map_err(|error| de::Error::custom(format!("field env: {}", error.message)))?;
+    Ok(names)
 }
 
 fn read_request(input: &RunCommand) -> Result<Request, RunError> {
@@ -155,6 +165,11 @@ pub fn resolve(input: RunCommand) -> Result<RunArgs, RunError> {
         model,
         effort,
         access,
+        env: if input.env.is_empty() {
+            request.env
+        } else {
+            input.env
+        },
         cwd: input.cwd.or(request.cwd),
         timeout,
         output: input.output,
