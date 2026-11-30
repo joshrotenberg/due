@@ -75,6 +75,18 @@
       ],
       "description": "Null only when intake failed before resolving a provider."
     },
+    "access": {
+      "enum": ["read", "edit"],
+      "description": "Due access policy selected for the resolved run."
+    },
+    "net": {
+      "type": "boolean",
+      "description": "Whether the resolved run opted in to provider networking."
+    },
+    "net_note": {
+      "type": "string",
+      "description": "Provider-specific limits of the selected network policy, when applicable."
+    },
     "status": {
       "enum": [
         "succeeded",

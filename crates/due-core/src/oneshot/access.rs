@@ -15,6 +15,11 @@ const CLAUDE_ENV_SET: &[(&str, &str)] = &[
 ];
 const CLAUDE_MODEL_ENV: &[&str] = &["ANTHROPIC_MODEL", "CLAUDE_CODE_EFFORT_LEVEL"];
 const TMUX_ENV: &[&str] = &["TMUX", "TMUX_PANE"];
+
+fn caller_service(name: &str) -> bool {
+    TMUX_ENV.contains(&name) || name == "SSH_AUTH_SOCK"
+}
+
 const CLOUD_AUTH: &[(&str, &[&str])] = &[
     (
         "CLAUDE_CODE_USE_BEDROCK",
@@ -191,12 +196,32 @@ pub fn validate_env_names(names: &[String]) -> Result<(), RunError> {
     Ok(())
 }
 
+pub(super) fn validate_net_env_names(names: &[String]) -> Result<(), RunError> {
+    if let Some(name) = names
+        .iter()
+        .find(|name| caller_service(&platform_name(name)))
+    {
+        return Err(RunError::invalid(format!(
+            "{name:?} points to the caller's tmux session or SSH agent and cannot be passed with --net"
+        )));
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum EnvMode {
+    Run,
+    RunWithNet,
+    Pilot,
+}
+
 pub(super) fn child_env(
     provider: Provider,
     parent: impl IntoIterator<Item = (OsString, OsString)>,
     names: &[String],
-    interactive: bool,
+    mode: EnvMode,
 ) -> ChildEnv {
+    let interactive = mode == EnvMode::Pilot;
     let mut changes = InvocationEnv::default();
     if provider == Provider::Claude {
         changes.set.extend(
@@ -236,6 +261,7 @@ pub(super) fn child_env(
             || ((provider == Provider::Claude || interactive)
                 && CLAUDE_MODEL_ENV.contains(&name.as_ref()))
             || (interactive && TMUX_ENV.contains(&name.as_ref()))
+            || (mode == EnvMode::RunWithNet && caller_service(&name))
             || (!requested && filtered(provider, &name, &value))
         {
             changes.removed.push(key);
@@ -352,6 +378,10 @@ struct Sandbox {
 #[serde(rename_all = "camelCase")]
 struct Network {
     allowed_domains: [&'static str; 1],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    allow_unix_sockets: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    allow_local_binding: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -385,8 +415,8 @@ const GIT_DIRS: &[&str] = &[
     "--git-common-dir",
 ];
 
-pub(super) fn claude_args(mode: Access, cwd: &Path) -> Result<Vec<String>, RunError> {
-    claude_policy(mode, cwd, "dontAsk", true, false, &git_output)
+pub(super) fn claude_args(mode: Access, cwd: &Path, net: bool) -> Result<Vec<String>, RunError> {
+    claude_policy(mode, cwd, "dontAsk", true, net, &git_output)
 }
 
 fn git_output(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
@@ -427,14 +457,18 @@ fn claude_policy(
         format!("//private/tmp/claude-{uid}/-*"),
     ];
     deny_write.extend(git.iter().cloned());
+    let mut edit_temp = None;
     let allow_write = match mode {
         Access::Read => {
             deny_write.push(scope.clone());
             None
         }
-        Access::Edit => user_temp_dir()
-            .filter(|tmp| tmp.starts_with("/var/folders/"))
-            .map(|tmp| [format!("/{tmp}"), format!("//private{tmp}")]),
+        Access::Edit => {
+            edit_temp = user_temp_dir().filter(|tmp| tmp.starts_with("/var/folders/"));
+            edit_temp
+                .as_ref()
+                .map(|tmp| [format!("/{tmp}"), format!("//private{tmp}")])
+        }
     };
     let settings = Settings {
         disable_all_hooks: true,
@@ -448,8 +482,19 @@ fn claude_policy(
                 deny_write,
                 allow_write,
             },
-            network: net.then_some(Network {
+            network: net.then(|| Network {
                 allowed_domains: ["*"],
+                allow_unix_sockets: headless.then(|| {
+                    let mut paths = vec![
+                        cwd.to_string_lossy().into_owned(),
+                        format!("/tmp/claude-{uid}"),
+                    ];
+                    if let Some(tmp) = edit_temp {
+                        paths.push(tmp);
+                    }
+                    paths
+                }),
+                allow_local_binding: headless.then_some(true),
             }),
             enable_weaker_network_isolation: net.then_some(true),
         },
@@ -497,9 +542,25 @@ fn claude_policy(
     Ok(args)
 }
 
-pub(super) fn codex_args(mode: Option<Access>, native: &[String]) -> impl Iterator<Item = &str> {
-    let policy = mode.into_iter().flat_map(|mode| {
-        codex_policy(mode, false).into_iter().chain([
+const CODEX_READ_NET: &[&str] = &[
+    "-c",
+    r#"default_permissions="pilot-net""#,
+    "-c",
+    r#"permissions.pilot-net={extends=":read-only",network={enabled=true}}"#,
+];
+
+pub(super) fn codex_args(
+    mode: Option<Access>,
+    net: bool,
+    native: &[String],
+) -> impl Iterator<Item = &str> {
+    let policy = mode.into_iter().flat_map(move |mode| {
+        let sandbox = if net && mode == Access::Read {
+            CODEX_READ_NET
+        } else {
+            codex_sandbox(mode)
+        };
+        codex_policy(mode, net, sandbox).chain([
             "--ignore-user-config",
             "--ignore-rules",
             "--skip-git-repo-check",
@@ -513,11 +574,18 @@ pub(super) fn codex_args(mode: Option<Access>, native: &[String]) -> impl Iterat
     )
 }
 
-fn codex_policy(mode: Access, net: bool) -> [&'static str; 20] {
-    let sandbox = match mode {
-        Access::Read => r#"sandbox_mode="read-only""#,
-        Access::Edit => r#"sandbox_mode="workspace-write""#,
-    };
+fn codex_sandbox(mode: Access) -> &'static [&'static str] {
+    match mode {
+        Access::Read => &["-c", r#"sandbox_mode="read-only""#],
+        Access::Edit => &["-c", r#"sandbox_mode="workspace-write""#],
+    }
+}
+
+fn codex_policy<'a>(
+    mode: Access,
+    net: bool,
+    sandbox: &'a [&'a str],
+) -> impl Iterator<Item = &'a str> {
     let network = if net && mode == Access::Edit {
         "sandbox_workspace_write.network_access=true"
     } else {
@@ -534,8 +602,10 @@ fn codex_policy(mode: Access, net: bool) -> [&'static str; 20] {
         "multi_agent",
         "-c",
         r#"approval_policy="never""#,
-        "-c",
-        sandbox,
+    ]
+    .into_iter()
+    .chain(sandbox.iter().copied())
+    .chain([
         "-c",
         network,
         "-c",
@@ -544,30 +614,35 @@ fn codex_policy(mode: Access, net: bool) -> [&'static str; 20] {
         "allow_login_shell=false",
         "-c",
         "project_doc_max_bytes=0",
-    ]
+    ])
 }
 
 /// Codex access policy for a TUI. The interactive CLI has no flags to
 /// ignore user configuration or allow rules. A matching allow rule can run
 /// a command outside the sandbox.
 pub fn interactive_codex_args(mode: Access, net: bool) -> Vec<String> {
-    let mut args: Vec<_> = codex_policy(mode, net)
-        .into_iter()
+    let (sandbox, profile) = if net && mode == Access::Read {
+        // Codex rejects a legacy sandbox selector alongside default_permissions.
+        (&[][..], CODEX_READ_NET)
+    } else {
+        (codex_sandbox(mode), &[][..])
+    };
+    codex_policy(mode, net, sandbox)
+        .chain(profile.iter().copied())
         .map(str::to_owned)
-        .collect();
-    if net && mode == Access::Read {
-        // Keep sandbox_mode so a CLI that prioritizes it keeps read-only access.
-        args.extend(
-            [
-                "-c",
-                r#"default_permissions="pilot-net""#,
-                "-c",
-                r#"permissions.pilot-net={extends=":read-only",network={enabled=true}}"#,
-            ]
-            .map(str::to_owned),
-        );
+        .collect()
+}
+
+pub(super) fn net_note(provider: Provider, mode: Access) -> Option<&'static str> {
+    match (provider, mode) {
+        (Provider::Claude, _) => Some(
+            "Claude uses its sandbox proxy. Its macOS settings request scoped Unix sockets and access to any localhost service. Native settings indicate that Linux and WSL2 ignore the Unix socket path list and keep local ports in the sandbox network namespace. These capabilities have no live sandbox verification.",
+        ),
+        (Provider::Codex, Access::Read) => Some(
+            "Codex read networking is unverified. The profile uses network.enabled=true. Due could not confirm that it enables outbound access, scoped Unix sockets, or local port binding.",
+        ),
+        (Provider::Codex, Access::Edit) => None,
     }
-    args
 }
 
 /// Environment for a new TUI and its tmux server.
@@ -575,7 +650,7 @@ pub fn interactive_env(
     provider: Provider,
     parent: impl IntoIterator<Item = (OsString, OsString)>,
 ) -> BTreeMap<String, String> {
-    child_env(provider, parent, &[], true).vars
+    child_env(provider, parent, &[], EnvMode::Pilot).vars
 }
 
 /// Environment and names-only policy report for a new TUI with explicit pass-through names.
@@ -593,7 +668,7 @@ pub fn interactive_env_with(
             "{name:?} identifies the caller's tmux session"
         )));
     }
-    let ChildEnv { vars, changes } = child_env(provider, parent, names, true);
+    let ChildEnv { vars, changes } = child_env(provider, parent, names, EnvMode::Pilot);
     Ok((vars, changes))
 }
 

@@ -244,6 +244,23 @@ fn resident_profiles_reject_run_access_before_launch() {
 }
 
 #[test]
+fn resident_profiles_reject_net_before_launch() {
+    let mut client = Client::new(false);
+    let request = profile(
+        &client,
+        json!({"schema_version":1, "provider":"codex", "net":true}),
+    );
+    let reply = client.call("session.open", options(&client, &request));
+    assert_eq!(reply["error"]["code"], -32602);
+    assert_eq!(
+        reply["error"]["message"],
+        "Invalid params: request profile contains net, which is supported only by due run"
+    );
+    assert!(!client.dir.path().join("pid").exists());
+    client.eof();
+}
+
+#[test]
 fn unsupported_policy_and_provider_switch_fail_without_dropping_options() {
     for (provider, arguments) in [
         ("claude", json!(["--permission-prompt-tool", "other"])),

@@ -24,115 +24,10 @@ pub struct RecallArgs {
 enum Command {
     /// Search across every session with full text, FTS5, or a regex.
     #[command(after_long_help = crate::help::recall(crate::help::RECALL_SEARCH))]
-    Search {
-        /// Words and phrases to find.
-        #[arg(
-            long_help = "Search for all words and quoted phrases. Use --fts or --regex to \
-            switch syntax."
-        )]
-        query: String,
-
-        /// Use FTS5 query syntax.
-        #[arg(long_help = "Interpret the input as an FTS5 expression. For example, \
-            `due recall search --fts 'error AND retry'` requires both terms.")]
-        #[arg(long, conflicts_with = "regex")]
-        fts: bool,
-
-        /// Use a regular expression.
-        #[arg(long_help = "Interpret the query as a case-insensitive regular expression.")]
-        #[arg(long)]
-        regex: bool,
-
-        /// Filter by provider.
-        #[arg(long_help = "Restrict results to Claude Code or Codex.")]
-        #[arg(long)]
-        provider: Option<Provider>,
-
-        /// Filter by project path.
-        #[arg(long_help = "Find project paths containing this text, ignoring ASCII case.")]
-        #[arg(long)]
-        project: Option<String>,
-
-        /// Filter by session origin.
-        #[arg(
-            long_help = "Filter sessions by origin. Select cli, claude-desktop, sdk-cli, exec or vscode."
-        )]
-        #[arg(long)]
-        origin: Option<String>,
-
-        /// Include subagent sessions.
-        #[arg(
-            long_help = "Include sessions started by another session. Set =false to hide them. \
-            Omitted uses DUE_RECALL_INCLUDE_SUBAGENTS, hidden by default."
-        )]
-        #[arg(long, value_name = "BOOL", num_args = 0..=1, require_equals = true, default_missing_value = "true", hide_possible_values = true)]
-        include_subagents: Option<bool>,
-
-        /// Include active sessions.
-        #[arg(
-            long_help = "Include sessions written within DUE_RECALL_ACTIVE_WINDOW_S. Set =false \
-            to hide them. Omitted uses DUE_RECALL_INCLUDE_ACTIVE, hidden by default."
-        )]
-        #[arg(long, value_name = "BOOL", num_args = 0..=1, require_equals = true, default_missing_value = "true", hide_possible_values = true)]
-        include_active: Option<bool>,
-
-        /// Include automated sessions.
-        #[arg(
-            long_help = "Include claude -p and codex exec sessions. Set =false to hide them. \
-            Omitted uses DUE_RECALL_INCLUDE_AUTOMATED, hidden by default."
-        )]
-        #[arg(long, value_name = "BOOL", num_args = 0..=1, require_equals = true, default_missing_value = "true", hide_possible_values = true)]
-        include_automated: Option<bool>,
-
-        /// Exclude a session ID.
-        #[arg(long_help = "Leave out this session ID, for example the current conversation.")]
-        #[arg(long, value_name = "ID")]
-        exclude_session: Option<String>,
-
-        /// Earliest last-activity time.
-        #[arg(
-            long_help = "Include sessions last written at or after an RFC 3339 time (Z or numeric \
-            offset), a UTC date such as 2026-10-01, or a duration such as 2d."
-        )]
-        #[arg(long)]
-        since: Option<String>,
-
-        /// Latest last-activity time.
-        #[arg(
-            long_help = "Include sessions last written before this time. Accepts the same forms \
-            as --since."
-        )]
-        #[arg(long)]
-        until: Option<String>,
-
-        /// Maximum results.
-        #[arg(long_help = "Limit the number of sessions on this page.")]
-        #[arg(long)]
-        limit: Option<usize>,
-
-        /// Results to skip.
-        #[arg(long_help = "Skip this many matching sessions. Use next_offset to continue.")]
-        #[arg(long, default_value_t = 0)]
-        offset: usize,
-
-        /// Filter by archived status.
-        #[arg(
-            long_help = "Filter by whether a session is in the Codex archived root. Set true to \
-            show only archived sessions. Set false to exclude them."
-        )]
-        #[arg(long, hide_possible_values = true)]
-        archived: Option<bool>,
-
-        /// Matches per session.
-        #[arg(long_help = "Limit the number of matching records shown per session.")]
-        #[arg(long)]
-        per_session: Option<usize>,
-
-        /// Sort by last activity.
-        #[arg(long_help = "Order matches newest first instead of by relevance.")]
-        #[arg(long)]
-        recent: bool,
-    },
+    Search(SearchArgs),
+    /// Find where something was said, with each match's turn.
+    #[command(after_long_help = crate::help::recall(crate::help::RECALL_FIND))]
+    Find(SearchArgs),
     /// Sessions newest first.
     #[command(after_long_help = crate::help::recall(crate::help::RECALL_LIST))]
     List {
@@ -289,6 +184,145 @@ enum Command {
         #[command(subcommand)]
         event: HookCommand,
     },
+}
+
+#[derive(Debug, Args)]
+struct SearchArgs {
+    /// Words and phrases to find.
+    #[arg(
+        long_help = "Search for all words and quoted phrases. Use --fts or --regex to \
+        switch syntax."
+    )]
+    query: String,
+
+    /// Use FTS5 query syntax.
+    #[arg(long_help = "Interpret the input as an FTS5 expression. For example, \
+        `due recall search --fts 'error AND retry'` requires both terms.")]
+    #[arg(long, conflicts_with = "regex")]
+    fts: bool,
+
+    /// Use a regular expression.
+    #[arg(long_help = "Interpret the query as a case-insensitive regular expression.")]
+    #[arg(long)]
+    regex: bool,
+
+    /// Filter by provider.
+    #[arg(long_help = "Restrict results to Claude Code or Codex.")]
+    #[arg(long)]
+    provider: Option<Provider>,
+
+    /// Filter by project path.
+    #[arg(long_help = "Find project paths containing this text, ignoring ASCII case.")]
+    #[arg(long)]
+    project: Option<String>,
+
+    /// Filter by session origin.
+    #[arg(
+        long_help = "Filter sessions by origin. Select cli, claude-desktop, sdk-cli, exec or vscode."
+    )]
+    #[arg(long)]
+    origin: Option<String>,
+
+    /// Include subagent sessions.
+    #[arg(
+        long_help = "Include sessions started by another session. Set =false to hide them. \
+        Omitted uses DUE_RECALL_INCLUDE_SUBAGENTS, hidden by default."
+    )]
+    #[arg(long, value_name = "BOOL", num_args = 0..=1, require_equals = true, default_missing_value = "true", hide_possible_values = true)]
+    include_subagents: Option<bool>,
+
+    /// Include active sessions.
+    #[arg(
+        long_help = "Include sessions written within DUE_RECALL_ACTIVE_WINDOW_S. Set =false \
+        to hide them. Omitted uses DUE_RECALL_INCLUDE_ACTIVE, hidden by default."
+    )]
+    #[arg(long, value_name = "BOOL", num_args = 0..=1, require_equals = true, default_missing_value = "true", hide_possible_values = true)]
+    include_active: Option<bool>,
+
+    /// Include automated sessions.
+    #[arg(
+        long_help = "Include claude -p and codex exec sessions. Set =false to hide them. \
+        Omitted uses DUE_RECALL_INCLUDE_AUTOMATED, hidden by default."
+    )]
+    #[arg(long, value_name = "BOOL", num_args = 0..=1, require_equals = true, default_missing_value = "true", hide_possible_values = true)]
+    include_automated: Option<bool>,
+
+    /// Exclude a session ID.
+    #[arg(long_help = "Leave out this session ID, for example the current conversation.")]
+    #[arg(long, value_name = "ID")]
+    exclude_session: Option<String>,
+
+    /// Earliest last-activity time.
+    #[arg(
+        long_help = "Include sessions last written at or after an RFC 3339 time (Z or numeric \
+        offset), a UTC date such as 2026-10-01, or a duration such as 2d."
+    )]
+    #[arg(long)]
+    since: Option<String>,
+
+    /// Latest last-activity time.
+    #[arg(
+        long_help = "Include sessions last written before this time. Accepts the same forms \
+        as --since."
+    )]
+    #[arg(long)]
+    until: Option<String>,
+
+    /// Maximum results.
+    #[arg(long_help = "Limit the number of sessions on this page.")]
+    #[arg(long)]
+    limit: Option<usize>,
+
+    /// Results to skip.
+    #[arg(long_help = "Skip this many matching sessions. Use next_offset to continue.")]
+    #[arg(long, default_value_t = 0)]
+    offset: usize,
+
+    /// Filter by archived status.
+    #[arg(
+        long_help = "Filter by whether a session is in the Codex archived root. Set true to \
+        show only archived sessions. Set false to exclude them."
+    )]
+    #[arg(long, hide_possible_values = true)]
+    archived: Option<bool>,
+
+    /// Matches per session.
+    #[arg(long_help = "Limit the number of matching records shown per session.")]
+    #[arg(long)]
+    per_session: Option<usize>,
+
+    /// Sort by last activity.
+    #[arg(long_help = "Order matches newest first instead of by relevance.")]
+    #[arg(long)]
+    recent: bool,
+}
+
+impl From<SearchArgs> for SearchOpts {
+    fn from(args: SearchArgs) -> Self {
+        Self {
+            query: args.query,
+            fts: args.fts,
+            regex: args.regex,
+            provider: args.provider,
+            project: args.project,
+            origin: args.origin,
+            include_subagents: args.include_subagents,
+            include_active: args.include_active,
+            include_automated: args.include_automated,
+            exclude_session: args.exclude_session,
+            since: args.since,
+            until: args.until,
+            limit: args.limit,
+            offset: args.offset,
+            archived: args.archived,
+            per_session: args.per_session,
+            order: if args.recent {
+                Order::Recent
+            } else {
+                Order::Relevance
+            },
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -503,53 +537,14 @@ fn run(args: RecallArgs) -> ExitCode {
             Ok(t) => output.print(&t),
             Err(e) => output.session_failure(e),
         },
-        Command::Search {
-            query,
-            fts,
-            regex,
-            provider,
-            project,
-            origin,
-            include_subagents,
-            include_active,
-            include_automated,
-            exclude_session,
-            since,
-            until,
-            limit,
-            offset,
-            archived,
-            per_session,
-            recent,
-        } => {
-            let opts = SearchOpts {
-                query,
-                fts,
-                regex,
-                provider,
-                project,
-                origin,
-                include_subagents,
-                include_active,
-                include_automated,
-                exclude_session,
-                since,
-                until,
-                limit,
-                offset,
-                archived,
-                per_session,
-                order: if recent {
-                    Order::Recent
-                } else {
-                    Order::Relevance
-                },
-            };
-            match sessions::search(&ctx, &opts) {
-                Ok(r) => output.print(&r),
-                Err(e) => output.session_failure(e),
-            }
-        }
+        Command::Search(search) => match sessions::search(&ctx, &search.into()) {
+            Ok(r) => output.print(&r),
+            Err(e) => output.session_failure(e),
+        },
+        Command::Find(search) => match sessions::find(&ctx, &search.into()) {
+            Ok(r) => output.print(&r),
+            Err(e) => output.session_failure(e),
+        },
         Command::Index { rebuild } => match sessions::reindex(&ctx, rebuild) {
             Ok(r) => match sessions::index_status(&ctx) {
                 Ok(index) => output.print(&json!({ "refresh": r, "index": index })),

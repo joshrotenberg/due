@@ -280,6 +280,14 @@ pub struct RunCommand {
     #[arg(long, value_parser = access_parser(), help_heading = "Execution")]
     pub access: Option<Access>,
 
+    /// Allow networking under an access mode.
+    #[arg(
+        long_help = "Allow command networking and local sockets under an access mode. \
+        Provider limits apply. See ACCESS below."
+    )]
+    #[arg(long, help_heading = "Execution")]
+    pub net: bool,
+
     /// Pass an environment variable.
     #[arg(
         long_help = "Pass a caller variable through the access filter. An access policy is \
@@ -424,6 +432,7 @@ pub struct RunArgs {
     pub model: Option<String>,
     pub effort: Option<Effort>,
     pub access: Option<Access>,
+    pub net: bool,
     pub env: Vec<String>,
     pub cwd: Option<PathBuf>,
     pub timeout: Option<Duration>,
@@ -447,6 +456,7 @@ impl RunArgs {
         options.model = self.model.clone();
         options.effort = self.effort;
         options.access = self.access;
+        options.net = self.net;
         options.env = self.env.clone();
         options.cwd = self.cwd.clone();
         options.timeout = self.timeout;
