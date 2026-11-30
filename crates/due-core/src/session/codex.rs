@@ -289,6 +289,9 @@ impl Backend {
             .timeout(CONTROL_TIMEOUT)
             .termination_grace(Duration::from_secs(5))
             .output_limit(MAX_OUTPUT);
+        for name in crate::environment::session_markers(std::env::vars_os()) {
+            builder = builder.env_remove(name);
+        }
         if let Some(binary) = &options.binary {
             builder = builder.binary(binary);
         }

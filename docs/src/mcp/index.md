@@ -17,6 +17,11 @@ and tool arguments.
 | `recall_find` | Locate where something was said. Takes the same inputs as `recall_search` and adds turn numbers. |
 | `recall_sessions` | Browse sessions or read metadata, transcript pages or text using `action=list`, `show`, `transcript`, or `text`. |
 
+Both `run` and `spawn` remove the calling-session markers and host integration
+variables listed in `crates/due-core/src/environment.rs`. With `access: inherit`,
+`run` passes all other server variables through. Resident workers inherit those
+variables too. The `spawn` result has no `env` field to report the removed names.
+
 With `--profiles`, `spawn` selects a
 [named worker](../generated/guides/mcp.md#named-worker-profiles) from the catalog.
 Profile mode serves the nine resident tools. Neither the `session_*` nor the

@@ -235,6 +235,9 @@ fn fake_provider(directory: &Path) -> std::path::PathBuf {
         &executable,
         r#"#!/bin/sh
 export DUE_SESSION_FIXTURE_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
+if [ -f "$DUE_SESSION_FIXTURE_DIR/capture-names" ]; then
+    /bin/bash -c 'compgen -e' > "$DUE_SESSION_FIXTURE_DIR/variable-names"
+fi
 exec /bin/bash "$DUE_SESSION_FIXTURE_DIR/native" "$@"
 "#,
     )
@@ -429,7 +432,60 @@ async fn new_tools_advertise_their_input_schemas() {
 }
 
 #[tokio::test]
-async fn run_read_access_filters_caller_environment_and_reports_removed_names() {
+async fn resident_workers_inherit_only_non_marker_variables() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    let mut peer = Peer::start_with(root, None, |command| {
+        command
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", root)
+            .env("TMPDIR", root)
+            .env("DUE_MCP_CLAUDE_BINARY", root.join("claude/provider"))
+            .env("DUE_MCP_CODEX_BINARY", root.join("codex/provider"))
+            .env("RAW_SETTING", OsStr::from_bytes(b"\xff"))
+            .env("CLAUDE_CODE_CUSTOM_BRIDGE_URL", "fixture-marker")
+            .env("CLAUDE_CODE_TERMINAL_MCP_TOOLS", "fixture-switch")
+            .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
+            .env("CODEX_THREAD_ID", "fixture-marker")
+            .env("CUSTOM_TOKEN", "fixture-token")
+            .env("TMUX_PANE", "fixture-pane");
+    });
+    peer.initialize().await;
+    for provider in ["claude", "codex"] {
+        fs::write(root.join(provider).join("capture-names"), []).unwrap();
+        let started = peer
+            .tool("spawn", json!({"provider":provider,"prompt":"first"}))
+            .await;
+        let done = peer
+            .tool("wait", json!({"runs":[started["run"]],"timeout_ms":10000}))
+            .await;
+        assert_eq!(done["runs"][0]["result"]["text"], "turn 1", "{done}");
+        let names = fs::read_to_string(root.join(provider).join("variable-names")).unwrap();
+        for absent in [
+            "CLAUDE_CODE_CUSTOM_BRIDGE_URL",
+            "CODEX_THREAD_ID",
+            "CLAUDE_CODE_TERMINAL_MCP_TOOLS",
+        ] {
+            assert!(!names.lines().any(|name| name == absent));
+        }
+        for kept in [
+            "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+            "CUSTOM_TOKEN",
+            "TMUX_PANE",
+            "RAW_SETTING",
+        ] {
+            assert!(names.lines().any(|name| name == kept));
+        }
+        peer.tool("release_session", json!({"session":started["session"]}))
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn run_reports_removed_names_for_read_and_inherit_access() {
     let workspace = tempfile::tempdir().unwrap();
     let root = workspace.path();
     let binary = root.join("fixture-provider");
@@ -440,6 +496,8 @@ async fn run_read_access_filters_caller_environment_and_reports_removed_names() 
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
             .env("TMPDIR", root)
+            .env("HOME", root)
+            .env("CODEX_SESSION_ID", "fixture-session")
             .env("DUE_MCP_CLAUDE_BINARY", &binary)
             .env("DUE_TEST_DIR", root)
             .env("DUE_TEST_PROVIDER", "claude")
@@ -461,7 +519,11 @@ async fn run_read_access_filters_caller_environment_and_reports_removed_names() 
     assert_eq!(result["status"], "succeeded");
     assert_eq!(
         result["env"]["removed"],
-        json!(["AWS_BEARER_TOKEN_BEDROCK", "DATABASE_URL"])
+        json!([
+            "AWS_BEARER_TOKEN_BEDROCK",
+            "CODEX_SESSION_ID",
+            "DATABASE_URL"
+        ])
     );
     assert_eq!(
         result["env"]["cloud_auth"],
@@ -469,11 +531,30 @@ async fn run_read_access_filters_caller_environment_and_reports_removed_names() 
     );
     let names = fs::read_to_string(root.join("variable-names")).unwrap();
     assert!(names.lines().any(|name| name == "MAX_THINKING_TOKENS"));
-    for absent in ["DATABASE_URL", "AWS_BEARER_TOKEN_BEDROCK"] {
+    for absent in [
+        "DATABASE_URL",
+        "AWS_BEARER_TOKEN_BEDROCK",
+        "CODEX_SESSION_ID",
+    ] {
         assert!(!names.lines().any(|name| name == absent));
     }
     for value in ["fixture-password", "fixture-cloud-token"] {
         assert!(!response.to_string().contains(value));
+    }
+
+    let response = peer.call("tools/call", json!({
+        "name":"run", "arguments":{"provider":"claude","prompt":"Do one turn.","access":"inherit"}
+    })).await;
+    let result = &response["structuredContent"];
+    assert_eq!(result["status"], "succeeded");
+    assert_eq!(
+        result["env"],
+        json!({"set":{}, "removed":["CODEX_SESSION_ID"]})
+    );
+    let names = fs::read_to_string(root.join("variable-names")).unwrap();
+    assert!(!names.lines().any(|name| name == "CODEX_SESSION_ID"));
+    for kept in ["DATABASE_URL", "AWS_BEARER_TOKEN_BEDROCK"] {
+        assert!(names.lines().any(|name| name == kept));
     }
 }
 

@@ -294,7 +294,7 @@
           "description": "Removed credential names for enabled Claude cloud sign-in switches. Omitted when empty."
         }
       },
-      "description": "Environment changes for an access policy. Caller variables are reported by name only."
+      "description": "Environment changes for a one-shot run or dry run, including names removed without an access policy. Caller variables are reported by name only."
     },
     "usage": {
       "type": "object",

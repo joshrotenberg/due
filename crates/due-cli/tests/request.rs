@@ -992,6 +992,53 @@ fn access_is_validated_after_overlay_and_reported_in_the_plan() {
 }
 
 #[test]
+fn no_access_removes_only_calling_session_markers() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let script = r#"#!/bin/sh
+[ "$RAW_SETTING" = "$(printf '\377')" ] || exit 1
+"#
+    .to_owned()
+        + include_str!("fixtures/fake-agent.sh");
+    for provider in ["claude", "codex"] {
+        let fixture = Fixture::with_script(provider, script.as_bytes());
+        let mut command = fixture.command("capture_environment");
+        command
+            .args(["--provider", provider, "-p", "test", "--output", "json"])
+            .env("HOME", fixture.root.path())
+            .env("CLAUDE_CODE_CUSTOM_BRIDGE", "fixture-marker-value")
+            .env("CODEX_SANDBOX", "fixture-marker-value")
+            .env(
+                "CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH",
+                "fixture-marker-value",
+            )
+            .env("CLAUDE_EFFORT", "fixture-effort")
+            .env("USER_TOKEN", "ordinary")
+            .env("RAW_SETTING", OsStr::from_bytes(b"\xff"));
+        let output = run(&mut command);
+        let executed = result(&output, 0, "succeeded");
+        let names = String::from_utf8(fixture.capture("variable-names")).unwrap();
+        for kept in ["RAW_SETTING", "USER_TOKEN"] {
+            assert!(names.lines().any(|name| name == kept));
+        }
+        let markers = [
+            "CLAUDE_CODE_CUSTOM_BRIDGE",
+            "CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH",
+            "CLAUDE_EFFORT",
+            "CODEX_SANDBOX",
+        ];
+        for removed in markers {
+            assert!(!names.lines().any(|name| name == removed));
+        }
+        let report = json!({"set": {}, "removed": markers});
+        assert_eq!(executed["env"], report);
+        let planned = result(&run(command.arg("--dry-run")), 0, "planned");
+        assert_eq!(planned["env"], report);
+        assert_eq!(planned["invocation"]["env"], report);
+    }
+}
+
+#[test]
 fn spawned_children_receive_the_planned_environment() {
     let script = r#"#!/bin/sh
 printf '%s\n' "${CODEX_THREAD_ID-unset}" "${ANTHROPIC_MODEL-unset}" "${CLAUDE_CODE_DISABLE_AUTO_MEMORY-unset}" > "$DUE_TEST_DIR/environment"
@@ -1014,7 +1061,7 @@ printf '%s\n' "${CODEX_THREAD_ID-unset}" "${ANTHROPIC_MODEL-unset}" "${CLAUDE_CO
                 }
                 result(&run(&mut command), 0, "succeeded");
                 let expected = match (access, provider) {
-                    (false, _) => "parent\nmodel\n0\n",
+                    (false, _) => "unset\nmodel\n0\n",
                     (true, "claude") => "unset\nunset\n1\n",
                     _ => "unset\nmodel\n0\n",
                 };
@@ -1569,6 +1616,10 @@ fn invalid_environment_requests_stop_before_launch_or_tracing() {
                 "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
             ][..],
             "managed by Due",
+        ),
+        (
+            &["--access", "read", "--env", "CLAUDE_EFFORT"][..],
+            "could override the selected Claude model or effort",
         ),
         (
             &["--access", "read", "--env", "ANTHROPIC_MODEL"][..],

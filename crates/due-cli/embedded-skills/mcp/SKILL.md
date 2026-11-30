@@ -108,10 +108,13 @@ calling-session markers and secret-looking names and values from the server
 environment. The selected provider's sign-in and endpoint variables skip value
 checks and can be exposed to commands. The tool rejects `env` and has no `net`
 input. Clients cannot enable command networking under `read` or `edit`.
-With `inherit`, or with a resident worker started by `spawn`, the provider
-gets the server's whole environment. This also applies to the caller's
-environment in `due run` when `--access` is omitted. Rejecting `env` on the tool
-does not change those inheritance paths.
+Every worker removes calling-session markers and host integration variables,
+including session IDs, messaging channels and SDK switches. The full list and
+matching rules are in `crates/due-core/src/environment.rs`. MCP `run` with
+`inherit` and resident workers started by `spawn` inherit all other server
+variables. The same rule applies to `due run` without `--access`. The `spawn`
+result has no `env` field to report the removed names. Resident workers use
+native settings for memory, background tasks, MCP servers and plugins.
 
 When upgrading, account for tokens that earlier MCP `run` calls inherited.
 The default `read` access now filters secret-looking names and values.

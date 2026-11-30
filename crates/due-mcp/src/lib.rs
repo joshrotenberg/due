@@ -208,7 +208,7 @@ fn router(app: Arc<App>) -> McpRouter {
         .instructions(instructions)
         .tool(
             ToolBuilder::new("spawn")
-                .description(format!("Start a worker in the server's working directory using {selector}."))
+                .description(format!("Start a worker in the server's working directory using {selector}. Due removes the calling-session markers and host integration variables listed in crates/due-core/src/environment.rs. The spawn result has no env field to report the removed names."))
                 .input_schema(spawn_schema)
                 .extractor_handler(app.clone(), |State(app): State<Arc<App>>, Json(input): Json<Spawn>| async move {
                     let worker = match app.select_worker(&input) {

@@ -1,10 +1,11 @@
-use std::{borrow::Cow, collections::BTreeMap, ffi::OsString, path::Path, process::Command};
+use std::{collections::BTreeMap, ffi::OsString, path::Path, process::Command};
 
 use due_session::redact::redact_str;
 use serde::Serialize;
 
 use crate::{
     Access, Provider,
+    environment::{CLAUDE_EFFORT, calling_session, platform_name},
     result::{CloudAuthHint, InvocationEnv, RunError},
 };
 
@@ -13,7 +14,7 @@ const CLAUDE_ENV_SET: &[(&str, &str)] = &[
     ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"),
     ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1"),
 ];
-const CLAUDE_MODEL_ENV: &[&str] = &["ANTHROPIC_MODEL", "CLAUDE_CODE_EFFORT_LEVEL"];
+const CLAUDE_MODEL_ENV: &[&str] = &["ANTHROPIC_MODEL", "CLAUDE_CODE_EFFORT_LEVEL", CLAUDE_EFFORT];
 const TMUX_ENV: &[&str] = &["TMUX", "TMUX_PANE"];
 
 fn caller_service(name: &str) -> bool {
@@ -49,36 +50,6 @@ const CLOUD_AUTH: &[(&str, &[&str])] = &[
         ],
     ),
 ];
-
-fn calling_session(name: &str) -> bool {
-    matches!(
-        name,
-        "AI_AGENT"
-            | "CLAUDECODE"
-            | "CLAUDE_CODE_CHILD_SESSION"
-            | "CLAUDE_CODE_ENTRYPOINT"
-            | "CLAUDE_CODE_EXECPATH"
-            | "CLAUDE_CODE_SESSION_ATTENDED"
-            | "CLAUDE_CODE_SESSION_ID"
-            | "CLAUDE_EFFORT"
-            | "CLAUDE_PID"
-            | "CLAUDE_CODE_MESSAGING_SOCKET"
-            | "CODEX_SANDBOX"
-            | "CODEX_SANDBOX_NETWORK_DISABLED"
-            | "CODEX_SESSION_ID"
-            | "CODEX_THREAD_ID"
-            | "CODEX_TOOL_CALL_ID"
-            | "CODEX_CI"
-            | "CODEX_VERSION"
-    ) || (name.starts_with("CLAUDE_CODE_")
-        && (["SESSION", "MESSAGING", "BRIDGE"]
-            .iter()
-            .any(|part| name.contains(part))
-            || name.split('_').any(|part| part == "SSE")
-            || ["_PORT", "_SOCKET", "_PID"]
-                .iter()
-                .any(|suffix| name.ends_with(suffix))))
-}
 
 pub(super) struct ChildEnv {
     pub vars: BTreeMap<String, String>,
@@ -160,14 +131,6 @@ fn provider_env(name: &str) -> Option<Provider> {
     }
 }
 
-fn platform_name(name: &str) -> Cow<'_, str> {
-    if cfg!(windows) {
-        Cow::Owned(name.to_ascii_uppercase())
-    } else {
-        Cow::Borrowed(name)
-    }
-}
-
 /// Validate the names in a request to pass caller variables through the access policy.
 pub fn validate_env_names(names: &[String]) -> Result<(), RunError> {
     for name in names {
@@ -177,6 +140,11 @@ pub fn validate_env_names(names: &[String]) -> Result<(), RunError> {
             ));
         }
         let name = platform_name(name);
+        if CLAUDE_MODEL_ENV.contains(&name.as_ref()) {
+            return Err(RunError::invalid(format!(
+                "{name:?} could override the selected Claude model or effort"
+            )));
+        }
         if calling_session(&name) {
             return Err(RunError::invalid(format!(
                 "{name:?} is a calling-session marker"
@@ -185,11 +153,6 @@ pub fn validate_env_names(names: &[String]) -> Result<(), RunError> {
         if CLAUDE_ENV_SET.iter().any(|(key, _)| *key == name) {
             return Err(RunError::invalid(format!(
                 "{name:?} is managed by Due for the child"
-            )));
-        }
-        if CLAUDE_MODEL_ENV.contains(&name.as_ref()) {
-            return Err(RunError::invalid(format!(
-                "{name:?} could override the selected Claude model or effort"
             )));
         }
     }
