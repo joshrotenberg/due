@@ -27,6 +27,25 @@ With `--profiles`, `spawn` selects a
 Profile mode serves the nine resident tools. Neither the `session_*` nor the
 `recall_*` tools or Recall resources are available in this mode.
 
+For both direct calls and MCP tasks, `run` defaults to 30 minutes
+(1800000 ms) and caps larger requests at 4 hours (14400000 ms). The structured
+result includes the applied `timeout_ms` and adds `timeout_clamped: true`
+only when the request exceeded the maximum. The provider's monotonic timer
+handles ordinary timeouts. Due interrupts an active turn when its wall-time
+budget has expired and wall time has advanced more than two seconds beyond
+monotonic elapsed time, as can happen during system sleep. The result arrives
+after provider cleanup.
+A direct `run` returns no run reference and leaves nothing to release. Pass
+its `session_id` as `resume` on a later `run` to continue the conversation.
+For multi-turn work that needs follow-ups, live items, or approvals, use
+`spawn` followed by `wait`.
+
+If the resolved server directory is at or below `plugins/cache` in the Claude
+Code or Codex home, `spawn` and `run` return `invalid_input`. Start the
+server with `due mcp --cwd /path/to/workspace`. The guard checks both
+`~/.claude` and `~/.codex`, plus any homes set by `CLAUDE_CONFIG_DIR` and
+`CODEX_HOME`.
+
 The Recall tools and the `session://{provider}/{id}` and
 `session://{provider}/{id}/transcript` resource templates require both
 `mcp-stdio` and `recall`. The `session_*` tools report what local sessions are

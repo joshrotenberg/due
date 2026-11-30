@@ -317,9 +317,11 @@ dependencies = [
  "due-core",
  "due-recall",
  "due-session",
+ "libc",
  "schemars",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tower-mcp",
 ]

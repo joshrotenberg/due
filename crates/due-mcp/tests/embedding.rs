@@ -1,3 +1,5 @@
+mod support;
+
 use std::time::Duration;
 
 use due_mcp::{Config, serve};
@@ -10,6 +12,9 @@ use tokio::{
 
 #[tokio::test]
 async fn rust_host_supplies_streams_and_shutdown() {
+    if !support::in_temp_home() {
+        return;
+    }
     timeout(Duration::from_secs(5), async {
         let (server, client) = duplex(16 * 1024);
         let (server_read, server_write) = split(server);
