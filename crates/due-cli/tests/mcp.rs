@@ -15,7 +15,10 @@ use tokio::{
     time::{Instant, interval, sleep, timeout},
 };
 
-const DEADLINE: Duration = Duration::from_secs(15);
+// Bounds each wait so a hung server fails the test instead of the job. It is
+// only reached on failure: eight fake providers starting at once have taken
+// longer than 15 seconds on a loaded CI runner.
+const DEADLINE: Duration = Duration::from_secs(60);
 
 fn due_binary() -> PathBuf {
     match env::var_os("DUE_MCP_TEST_BINARY") {

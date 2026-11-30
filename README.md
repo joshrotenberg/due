@@ -44,13 +44,15 @@ plugin setup, updates, and rollback.
 | `due run` | Run one foreground assignment. Use `--resume ID` to continue saved native history in a later invocation. See the [CLI reference](docs/cli.md). |
 | `due session` | List, inspect, follow, and wait on local Claude Code and Codex sessions. See [Sessions](docs/cli.md#sessions). |
 | `due recall` | Search and read past Claude Code and Codex sessions. See [Recall](docs/cli.md#recall). |
+| `due repl` | Use Due's MCP tools in a terminal with a separate installation of mcp-repl. See [REPL](docs/cli.md#repl). |
 | `due mcp` | Give an MCP client multiple live workers, named profiles, follow-ups, session items, and approval handling over stdio. See the [MCP guide](crates/due-cli/embedded-skills/mcp/SKILL.md). |
 | `due rpc` | Control a single resident worker from a custom JSON-RPC stdio client. Needs the `rpc` feature. See the [wire reference](docs/rpc.md). |
 | `due plugin` | Install, inspect, or remove the bundled `due:delegate` and `due:work-loop` skills in Claude Code, Codex, or both, with `install`, `status`, and `uninstall`. See the [plugin setup guide](docs/install.md#install-the-bundled-plugin). |
 
-The default build includes `due run`, `due recall`, and `due mcp`. Configure the MCP client
-to launch `due mcp --cwd /path/to/workspace`. The delegate skill uses the CLI
-by default and can use a Due MCP server configured by the host operator.
+The default build includes `due run`, `due recall`, and `due mcp`. On Unix it
+also includes `due repl`. Configure an MCP client to launch
+`due mcp --cwd /path/to/workspace`. The delegate skill uses the CLI by default
+and can use a Due MCP server configured by the host operator.
 
 `due script`, the `due-harness` crate, `examples/harness`,
 `examples/session-harness`, `examples/rpc-languages`, and their docs moved to

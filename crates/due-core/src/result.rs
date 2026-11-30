@@ -1,71 +1,109 @@
-use std::{io, path::PathBuf};
+//! Outcomes and metadata for native provider turns.
+
+use std::{fmt, io, path::PathBuf};
 
 use serde::{Serialize, Serializer, ser::SerializeStruct};
 
 use crate::types::{Effort, Provider};
 
+/// Completion status of a turn or dry run.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum Status {
+    /// The provider completed the turn successfully.
     Succeeded,
+    /// Intake or execution failed.
     Failed,
+    /// The execution budget expired.
     TimedOut,
+    /// The caller cancelled the run.
     Cancelled,
+    /// A dry run resolved an invocation without launching the provider.
     Planned,
 }
 
+/// Outcome of one turn, including partial output when available.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct RunResult {
+    /// Version of the serialized run result.
     pub schema_version: u32,
+    /// For `due run`, present when tracing was initialized. Resident turn results
+    /// use the Due turn ID, independently of tracing.
+    /// The `oneshot::execute` library path leaves this unset.
     pub run_id: Option<String>,
+    /// Trace delivery summary, when tracing was enabled.
     pub trace: Option<TraceSummary>,
+    /// Tool permission denials reported by the provider.
     pub permission_denials: PermissionDenials,
     /// Null only when a JSON request was rejected before resolving an invocation.
     pub provider: Option<Provider>,
+    /// Settings requested by the caller and reported by the provider.
     pub provenance: Provenance,
+    /// How the run ended.
     pub status: Status,
+    /// The final answer or the available partial assistant text.
     pub text: String,
     /// Native structured data, or a decoded final answer requested with --schema.
     pub structured_output: Option<serde_json::Value>,
     /// Due does not independently validate answers against the requested schema.
     pub answer_schema_validation: AnswerSchemaValidation,
+    /// Native conversation identifier, when observed.
     pub session_id: Option<String>,
+    /// Local resume preflight outcome, if one was recorded.
     pub resume_check: Option<ResumeCheckResult>,
+    /// Provider token counts, when reported.
     pub usage: Option<Usage>,
+    /// Provider-reported cost in US dollars.
     pub cost_usd: Option<f64>,
+    /// Run duration in milliseconds.
     pub duration_ms: u64,
+    /// The run failure, when present.
     pub error: Option<RunError>,
+    /// Resolved command for a dry run.
     pub invocation: Option<Invocation>,
+    /// Bounded execution diagnostics.
     pub diagnostics: String,
 }
 
 /// This describes Due's independent validation, not a provider's enforcement.
 #[derive(Debug, Default, Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum AnswerSchemaValidation {
     /// Intake failed before common schema intent could be resolved.
     #[serde(rename = "not_resolved")]
     Unresolved,
+    /// The caller did not request an answer schema.
     #[default]
     NotRequested,
+    /// The caller requested a schema and Due did not independently validate the answer.
     NotPerformed,
 }
 
 /// Resolved caller intent is independent of evidence from native turn metadata.
 #[derive(Debug, Clone, Default, Serialize)]
+#[non_exhaustive]
 pub struct Provenance {
     /// None means intake failed before the merged request was resolved.
     pub requested: Option<RequestedSettings>,
+    /// Evidence from provider output.
     pub reported: ReportedSettings,
 }
 
+/// Provider settings requested for a turn.
 #[derive(Debug, Default, Clone, Serialize)]
+#[non_exhaustive]
 pub struct RequestedSettings {
+    /// Explicit model name or alias, if supplied.
     pub model: Option<String>,
+    /// Shared spelling of the explicitly requested effort.
     pub effort: Option<&'static str>,
 }
 
 impl RequestedSettings {
+    /// Capture an optional model and effort in their result representation.
     pub fn new(model: Option<&str>, effort: Option<Effort>) -> Self {
         Self {
             model: model.map(str::to_owned),
@@ -74,7 +112,9 @@ impl RequestedSettings {
     }
 }
 
+/// Settings observed in the provider's turn output.
 #[derive(Debug, Clone, Default, Serialize)]
+#[non_exhaustive]
 pub struct ReportedSettings {
     /// Unique native model IDs, in observation order, never requested aliases.
     pub models: Vec<String>,
@@ -85,6 +125,8 @@ pub struct ReportedSettings {
 }
 
 impl ReportedSettings {
+    /// Record a new model ID, ignoring duplicates and malformed IDs.
+    /// Sets `truncated` if the byte or count limit is exceeded.
     pub fn model(&mut self, model: &str) {
         if model.trim().is_empty() || model.chars().any(char::is_control) {
             return;
@@ -100,6 +142,7 @@ impl ReportedSettings {
         self.models.push(model.to_owned());
     }
 
+    /// Append the other observation's model IDs under the same limits and retain truncation.
     pub fn merge(&mut self, other: Self) {
         for model in other.models {
             self.model(&model);
@@ -110,14 +153,21 @@ impl ReportedSettings {
 
 /// Bounded metadata from Claude's native terminal records.
 #[derive(Debug, Default, Clone, Serialize)]
+#[non_exhaustive]
 pub struct PermissionDenials {
+    /// Denials retained from the native output.
     pub items: Vec<PermissionDenial>,
+    /// Some native records could not be retained or decoded.
     pub incomplete: bool,
 }
 
+/// A native tool use that was denied permission.
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct PermissionDenial {
+    /// Tool name in the native output.
     pub tool_name: String,
+    /// Native identifier of the denied tool use.
     pub tool_use_id: String,
 }
 
@@ -172,82 +222,166 @@ impl Serialize for RunResult {
 /// The local session check for a one-shot resume.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ResumeCheckResult {
+    /// The session can accept a headless turn.
     Clear,
+    /// Local state indicates the session is in use.
     Refused {
+        /// Machine-readable refusal reason.
         reason: &'static str,
+        /// Observed session state.
         state: &'static str,
+        /// Kind of process or client holding the session, if known.
         #[serde(skip_serializing_if = "Option::is_none")]
         holder: Option<String>,
     },
+    /// The session could not be uniquely located in local history.
     NotFound,
+    /// The session was located but its state could not be checked.
     Unavailable {
+        /// Diagnostic from the failed state check.
         detail: String,
     },
+    /// The caller opted out of the check.
     Skipped,
 }
 
+/// Delivery summary for a run's trace sink.
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct TraceSummary {
+    /// Trace delivery was incomplete or could not be confirmed.
     pub incomplete: bool,
+    /// Number of trace records dropped.
     pub dropped_records: u64,
 }
 
+impl TraceSummary {
+    /// Record whether all trace records were delivered and how many were dropped.
+    pub fn new(incomplete: bool, dropped_records: u64) -> Self {
+        Self {
+            incomplete,
+            dropped_records,
+        }
+    }
+}
+
+/// Token counts reported by the provider for a turn.
 #[derive(Debug, Clone, Default, Serialize)]
+#[non_exhaustive]
 pub struct Usage {
     /// Native input counter; cache inclusion differs between providers.
     pub input_tokens: Option<u64>,
+    /// Input tokens read from cache.
     pub cached_input_tokens: Option<u64>,
+    /// Input tokens written to cache.
     pub cache_write_input_tokens: Option<u64>,
+    /// Native output token count.
     pub output_tokens: Option<u64>,
+    /// Tokens the provider attributed to reasoning.
     pub reasoning_output_tokens: Option<u64>,
     /// Only the provider's explicit total; do not guess overlapping bucket totals.
     pub total_tokens: Option<u64>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+/// Environment changes for a planned invocation.
+#[derive(Debug, Clone, Default, Serialize)]
+#[non_exhaustive]
 pub struct InvocationEnv {
+    /// Variables set for the child and their values.
     pub set: std::collections::BTreeMap<String, String>,
+    /// Variables removed from the child's environment.
     pub removed: Vec<String>,
 }
 
+/// Resolved provider command reported by a dry run.
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct Invocation {
+    /// Executable to launch.
     pub binary: PathBuf,
+    /// Resolved working directory.
     pub cwd: PathBuf,
+    /// Arguments passed after the executable name.
     pub args: Vec<String>,
+    /// Prompt size on standard input in bytes.
     pub stdin_bytes: usize,
+    /// Changes relative to the inherited environment, if recorded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub env: Option<InvocationEnv>,
 }
 
+impl Invocation {
+    /// Describe the command and its input size, with no environment changes.
+    pub fn new(binary: PathBuf, cwd: PathBuf, args: Vec<String>, stdin_bytes: usize) -> Self {
+        Self {
+            binary,
+            cwd,
+            args,
+            stdin_bytes,
+            env: None,
+        }
+    }
+}
+
+/// Machine-readable categories of failures recorded in a run result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ErrorKind {
+    /// The supplied input or options were invalid.
     InvalidInput,
+    /// The provider could not authenticate.
     Authentication,
+    /// The provider's turn limit was reached.
     MaxTurns,
+    /// The provider's cost limit was reached.
     MaxBudget,
+    /// The provider could not use its configuration.
     Configuration,
+    /// The provider could not find the requested session.
     SessionNotFound,
+    /// The local resume preflight refused a session in use.
     SessionBusy,
+    /// The selected provider or execution mode lacks a requested capability.
     Unsupported,
+    /// The provider reported an execution failure without a more specific category.
     Provider,
+    /// The provider output did not meet the expected protocol.
     Protocol,
+    /// An operation on a file or process failed.
     Io,
+    /// The run exceeded its time budget.
     Timeout,
+    /// The run was stopped on request.
     Cancelled,
+    /// The provider executable could not be found.
     NotFound,
 }
 
+/// A failed turn or rejected invocation, with a category and diagnostic.
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct RunError {
+    /// Machine-readable failure category.
     pub kind: ErrorKind,
+    /// Human-readable diagnostic.
     pub message: String,
+    /// Native exit status code, when reported.
     pub provider_exit_code: Option<i32>,
 }
 
+impl fmt::Display for RunError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for RunError {}
+
 impl RunError {
+    /// Create a failure without a native exit status.
     pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
         Self {
             kind,
@@ -256,23 +390,28 @@ impl RunError {
         }
     }
 
+    /// Create an invalid-input failure with the supplied diagnostic.
     pub fn invalid(message: impl Into<String>) -> Self {
         Self::new(ErrorKind::InvalidInput, message)
     }
 
+    /// Create a failure for missing or invalid provider protocol data.
     pub fn protocol(message: impl Into<String>) -> Self {
         Self::new(ErrorKind::Protocol, message)
     }
 
+    /// Create an I/O failure whose message includes the operation and error.
     pub fn io(context: &str, error: io::Error) -> Self {
         Self::new(ErrorKind::Io, format!("{context}: {error}"))
     }
 
+    /// Attach the observed native exit status to this failure.
     pub fn with_exit_code(mut self, code: i32) -> Self {
         self.provider_exit_code = Some(code);
         self
     }
 
+    /// Return the Due CLI process exit code for this failure category.
     pub fn exit_code(&self) -> u8 {
         match self.kind {
             ErrorKind::InvalidInput => 2,
@@ -286,10 +425,12 @@ impl RunError {
 }
 
 impl RunResult {
+    /// Create an empty successful result for the selected provider.
     pub fn new(provider: Provider) -> Self {
         Self::empty(Some(provider))
     }
 
+    /// Build the result of a request rejected before provider and schema resolution.
     pub fn rejected(error: RunError) -> Self {
         Self {
             answer_schema_validation: AnswerSchemaValidation::Unresolved,
@@ -324,6 +465,7 @@ impl RunResult {
         }
     }
 
+    /// Record whether the caller requested an answer schema.
     pub fn with_schema_requested(mut self, requested: bool) -> Self {
         self.answer_schema_validation = if requested {
             AnswerSchemaValidation::NotPerformed
@@ -333,11 +475,13 @@ impl RunResult {
         self
     }
 
+    /// Record the model and effort requested by the caller.
     pub fn with_requested(mut self, model: Option<&str>, effort: Option<Effort>) -> Self {
         self.provenance.requested = Some(RequestedSettings::new(model, effort));
         self
     }
 
+    /// Record a bounded diagnostic and set the status from the failure category.
     pub fn fail(mut self, error: RunError) -> Self {
         let mut error = error;
         error.message = crate::diagnostics::diagnostic(&error.message);
@@ -350,6 +494,7 @@ impl RunResult {
         self
     }
 
+    /// Build a dry-run result containing the resolved invocation.
     pub fn planned(provider: Provider, invocation: Invocation) -> Self {
         Self {
             status: Status::Planned,
@@ -358,6 +503,7 @@ impl RunResult {
         }
     }
 
+    /// Return the Due CLI exit code, or zero if no failure was recorded.
     pub fn exit_code(&self) -> u8 {
         self.error.as_ref().map_or(0, RunError::exit_code)
     }

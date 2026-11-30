@@ -1,6 +1,10 @@
 //! Transport-independent provider identities and requested settings.
 
-use std::time::{Duration, Instant};
+use std::{
+    fmt,
+    str::FromStr,
+    time::{Duration, Instant},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -23,8 +27,13 @@ impl Provider {
         }
     }
 
-    /// Parse the shared spelling, optionally ignoring ASCII case.
-    pub fn from_str(value: &str, ignore_case: bool) -> Result<Self, String> {
+    /// Parse the shared spelling without regard to ASCII case.
+    /// Returns an error for an unrecognized value.
+    pub fn parse_ignore_case(value: &str) -> Result<Self, String> {
+        Self::parse_with_case(value, true)
+    }
+
+    fn parse_with_case(value: &str, ignore_case: bool) -> Result<Self, String> {
         [Self::Claude, Self::Codex]
             .into_iter()
             .find(|p| {
@@ -34,9 +43,24 @@ impl Provider {
     }
 }
 
+impl FromStr for Provider {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::parse_with_case(value, false)
+    }
+}
+
+impl fmt::Display for Provider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Sandboxed access for a one-shot worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum Access {
     /// Read files and run sandboxed commands.
     Read,
@@ -53,14 +77,33 @@ impl Access {
         }
     }
 
-    /// Parse the shared spelling, optionally ignoring ASCII case.
-    pub fn from_str(value: &str, ignore_case: bool) -> Result<Self, String> {
+    /// Parse the shared spelling without regard to ASCII case.
+    /// Returns an error for an unrecognized value.
+    pub fn parse_ignore_case(value: &str) -> Result<Self, String> {
+        Self::parse_with_case(value, true)
+    }
+
+    fn parse_with_case(value: &str, ignore_case: bool) -> Result<Self, String> {
         [Self::Read, Self::Edit]
             .into_iter()
             .find(|mode| {
                 mode.as_str() == value || (ignore_case && mode.as_str().eq_ignore_ascii_case(value))
             })
             .ok_or_else(|| format!("invalid access {value:?}, expected read or edit"))
+    }
+}
+
+impl FromStr for Access {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::parse_with_case(value, false)
+    }
+}
+
+impl fmt::Display for Access {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 
@@ -86,8 +129,13 @@ impl Effort {
         }
     }
 
-    /// Parse the shared spelling, optionally ignoring ASCII case.
-    pub fn from_str(value: &str, ignore_case: bool) -> Result<Self, String> {
+    /// Parse the shared spelling without regard to ASCII case.
+    /// Returns an error for an unrecognized value.
+    pub fn parse_ignore_case(value: &str) -> Result<Self, String> {
+        Self::parse_with_case(value, true)
+    }
+
+    fn parse_with_case(value: &str, ignore_case: bool) -> Result<Self, String> {
         [Self::Low, Self::Medium, Self::High]
             .into_iter()
             .find(|p| {
@@ -97,7 +145,22 @@ impl Effort {
     }
 }
 
+impl FromStr for Effort {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::parse_with_case(value, false)
+    }
+}
+
+impl fmt::Display for Effort {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Parse a positive duration that the current monotonic clock can represent.
+/// Returns an error for an invalid, zero or out-of-range duration.
 pub fn parse_timeout(value: &str) -> Result<Duration, String> {
     let duration = humantime::parse_duration(value).map_err(|e| e.to_string())?;
     validate_timeout(duration)?;

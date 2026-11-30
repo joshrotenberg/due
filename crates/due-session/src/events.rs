@@ -21,12 +21,16 @@ use crate::Provider;
 /// One thing that happened in a session. `at` is the time on the record, in
 /// milliseconds since 1970, when the record has one.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Event {
     /// A prompt was written. `during` is the turn it was sent into, when one
     /// was open.
     Prompt {
+        /// Record timestamp, if available.
         at: Option<i64>,
+        /// Short first line for display.
         head: String,
+        /// Turn already open when the prompt arrived.
         during: Option<usize>,
         /// The prompt without the reminders and tags the harness wraps it
         /// in.
@@ -39,41 +43,67 @@ pub enum Event {
     /// `trigger` is what Codex says started the turn, such as `composer`
     /// or `exec`.
     Started {
+        /// One-based turn number.
         n: usize,
+        /// Record timestamp, if available.
         at: Option<i64>,
+        /// Codex trigger, when reported.
         trigger: Option<String>,
     },
     /// `input` is what the tool was called with, as JSON or as text.
     Tool {
+        /// Native tool name.
         name: String,
+        /// Record timestamp, if available.
         at: Option<i64>,
+        /// Arguments recorded for the call.
         input: Option<String>,
     },
     /// Text the model wrote between tool calls, before its answer.
-    Note { at: Option<i64>, text: String },
+    Note {
+        /// Record timestamp, if available.
+        at: Option<i64>,
+        /// Assistant text before the answer.
+        text: String,
+    },
     /// The turn finished. `text` is its answer, when it has one. `seen` is
     /// when the follower read the end, in a live follow.
     Ended {
+        /// One-based turn number.
         n: usize,
+        /// Native completion reason.
         reason: String,
+        /// Final answer, if recorded.
         text: Option<String>,
+        /// Record timestamp, if available.
         at: Option<i64>,
+        /// Elapsed seconds when the start and end are known.
         took_s: Option<f64>,
+        /// When a live follower observed the end.
         seen: Option<SystemTime>,
     },
+    /// The provider recorded an interrupted turn.
     Interrupted {
+        /// One-based turn number.
         n: usize,
+        /// Native interruption reason.
         reason: String,
+        /// Record timestamp, if available.
         at: Option<i64>,
+        /// Elapsed seconds when the start and interruption are known.
         took_s: Option<f64>,
     },
 }
 
 /// What a file has held so far.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct Counts {
+    /// Turns started.
     pub turns: usize,
+    /// Turns that completed.
     pub ended: usize,
+    /// Turns that were interrupted.
     pub interrupted: usize,
     /// Ends with no open turn, and Codex starts over an open one.
     pub stray: usize,
@@ -691,6 +721,24 @@ const CODEX_OWN: [&str; 5] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    include!("../tests/support/follow_events.rs");
+
+    #[test]
+    fn follow_samples_cover_every_event_variant() {
+        macro_rules! check_samples {
+            ($($variant:ident { $($fields:tt)* }),+ $(,)?) => {
+                let kind = |event: &Event| match event {
+                    $(Event::$variant { .. } => stringify!($variant),)+
+                };
+                $(
+                    let event = Event::$variant { $($fields)* };
+                    assert_eq!(kind(&event), stringify!($variant));
+                )+
+            };
+        }
+        follow_event_samples!(check_samples);
+    }
 
     fn run(provider: Provider, lines: &[&str]) -> (Vec<Event>, Counts) {
         let mut steps = Steps::new(provider);

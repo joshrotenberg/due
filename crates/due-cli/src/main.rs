@@ -7,6 +7,8 @@ mod mcp;
 mod plugin;
 #[cfg(feature = "recall")]
 mod recall;
+#[cfg(all(unix, feature = "mcp-stdio"))]
+mod repl;
 mod request;
 use due::result;
 #[cfg(feature = "rpc")]
@@ -41,6 +43,8 @@ async fn main() -> ExitCode {
         Command::Recall(args) => recall::execute(args),
         #[cfg(feature = "mcp-stdio")]
         Command::Mcp(args) => mcp::execute(args).await,
+        #[cfg(all(unix, feature = "mcp-stdio"))]
+        Command::Repl(args) => repl::execute(args),
         Command::Plugin(args) => plugin::execute(args).await,
         Command::Skills(args) => skills::execute(&args),
         Command::Schema(args) => contracts::execute(&args),

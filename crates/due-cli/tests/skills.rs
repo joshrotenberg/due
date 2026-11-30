@@ -27,6 +27,8 @@ fn capture(command: &mut Command) -> Output {
 const SKILLS: &[&str] = &[
     #[cfg(feature = "mcp-stdio")]
     "mcp",
+    #[cfg(all(unix, feature = "mcp-stdio"))]
+    "repl",
     "overview",
     "use-cases",
     "work-loop",
@@ -380,14 +382,13 @@ fn help_exposes_run_and_skills_routes_without_a_provider() {
         success(&output);
         let help = String::from_utf8(output.stdout).unwrap();
         if args == ["--help"] {
-            assert_eq!(
-                help.contains("due skills show mcp"),
-                cfg!(feature = "mcp-stdio")
-            );
-            assert_eq!(
-                help.contains("due skills show recall"),
-                cfg!(feature = "recall")
-            );
+            for (name, available) in [
+                ("mcp", cfg!(feature = "mcp-stdio")),
+                ("recall", cfg!(feature = "recall")),
+                ("repl", cfg!(all(unix, feature = "mcp-stdio"))),
+            ] {
+                assert_eq!(help.contains(&format!("due skills show {name}")), available);
+            }
         }
         for command in discoverable {
             assert!(
@@ -486,6 +487,9 @@ fn short_and_long_help_are_distinct_offline_for_each_command() {
         }
         commands.push(vec!["recall"]);
     }
+    if cfg!(all(unix, feature = "mcp-stdio")) {
+        commands.push(vec!["repl"]);
+    }
     for command in commands {
         let invoke = |help: &str| {
             capture(
@@ -509,4 +513,51 @@ fn short_and_long_help_are_distinct_offline_for_each_command() {
         assert_ne!(short.stdout, long.stdout, "identical help for {command:?}");
     }
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+}
+
+#[cfg(not(all(unix, feature = "mcp-stdio")))]
+#[test]
+fn repl_requires_unix_and_mcp_stdio() {
+    let standalone = Standalone::new();
+    for flag in ["-h", "--help"] {
+        let output = standalone.run(&[flag]);
+        success(&output);
+        let help = String::from_utf8(output.stdout).unwrap();
+        assert!(!help.contains("repl"), "{help}");
+    }
+    let output = standalone.run(&["repl", "--help"]);
+    assert_eq!(output.status.code(), Some(2), "{}", describe(&output));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unrecognized subcommand 'repl'"));
+    let guide = envelope(
+        &standalone.run(&["skills", "show", "repl", "--output", "json"]),
+        2,
+    );
+    assert_eq!(guide["error"]["kind"], "invalid_input");
+
+    let output = standalone.run(&["skills", "list", "--output", "json"]);
+    success(&output);
+    let catalog = envelope(&output, 0);
+    let catalog = catalog["skills"].as_array().unwrap();
+    assert!(catalog.iter().all(|skill| skill["name"] != "repl"));
+    let overview = catalog
+        .iter()
+        .find(|skill| skill["name"] == "overview")
+        .unwrap();
+    let description = overview["description"].as_str().unwrap();
+    assert!(description.contains("REPL, MCP, and raw RPC in builds that provide them"));
+
+    let output = standalone.run(&["skills", "show", "overview"]);
+    success(&output);
+    let overview = String::from_utf8(output.stdout).unwrap();
+    let repl_rows: Vec<_> = overview
+        .lines()
+        .filter(|line| line.contains("`due repl`"))
+        .collect();
+    assert!(!repl_rows.is_empty());
+    assert!(
+        repl_rows
+            .iter()
+            .all(|row| row.contains("on Unix if this build includes `mcp-stdio`"))
+    );
+    standalone.assert_no_files_written();
 }

@@ -10,6 +10,7 @@ use crate::{
 /// Fixed requested configuration for one logical worker.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct WorkerOptions {
     /// Native provider.
     pub provider: Provider,
@@ -49,6 +50,7 @@ impl WorkerOptions {
 /// Handling of native interactions; this never changes native permission grants.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum InteractionMode {
     /// Retain pending requests for explicit responses through the core.
     #[default]
@@ -59,6 +61,7 @@ pub enum InteractionMode {
 
 /// One initial assignment in a fresh native conversation.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Assignment {
     /// Fixed worker configuration.
     pub worker: WorkerOptions,
@@ -81,6 +84,7 @@ impl Assignment {
 
 /// Another assignment; provider/workspace/configuration cannot change here.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct FollowUp {
     /// Direction for the next turn.
     pub prompt: String,
@@ -111,6 +115,7 @@ pub struct SessionRef(pub(super) String);
 /// A candidate for native resume, not proof the history still exists.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[non_exhaustive]
 pub struct SavedSession {
     /// Observed native conversation identity.
     pub native_id: String,
@@ -118,8 +123,19 @@ pub struct SavedSession {
     pub worker: WorkerOptions,
 }
 
+impl SavedSession {
+    /// Use a known native conversation ID with the configuration needed to reopen it.
+    pub fn new(native_id: impl Into<String>, worker: WorkerOptions) -> Self {
+        Self {
+            native_id: native_id.into(),
+            worker,
+        }
+    }
+}
+
 /// Continue a live worker or import persisted native history into a new owner.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum SessionInput {
     /// Same engine, same fixed worker configuration.
     Live(SessionRef),
@@ -140,6 +156,7 @@ impl From<SavedSession> for SessionInput {
 /// Execution state independent of the terminal result's success/failure status.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum RunState {
     /// Admitted; native startup or turn admission is pending.
     Starting,
@@ -153,6 +170,7 @@ pub enum RunState {
 
 /// Non-consuming observation of one assignment.
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct RunSnapshot {
     /// Engine assignment reference.
     pub run: RunRef,
@@ -181,6 +199,7 @@ pub struct InteractionRef {
 
 /// One pending provider-specific request. Request payloads are not permission grants.
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct Interaction {
     /// Token to pass to Engine::respond; valid only while this generation is pending.
     pub id: InteractionRef,
@@ -190,6 +209,7 @@ pub struct Interaction {
 
 /// Confirmation of wrapper acceptance for response delivery, not tool completion.
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct ResponseReceipt {
     /// Request generation to which the response was submitted.
     pub interaction: InteractionRef,
@@ -197,6 +217,7 @@ pub struct ResponseReceipt {
 
 /// Completion condition for a set of engine runs.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub enum WaitUntil {
     /// At least one terminal run.
     Any,
@@ -206,6 +227,7 @@ pub enum WaitUntil {
 
 /// Caller waiting budget; never an execution/cancellation deadline.
 #[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct WaitOptions {
     /// Completion condition.
     pub until: WaitUntil,
@@ -223,6 +245,7 @@ impl Default for WaitOptions {
 
 /// Requested snapshots, preserving input order even on a wait timeout.
 #[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
 pub struct WaitResult {
     /// Whether the requested completion condition was met.
     pub condition_met: bool,
@@ -232,6 +255,7 @@ pub struct WaitResult {
 
 /// Diagnostic retained by an explicit session release.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ReleaseReport {
     /// Provider diagnostic when the worker was reaped after an abnormal exit.
     pub exit_error: Option<String>,
@@ -239,6 +263,7 @@ pub struct ReleaseReport {
 
 /// Fixed per-engine resource limits; no automatic eviction or retries.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Limits {
     /// Total admitted runs retained until their session or this engine is released.
     pub max_runs: usize,
@@ -259,6 +284,7 @@ impl Default for Limits {
 
 /// Operation error, distinct from an admitted run's unsuccessful result.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Error {
     /// Machine-readable operation failure.
     pub kind: ErrorKind,
@@ -269,6 +295,7 @@ pub struct Error {
 /// Core operation error categories.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum ErrorKind {
     /// Invalid parameters rejected before execution.
     InvalidInput,

@@ -200,6 +200,7 @@ fn source_distribution_has_its_docs_contracts_and_no_plugin_services() {
         "crates/due-cli/embedded-skills/use-cases/SKILL.md",
         "crates/due-cli/embedded-skills/work-loop/SKILL.md",
         "crates/due-cli/embedded-skills/profiles/SKILL.md",
+        "crates/due-cli/embedded-skills/repl/SKILL.md",
         "crates/due-cli/embedded-skills/rpc/SKILL.md",
         "crates/due-cli/embedded-skills/run/SKILL.md",
         "crates/due-cli/embedded-skills/contracts/SKILL.md",
