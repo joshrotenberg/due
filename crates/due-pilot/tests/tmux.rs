@@ -639,28 +639,3 @@ fn a_recorded_placeholder_needs_the_same_count_before_enter() {
         );
     }
 }
-
-#[test]
-fn stop_removes_the_socket_of_a_server_that_is_already_gone() {
-    use std::os::unix::net::UnixListener;
-
-    let Some(mut tmux) = Tmux::new(Provider::Claude) else {
-        return;
-    };
-    tmux.prepare();
-    let pilot = tmux.driver();
-    pilot.start(&Start::new(Provider::Claude)).unwrap();
-    let path = tmux.socket_path();
-    assert!(
-        tmux.server_command(&["kill-server"])
-            .status()
-            .unwrap()
-            .success()
-    );
-    if !path.exists() {
-        // Some tmux versions unlink on exit. Recreate a socket with no listener.
-        drop(UnixListener::bind(&path).unwrap());
-    }
-    assert!(pilot.stop().unwrap().already_gone);
-    assert!(!path.exists());
-}

@@ -324,6 +324,7 @@ fn a_dialog_after_paste_holds_enter() {
     assert!(error.to_string().contains("may hold other text"));
     assert!(error.to_string().contains("Enter was not pressed"));
     assert!(!error.to_string().contains("prompt is in the composer"));
+    assert!(!error.to_string().contains("was pasted"));
     assert!(
         !setup
             .host
@@ -989,23 +990,56 @@ fn held_enter_after_take_exit_or_owner_change_only_reports_the_paste() {
 
 #[cfg(unix)]
 #[test]
-fn stop_unlinks_only_the_exact_socket_for_live_and_stale_pilots() {
+fn stop_unlinks_only_its_own_socket_and_only_after_stopping_a_live_server() {
     use std::os::unix::net::UnixListener;
     for live in [false, true] {
         for same_name in [false, true] {
-            let setup = Setup::new();
-            let driver = setup.existing(Some("due"));
-            let name = if same_name {
-                driver.slot.socket.clone()
-            } else {
-                format!("other-{}", driver.slot.socket)
-            };
-            let path = setup.root.path().join(name);
-            drop(UnixListener::bind(&path).unwrap());
-            setup.host.socket_path.replace(path.clone());
-            setup.host.running.set(live);
-            assert_eq!(driver.stop().unwrap().already_gone, !live);
-            assert_eq!(path.exists(), !same_name);
+            for socket in [false, true] {
+                let setup = Setup::new();
+                let driver = setup.existing(Some("due"));
+                let name = if same_name {
+                    driver.slot.socket.clone()
+                } else {
+                    format!("other-{}", driver.slot.socket)
+                };
+                let path = setup.root.path().join(name);
+                if socket {
+                    drop(UnixListener::bind(&path).unwrap());
+                } else {
+                    fs::write(&path, "").unwrap();
+                }
+                setup.host.socket_path.replace(path.clone());
+                setup.host.running.set(live);
+                assert_eq!(driver.stop().unwrap().already_gone, !live);
+                assert_eq!(path.exists(), !(live && same_name && socket));
+            }
         }
     }
+}
+
+#[test]
+fn reuse_needs_every_line_of_the_draft_and_accepts_a_bare_placeholder() {
+    let draft = "first line\nsecond line";
+    for (shown, sent) in [
+        ("› first line\n  second line\n  ? for shortcuts", true),
+        ("› first line\n  second lime\n  ? for shortcuts", false),
+        ("› first line\n  ? for shortcuts", false),
+    ] {
+        let setup = Setup::new();
+        let driver = setup.existing(Some("due"));
+        driver.slot.write_raw("draft.txt", draft).unwrap();
+        setup.host.screen.set(shown);
+        let result = driver.say_with(draft, Some(Duration::ZERO), |_| {});
+        assert_eq!(result.is_ok(), sent, "{shown}");
+        if !sent {
+            setup.host.never_typed();
+        }
+    }
+    let setup = Setup::new();
+    let driver = setup.existing(Some("due"));
+    driver.slot.write_raw("draft.txt", "one long line").unwrap();
+    setup.host.screen.set("❯ [Pasted text #3]");
+    driver
+        .say_with("one long line", Some(Duration::ZERO), |_| {})
+        .unwrap();
 }

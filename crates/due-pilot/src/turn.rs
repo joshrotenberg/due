@@ -71,12 +71,19 @@ fn numbered(text: &str) -> bool {
             .is_some_and(|s| s.starts_with(char::is_whitespace))
 }
 
-/// How much of `draft` the composer shows, comparing text with whitespace
+/// What the composer shows of `draft`, comparing text with whitespace
 /// removed so that word wrap, indentation and tab rendering do not matter.
-/// Returns whether the whole first non-blank line is on screen, starting at
-/// the composer line and continuing over the rows below it, and how many
-/// non-blank rows follow the draft's own rows.
-fn shown_draft(screen: &str, line: &str, draft: &str) -> (bool, usize) {
+struct Shown {
+    /// The whole first non-blank line is there, starting at the composer
+    /// line and continuing over the rows below it.
+    first_line: bool,
+    /// Every line of the draft is there.
+    all: bool,
+    /// Non-blank rows under the draft's own rows.
+    below: usize,
+}
+
+fn shown_draft(screen: &str, line: &str, draft: &str) -> Shown {
     let squeeze = |s: &str| -> String { s.chars().filter(|c| !c.is_whitespace()).collect() };
     let whole = squeeze(draft);
     let first = squeeze(first_line(draft)).len();
@@ -84,48 +91,62 @@ fn shown_draft(screen: &str, line: &str, draft: &str) -> (bool, usize) {
         .lines()
         .skip_while(|row| !std::ptr::eq(*row, line))
         .filter(|row| !row.trim().is_empty());
-    let mut seen = String::new();
-    if rows.next().is_some() {
-        seen = squeeze(composer_text(line));
+    let mut shown = Shown {
+        first_line: false,
+        all: false,
+        // An unknown position must never pass for the bottom of the screen.
+        below: usize::MAX,
+    };
+    if rows.next().is_none() {
+        return shown;
     }
-    if seen.is_empty() || !whole.starts_with(&seen) {
-        return (false, rows.count());
-    }
-    let mut below = 0;
+    let mut seen = squeeze(composer_text(line));
+    let matches = !seen.is_empty() && whole.starts_with(&seen);
+    shown.below = 0;
     for row in rows {
         let next = squeeze(row);
-        if below == 0 && whole[seen.len()..].starts_with(&next) {
+        if matches && shown.below == 0 && whole[seen.len()..].starts_with(&next) {
             seen.push_str(&next);
         } else {
-            below += 1;
+            shown.below += 1;
         }
     }
-    (first > 0 && seen.len() >= first, below)
+    shown.first_line = matches && first > 0 && seen.len() >= first;
+    shown.all = matches && seen == whole;
+    shown
 }
 
 // Enter without a new paste needs more than the script's prefix check: the
-// composer must sit in the bottom eight rows and show the recorded draft.
+// composer must sit in the bottom eight rows and show every line of the
+// recorded draft, or a paste placeholder with the draft's size. A row a
+// person added under the draft cannot be told from the TUI's own hint rows.
 fn recorded_draft_visible(screen: &str, draft: &str) -> bool {
     let Some(line) = composer_line(screen) else {
         return false;
     };
-    let shown = composer_text(line);
-    let (first_line_shown, below) = shown_draft(screen, line, draft);
-    if let Some(placeholder) = shown.strip_prefix("[Pasted text #") {
-        return below < 8
-            && placeholder
-                .strip_suffix(" lines]")
-                .and_then(|s| s.split_once(" +"))
-                .is_some_and(|(index, extra)| {
-                    !index.is_empty()
-                        && index.bytes().all(|c| c.is_ascii_digit())
-                        && extra == draft.bytes().filter(|&b| b == b'\n').count().to_string()
-                });
+    let text = composer_text(line).trim_end();
+    let shown = shown_draft(screen, line, draft);
+    if shown.below >= 8 {
+        return false;
     }
-    if shown.starts_with("[Pasted Content ") {
-        return below < 8 && shown == format!("[Pasted Content {} chars]", draft.chars().count());
+    if let Some(placeholder) = text
+        .strip_prefix("[Pasted text #")
+        .and_then(|s| s.strip_suffix(']'))
+    {
+        let newlines = draft.bytes().filter(|&b| b == b'\n').count();
+        let (index, extra) = match placeholder.split_once(" +") {
+            Some((index, extra)) => (index, extra.strip_suffix(" lines")),
+            // A paste with no newline has no line count to show.
+            None => (placeholder, (newlines == 0).then_some("0")),
+        };
+        return !index.is_empty()
+            && index.bytes().all(|c| c.is_ascii_digit())
+            && extra == Some(newlines.to_string().as_str());
     }
-    first_line_shown && below < 8
+    if text.starts_with("[Pasted ") {
+        return text == format!("[Pasted Content {} chars]", draft.chars().count());
+    }
+    shown.all
 }
 
 pub(super) fn staged(screen: &str, prompt: &str) -> bool {
@@ -137,7 +158,7 @@ pub(super) fn staged(screen: &str, prompt: &str) -> bool {
     if numbered(shown) {
         // A numbered line can be a dialog's option, so the whole first line
         // must be there, on one row or wrapped over the rows below.
-        return shown.trim_end() == first || shown_draft(screen, line, prompt).0;
+        return shown.trim_end() == first || shown_draft(screen, line, prompt).first_line;
     }
     // The script takes a substring of a Java string, measured in UTF-16 units.
     let opening: Vec<_> = first.encode_utf16().take(20).collect();
@@ -297,7 +318,7 @@ impl Driver<'_> {
     }
 
     fn changed_draft(&self) -> Error {
-        self.slot.refused(Refusal::NotAtPrompt, "The visible composer text does not match the prompt Due left. The composer may hold other text. Enter was not pressed. Clear it with due pilot take or due pilot key.")
+        self.slot.refused(Refusal::NotAtPrompt, "Due cannot confirm that the composer shows exactly the prompt Due left. It may have been edited, or part of it may be out of view. Enter was not pressed. Check due pilot screen, then clear the composer with due pilot take or due pilot key.")
     }
 
     fn prepare_paste(&self, pane: &str, prompt: &str) -> Result<(), Error> {
@@ -370,7 +391,11 @@ impl Driver<'_> {
         })
         .map_err(|mut error| {
             if let Error::Refused { reason: Refusal::Taken | Refusal::Exited | Refusal::OpenElsewhere, message, .. } = &mut error {
-                message.push_str(" The prompt was pasted and Enter was not pressed.");
+                message.push_str(if reuse {
+                    " Enter was not pressed."
+                } else {
+                    " The prompt was pasted and Enter was not pressed."
+                });
             }
             error
         })

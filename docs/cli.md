@@ -457,20 +457,21 @@ with `screen` or `watch`. Use the tool that started them to drive or
 stop them. To remove stale script-owned state by hand, check the
 `cwd` and `state_dir` in `due pilot list --output json`, verify that
 the script's pilot has stopped, then remove only that entry directory.
-`due pilot stop` removes the socket file named for its server. If the server
-is already gone, it removes stale Due state and attempts to remove the socket
-at the path reported by the tmux client.
+`due pilot stop` removes the socket file named for its server after stopping
+it. If the server is already gone, it removes stale Due state and leaves any
+socket file to tmux, which replaces a stale one on the next start.
 A token mismatch means another server may own that socket.
 
 A draft typed by a person cannot be detected. A prompt can be appended to
 it. Due remembers a draft from its own paste if Enter was held. Run the
 same `say` to submit it once. Before pressing Enter without another paste,
 Due checks that the composer is in the bottom eight non-blank lines, not
-counting the draft's own rows. It must show the draft's whole first
-non-blank line, on one row or wrapped over the rows below, or a large-paste
-placeholder with the expected number of extra lines or characters. The
-comparison ignores whitespace. Edits to later lines and pastes of the same
-size can look identical. If the draft differs, inspect it and clear it with
+counting the draft's own rows. It must show every line of the draft, on
+one row each or wrapped over the rows below, or a large-paste placeholder
+with the expected number of extra lines or characters. The comparison
+ignores whitespace. A row added under the draft, an edit that changes only
+whitespace, and a paste of the same size can look identical. A draft too
+tall to show in full is refused. If the draft differs, inspect it and clear it with
 `due pilot take` or `due pilot key` before sending a new prompt.
 
 | Reason `say` refused | What to do |

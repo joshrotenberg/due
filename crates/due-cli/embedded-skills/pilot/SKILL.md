@@ -75,19 +75,18 @@ exits 1. Run `due pilot --help` for the command and exit-code reference.
 A draft typed by a person cannot be detected. A prompt can be appended to it.
 If Due held Enter after its own paste, it remembers the prompt. Repeat the
 same `say` to submit the visible draft once. Due checks the composer in the
-bottom eight non-blank lines again just before Enter. The draft's whole
-first non-blank line must be there, on one row or wrapped over the rows
-below. For a large paste, Due compares the placeholder's extra line count or
-character count. Edits to later lines or replacements with the same count
-can look identical.
+bottom eight non-blank lines again just before Enter. Every line of the draft
+must be there, on one row each or wrapped over the rows below. For a large
+paste, Due compares the placeholder's extra line count or character count.
+A row added under the draft, or a replacement with the same count, can look
+identical.
 If the draft differs, clear it in `due pilot take` or with `due pilot key`. If paste times
 out, inspect the composer. If Enter times out, run `due pilot wait` to see
 whether a turn started.
 
 Due checks a token on the live server before driving it. `due pilot stop`
 removes its named socket after stopping the server. If the server is already
-gone, it removes stale Due state and attempts to remove the socket at the
-path reported by the tmux client. For stale script-owned
+gone, it removes stale Due state. For stale script-owned
 state, inspect the entry's `state_dir` in `due pilot list --output json`.
 Check its `cwd` and verify that the script's pilot has stopped. Remove
 only that entry directory by hand. A token mismatch can mean another
