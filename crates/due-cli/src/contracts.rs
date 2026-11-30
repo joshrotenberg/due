@@ -8,9 +8,13 @@ use std::{
 use clap::{Args, ValueEnum};
 
 #[derive(Debug, Args)]
-#[command(after_help = crate::help::SHORT, after_long_help = crate::help::SCHEMA)]
+#[command(after_long_help = crate::help::SCHEMA)]
 pub struct SchemaArgs {
-    /// Contract to print as JSON; no provider, configuration or stdin is read.
+    /// Contract.
+    #[arg(
+        long_help = "Export the selected contract without reading configuration or stdin or \
+        starting a provider."
+    )]
     #[arg(value_enum)]
     pub contract: Contract,
 }

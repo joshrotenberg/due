@@ -16,9 +16,10 @@ pub(crate) use follow::{line as event_line, local_offset};
 pub(crate) use wait::parse_timeout;
 
 #[derive(Debug, Args)]
-#[command(after_help = crate::help::SHORT, after_long_help = crate::help::SESSION)]
+#[command(after_long_help = crate::help::session(crate::help::SESSION, crate::help::SESSION_OUTPUT))]
 pub struct SessionArgs {
-    /// Human-readable text or JSON
+    /// Format.
+    #[arg(long_help = "Choose text for people or JSON for scripts. Live follow uses JSON Lines.")]
     #[arg(
         long,
         value_enum,
@@ -35,19 +36,19 @@ pub struct SessionArgs {
 #[derive(Debug, Subcommand)]
 enum SessionCommand {
     /// List local Claude Code and Codex sessions
-    #[command(after_help = crate::help::SHORT, after_long_help = crate::help::SESSION)]
+    #[command(after_long_help = crate::help::session(crate::help::SESSION_LIST, crate::help::SESSION_LIST_OUTPUT))]
     List(sessions::ListArgs),
     /// Show the status of one session
-    #[command(after_help = crate::help::SHORT, after_long_help = crate::help::SESSION)]
+    #[command(after_long_help = crate::help::session(crate::help::SESSION_SHOW, crate::help::SESSION_SHOW_OUTPUT))]
     Show(sessions::ShowArgs),
     /// Print recent turns or messages from a session
-    #[command(after_help = crate::help::SHORT, after_long_help = crate::help::SESSION)]
+    #[command(after_long_help = crate::help::session(crate::help::SESSION_LAST, crate::help::SESSION_LAST_OUTPUT))]
     Last(last::LastArgs),
     /// Follow new session events or replay saved events
-    #[command(after_help = crate::help::SHORT, after_long_help = crate::help::SESSION)]
+    #[command(after_long_help = crate::help::session(crate::help::SESSION_FOLLOW, crate::help::SESSION_FOLLOW_OUTPUT))]
     Follow(follow::FollowArgs),
     /// Wait for the open turn and print its answer
-    #[command(after_help = crate::help::SHORT, after_long_help = crate::help::SESSION)]
+    #[command(after_long_help = crate::help::session(crate::help::SESSION_WAIT, crate::help::SESSION_WAIT_OUTPUT))]
     Wait(wait::WaitArgs),
 }
 

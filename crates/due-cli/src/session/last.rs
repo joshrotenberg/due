@@ -20,21 +20,29 @@ use super::stop::{named, stopped, unread};
 
 #[derive(Debug, Args)]
 pub struct LastArgs {
-    /// The session: an id, the start of one, or a session file
+    /// Session ID, prefix or file.
+    #[arg(long_help = "Use a full native ID, an unambiguous prefix or a path to a session file.")]
     #[arg(value_name = "ID")]
     session: String,
 
-    /// How many turns, counted from the end. Default 1, or 10 messages
-    /// with --types
+    /// Number of turns or messages.
+    #[arg(
+        long_help = "Select how many turns or messages to read, counting back from the end. \
+        The default is one turn, or ten messages with --types."
+    )]
     #[arg(short = 'n', value_name = "N", help_heading = "Selection")]
     count: Option<usize>,
 
-    /// Count back from turn K, including that turn
+    /// Start counting back from turn K.
+    #[arg(long_help = "Start counting back at turn K, including that turn.")]
     #[arg(long, value_name = "K", help_heading = "Selection")]
     turn: Option<usize>,
 
-    /// Cut each prompt and answer to this many characters. 0 for no cut.
-    /// The full length is always reported
+    /// Character limit per prompt and answer.
+    #[arg(
+        long_help = "Limit the number of characters shown for each prompt and answer. Use 0 to \
+        show the full text. The full length is always reported."
+    )]
     #[arg(
         long,
         value_name = "C",
@@ -43,20 +51,27 @@ pub struct LastArgs {
     )]
     chars: usize,
 
-    /// List the tools a turn used, in order
+    /// Show tools in execution order.
+    #[arg(long_help = "List the tools each turn used, in order.")]
     #[arg(long, help_heading = "Output")]
     steps: bool,
 
-    /// Count only turns a person or a headless caller started
+    /// Skip harness-started turns.
+    #[arg(long_help = "Count only turns started by a person or a headless caller.")]
     #[arg(long, help_heading = "Selection")]
     no_harness: bool,
 
-    /// Messages instead of turns: prompt, answer, note, tool, joined by
-    /// commas
+    /// Report selected message kinds.
+    #[arg(
+        long_help = "Report messages of the selected kinds. Use comma-separated prompt, answer, \
+        note or tool. For example, `due session last --types prompt,answer 019ac2f4` reads prompts \
+        and answers instead of turns."
+    )]
     #[arg(long, value_name = "TYPES", value_delimiter = ',', value_parser = kind, help_heading = "Selection")]
     types: Option<Vec<Kind>>,
 
-    /// Show secrets instead of [redacted:<kind>]
+    /// Show unredacted content.
+    #[arg(long_help = "Show secrets in place of [redacted:<kind>].")]
     #[arg(long, help_heading = "Output")]
     no_redact: bool,
 }

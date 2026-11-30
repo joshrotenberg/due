@@ -12,7 +12,8 @@ use super::stop::{Stop, failed, named, stopped, unread};
 
 #[derive(Debug, Args)]
 pub struct ListArgs {
-    /// How many sessions to list
+    /// Maximum non-pilot sessions.
+    #[arg(long_help = "Limit the number of non-pilot sessions listed. Pilots appear first.")]
     #[arg(
         short = 'n',
         value_name = "N",
@@ -21,22 +22,29 @@ pub struct ListArgs {
     )]
     count: usize,
 
-    /// List only sessions written in the last HOURS hours
+    /// Lookback in hours.
+    #[arg(long_help = "List sessions written within this many hours, newest first.")]
     #[arg(long, value_name = "HOURS", default_value = "24", value_parser = hours, help_heading = "Selection")]
     hours: Duration,
 
-    /// List only sessions in the current directory
+    /// Current directory only.
+    #[arg(long_help = "Include only sessions whose working directory matches the current one.")]
     #[arg(long, help_heading = "Selection")]
     here: bool,
 
-    /// Include every session file regardless of age
+    /// Include sessions of any age.
+    #[arg(
+        long_help = "Include every session file regardless of age. This conflicts with -n and \
+        --hours."
+    )]
     #[arg(long, conflicts_with_all = ["count", "hours"], help_heading = "Selection")]
     all: bool,
 }
 
 #[derive(Debug, Args)]
 pub struct ShowArgs {
-    /// Full session ID, unique prefix, or session file
+    /// Session ID, prefix or file.
+    #[arg(long_help = "Use a full native ID, an unambiguous prefix or a path to a session file.")]
     #[arg(value_name = "ID")]
     session: String,
 }

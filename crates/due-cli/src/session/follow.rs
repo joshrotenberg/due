@@ -18,21 +18,26 @@ use super::stop::{Stop, failed, is_path, named, stopped, unread};
 
 #[derive(Debug, Args)]
 pub struct FollowArgs {
-    /// The session: an id, the start of one, or a session file. With
-    /// --replay, one or more
+    /// Session ID, prefix or file.
+    #[arg(long_help = "Supply one session for live following. With --replay, supply one or more.")]
     #[arg(value_name = "ID|FILE", required = true)]
     sessions: Vec<String>,
 
-    /// Wait for the next turn to end, print its answer and stop. Exits 1
-    /// when the turn was interrupted
+    /// Stop after the next answer.
+    #[arg(
+        long_help = "Wait for the next turn to end and print its answer. An interrupted turn \
+        exits 1."
+    )]
     #[arg(long, conflicts_with = "replay", help_heading = "Following and replay")]
     once: bool,
 
-    /// Read whole files and print one summary line for each
+    /// Summarize entire session files.
+    #[arg(long_help = "Read each file from the start and print one summary line per file.")]
     #[arg(long, help_heading = "Following and replay")]
     replay: bool,
 
-    /// With --replay, print every event too
+    /// Include events in a replay.
+    #[arg(long_help = "Print every event alongside the summaries. Requires --replay.")]
     #[arg(
         short = 'v',
         requires = "replay",
@@ -40,12 +45,19 @@ pub struct FollowArgs {
     )]
     verbose: bool,
 
-    /// Report everything written after this byte position. Note the file's
-    /// size before sending a prompt and pass it here
+    /// Start at a saved byte offset.
+    #[arg(
+        long_help = "Report everything after this byte position. Before sending a prompt, \
+        measure the session file size and pass it here."
+    )]
     #[arg(long, value_name = "BYTES", help_heading = "Following and replay")]
     from: Option<u64>,
 
-    /// Say so when an open turn has written nothing for this many seconds
+    /// Seconds before reporting silence.
+    #[arg(
+        long_help = "Report silence after this many seconds without events during an open turn. \
+        Repeat the notice at the same interval."
+    )]
     #[arg(long, value_name = "SECS", default_value_t = 30, value_parser = clap::value_parser!(u64).range(1..), help_heading = "Following and replay")]
     quiet_after: u64,
 }

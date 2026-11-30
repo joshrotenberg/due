@@ -32,10 +32,7 @@ impl From<Host> for due_plugin::Host {
 }
 
 #[derive(Debug, Args)]
-#[command(
-    after_help = crate::help::SHORT,
-    after_long_help = crate::help::PLUGIN
-)]
+#[command(after_long_help = crate::help::PLUGIN)]
 pub struct PluginArgs {
     #[command(subcommand)]
     pub command: PluginCommand,
@@ -44,39 +41,54 @@ pub struct PluginArgs {
 #[derive(Debug, Subcommand)]
 pub enum PluginCommand {
     /// Install or update the bundled plugin in local agent hosts.
-    #[command(after_help = crate::help::SHORT, after_long_help = crate::help::PLUGIN_INSTALL)]
+    #[command(after_long_help = crate::help::PLUGIN_INSTALL)]
     Install(InstallArgs),
-    /// Remove the bundled plugin from local agent hosts and delete its package.
-    #[command(after_help = crate::help::SHORT, after_long_help = crate::help::PLUGIN_UNINSTALL)]
+    /// Remove the plugin and delete its package.
+    #[command(after_long_help = crate::help::PLUGIN_UNINSTALL)]
     Uninstall(UninstallArgs),
     /// Report where the bundled plugin is installed and at which version.
-    #[command(after_help = crate::help::SHORT, after_long_help = crate::help::PLUGIN_STATUS)]
+    #[command(after_long_help = crate::help::PLUGIN_STATUS)]
     Status(StatusArgs),
 }
 
 /// Host and path selection shared by the plugin commands.
 #[derive(Debug, Args)]
 pub struct TargetArgs {
-    /// Hosts to act on; select one if only that host is installed.
-    #[arg(long, value_enum, default_value = "both")]
+    /// Select local agent hosts.
+    #[arg(
+        long_help = "Select the hosts to manage. Use both, claude or codex. Select one host if \
+        only that host is installed."
+    )]
+    #[arg(long, value_enum, default_value = "both", hide_possible_values = true)]
     pub host: Host,
-    /// Managed marketplace directory (default: $XDG_DATA_HOME/due or ~/.local/share/due).
+    /// Managed package directory.
+    #[arg(
+        long_help = "Override the managed marketplace directory. Use the same value for install, \
+        status and uninstall."
+    )]
     #[arg(long, value_name = "DIR")]
     pub install_dir: Option<PathBuf>,
-    /// Claude Code executable, for a nonstandard installation.
+    /// Claude Code executable override.
+    #[arg(long_help = "Use this executable for a nonstandard Claude Code installation.")]
     #[arg(long, value_name = "PATH")]
     pub claude_bin: Option<PathBuf>,
-    /// Codex executable, for a nonstandard installation.
+    /// Codex executable override.
+    #[arg(long_help = "Use this executable for a nonstandard Codex installation.")]
     #[arg(long, value_name = "PATH")]
     pub codex_bin: Option<PathBuf>,
-    /// Human-readable report or one JSON document.
+    /// Format.
+    #[arg(long_help = "Choose a human-readable summary or one versioned JSON document.")]
     #[arg(long, value_enum, default_value = "text")]
     pub output: Output,
 }
 
 #[derive(Debug, Args)]
 pub struct InstallArgs {
-    /// Preview files and native commands without writing or starting a host.
+    /// Preview setup offline.
+    #[arg(
+        long_help = "Resolve hosts and show the planned files and commands without writing files \
+        or starting a host."
+    )]
     #[arg(long)]
     pub dry_run: bool,
     #[command(flatten)]
@@ -85,7 +97,11 @@ pub struct InstallArgs {
 
 #[derive(Debug, Args)]
 pub struct UninstallArgs {
-    /// Preview native commands and removals without changing anything or starting a host.
+    /// Preview removal offline.
+    #[arg(
+        long_help = "Resolve hosts and show planned native commands and removals without changing \
+        anything or starting a host."
+    )]
     #[arg(long)]
     pub dry_run: bool,
     #[command(flatten)]
