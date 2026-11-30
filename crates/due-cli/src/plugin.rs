@@ -91,6 +91,20 @@ pub struct InstallArgs {
     )]
     #[arg(long)]
     pub dry_run: bool,
+    /// Include the MCP server.
+    #[arg(
+        long_help = "Include the plugin's stdio MCP server. Requires a build with mcp-stdio. \
+        See OPTIONAL INTEGRATIONS below."
+    )]
+    #[arg(long)]
+    pub mcp: bool,
+    /// Install SessionStart hooks.
+    #[arg(
+        long_help = "Install the selected hosts' SessionStart hooks, which give Recall the \
+        current session ID. Requires a build with recall."
+    )]
+    #[arg(long)]
+    pub hook: bool,
     #[command(flatten)]
     pub target: TargetArgs,
 }
@@ -110,6 +124,13 @@ pub struct UninstallArgs {
 
 #[derive(Debug, Args)]
 pub struct StatusArgs {
+    /// Preview status offline.
+    #[arg(
+        long_help = "Report local installation records and resolved paths without starting a \
+        host."
+    )]
+    #[arg(long)]
+    pub dry_run: bool,
     #[command(flatten)]
     pub target: TargetArgs,
 }
@@ -166,7 +187,35 @@ fn exit(written: bool, status: &str, success: &[&str]) -> ExitCode {
 fn write_plan(out: &mut dyn Write, plan: &Plan, removal: bool) -> io::Result<()> {
     writeln!(out, "Marketplace: {}", plan.install_dir.display())?;
     for path in &plan.files {
-        writeln!(out, "  file: {}", path.display())?;
+        let action = if removal { "remove" } else { "write" };
+        writeln!(out, "  {action} file: {}", path.display())?;
+    }
+    for path in &plan.files_removed {
+        writeln!(out, "  remove file: {}", path.display())?;
+    }
+    if let Some(path) = &plan.marker_update {
+        writeln!(out, "  update marker: {}", path.display())?;
+    }
+    if let Some(hook) = &plan.codex_hooks {
+        writeln!(
+            out,
+            "  {} Codex hooks file: {}",
+            hook.action,
+            hook.path.display()
+        )?;
+        if let Some(entry) = &hook.remove {
+            writeln!(out, "    remove hooks.SessionStart group {entry}")?;
+        }
+        if let Some(entry) = &hook.add {
+            writeln!(out, "    add hooks.SessionStart group {entry}")?;
+        }
+    }
+    if let Some(path) = &plan.codex_hook_unmanaged {
+        writeln!(
+            out,
+            "  matching Codex hook is present and user-managed at {}",
+            path.display()
+        )?;
     }
     for step in &plan.commands {
         writeln!(
@@ -186,20 +235,35 @@ fn write_plan(out: &mut dyn Write, plan: &Plan, removal: bool) -> io::Result<()>
 
 async fn install(args: InstallArgs) -> ExitCode {
     let target = args.target;
-    let report = match std::env::current_exe() {
-        Ok(due_binary) => {
-            let options = InstallOptions {
-                dry_run: args.dry_run,
-                host: target.host.into(),
-                install_dir: target.install_dir,
-                claude_bin: target.claude_bin,
-                codex_bin: target.codex_bin,
-                due_binary,
-                cli_version: CLI_VERSION.into(),
-            };
-            due_plugin::install(&options, crate::shutdown_signal).await
+    let unavailable: Vec<_> = [
+        (args.mcp && !cfg!(feature = "mcp-stdio"))
+            .then_some("--mcp requires mcp-stdio. This build has no due mcp."),
+        (args.hook && !cfg!(feature = "recall"))
+            .then_some("--hook requires recall. This build has no due recall."),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let report = if !unavailable.is_empty() {
+        Report::not_ready(CLI_VERSION, Some(unavailable.join("\n")))
+    } else {
+        match std::env::current_exe() {
+            Ok(due_binary) => {
+                let options = InstallOptions {
+                    dry_run: args.dry_run,
+                    mcp: args.mcp,
+                    hook: args.hook,
+                    host: target.host.into(),
+                    install_dir: target.install_dir,
+                    claude_bin: target.claude_bin,
+                    codex_bin: target.codex_bin,
+                    due_binary,
+                    cli_version: CLI_VERSION.into(),
+                };
+                due_plugin::install(&options, crate::shutdown_signal).await
+            }
+            Err(error) => Report::not_ready(CLI_VERSION, Some(error.to_string())),
         }
-        Err(error) => Report::not_ready(CLI_VERSION, Some(error.to_string())),
     };
     let written = present(target.output, &report, |out| {
         writeln!(out, "Plugin setup: {}", report.status)?;
@@ -241,11 +305,15 @@ async fn uninstall(args: UninstallArgs) -> ExitCode {
             write_plan(out, plan, true)?;
         }
         for host in &report.hosts {
-            writeln!(
+            write!(
                 out,
                 "{}: plugin {}, marketplace {}",
                 host.host, host.plugin, host.marketplace
             )?;
+            if host.host == "codex" {
+                write!(out, ", hook {}", host.hook)?;
+            }
+            writeln!(out)?;
             if let Some(error) = &host.error {
                 writeln!(out, "  {error}")?;
             }
@@ -281,10 +349,12 @@ async fn uninstall(args: UninstallArgs) -> ExitCode {
 async fn status(args: StatusArgs) -> ExitCode {
     let target = args.target;
     let options = StatusOptions {
+        dry_run: args.dry_run,
         host: target.host.into(),
         install_dir: target.install_dir,
         claude_bin: target.claude_bin,
         codex_bin: target.codex_bin,
+        due_binary: std::env::current_exe().ok(),
         cli_version: CLI_VERSION.into(),
     };
     let report: StatusReport = due_plugin::status(&options, crate::shutdown_signal).await;
@@ -310,7 +380,20 @@ async fn status(args: StatusArgs) -> ExitCode {
                     write!(out, " at {}", path.display())?;
                 }
             }
-            writeln!(out)?;
+            writeln!(
+                out,
+                ", MCP {}, hook {}",
+                if host.mcp { "installed" } else { "absent" },
+                match (host.hook, host.hook_managed) {
+                    (Some(true), Some(false)) => "present (user-managed)",
+                    (Some(true), _) => "installed",
+                    (Some(false), _) => "absent",
+                    (None, _) => "unknown",
+                }
+            )?;
+            if let Some(error) = &host.hook_error {
+                writeln!(out, "  {error}")?;
+            }
             if let Some(error) = &host.error {
                 writeln!(out, "  {error}")?;
             }
@@ -341,5 +424,5 @@ async fn status(args: StatusArgs) -> ExitCode {
         }
         Ok(())
     });
-    exit(written, report.status, &["reported"])
+    exit(written, report.status, &["planned", "reported"])
 }

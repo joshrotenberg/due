@@ -30,6 +30,7 @@ mod help_layout {
         "INDEX",
         "LAUNCH",
         "LIMITS",
+        "OPTIONAL INTEGRATIONS",
         "OPERATIONS",
         "PLANNING AND NATIVE OPTIONS",
         "PREVIEW AND RECOVERY",

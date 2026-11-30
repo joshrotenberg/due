@@ -44,10 +44,14 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::with_binary_directory("")
+    }
+
+    fn with_binary_directory(directory: &str) -> Self {
         let temp = tempfile::tempdir().unwrap();
-        let binary = temp
-            .path()
-            .join(format!("due{}", std::env::consts::EXE_SUFFIX));
+        let bin = temp.path().join(directory);
+        fs::create_dir_all(&bin).unwrap();
+        let binary = bin.join(format!("due{}", std::env::consts::EXE_SUFFIX));
         {
             let _guard = COPY_OR_SPAWN.lock().unwrap();
             fs::copy(env!("CARGO_BIN_EXE_due"), &binary).unwrap();
@@ -200,6 +204,13 @@ fi
 
     fn status(&self, args: &[&str]) -> Output {
         self.plugin("status").args(args).capture().unwrap()
+    }
+
+    #[cfg(all(unix, feature = "recall"))]
+    fn create_codex_home(&self) -> PathBuf {
+        let home = self.temp.path().canonicalize().unwrap().join("home/.codex");
+        fs::create_dir(&home).unwrap();
+        home
     }
 
     /// Recorded native invocations, one argument list for each host process.
@@ -499,7 +510,7 @@ fn refuses_unmanaged_directories_and_bad_metadata_without_changes() {
     for marker in [
         None,
         Some("{}"),
-        Some("{\"format_version\":2,\"managed_by\":\"due\",\"cli_version\":\"0.1.0\"}"),
+        Some("{\"format_version\":3,\"managed_by\":\"due\",\"cli_version\":\"0.1.0\"}"),
     ] {
         if let Some(bytes) = marker {
             fs::write(f.install.join(".due-install.json"), bytes).unwrap();
@@ -598,10 +609,11 @@ fn plugin_help_explains_scope_and_rejects_invalid_host() {
             "--claude-bin",
             "--codex-bin",
             "--output",
+            "--dry-run",
             "no model work",
         ];
-        if subcommand != "status" {
-            words.push("--dry-run");
+        if subcommand == "install" {
+            words.extend(["--mcp", "--hook", "both hosts", "hooks.SessionStart"]);
         }
         for word in words {
             assert!(text.contains(word), "{subcommand} help is missing {word}");
@@ -616,8 +628,8 @@ fn plugin_help_explains_scope_and_rejects_invalid_host() {
             Some(2)
         );
     }
-    // Status changes nothing, so it has no preview mode.
-    assert_eq!(f.status(&["--dry-run"]).status.code(), Some(2));
+    report(&f.status(&["--dry-run"]), 0, "planned");
+    assert!(!f.calls.exists());
     // The former command is gone, not aliased.
     let removed = Command::new(&f.binary).arg("init").capture().unwrap();
     assert_eq!(removed.status.code(), Some(2));
@@ -792,6 +804,701 @@ fn host<'a>(value: &'a Value, name: &str) -> &'a Value {
         .iter()
         .find(|host| host["host"] == name)
         .unwrap_or_else(|| panic!("no {name} result in {value}"))
+}
+
+#[cfg(all(unix, feature = "mcp-stdio", feature = "recall"))]
+#[test]
+fn optional_integrations_matrix() {
+    for flags in [&[][..], &["--mcp"], &["--hook"], &["--mcp", "--hook"]] {
+        let f = Fixture::with_binary_directory("due bin ' ; $(literal)");
+        let plugin = f.install.join("plugin/due");
+        let mcp_file = plugin.join(".mcp.json");
+        let claude_hooks = plugin.join("hooks/hooks.json");
+        let codex_hooks = f.create_codex_home().join("hooks.json");
+        let mcp = flags.contains(&"--mcp");
+        let hook = flags.contains(&"--hook");
+        let dry_flags = [flags, &["--dry-run"]].concat();
+        let preview = report(&f.run(&dry_flags), 0, "planned");
+        assert_eq!(
+            preview["plan"]["files"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!(mcp_file)),
+            mcp
+        );
+        assert_eq!(
+            preview["plan"]["files"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!(claude_hooks)),
+            hook
+        );
+        if hook {
+            assert_eq!(
+                preview["plan"]["codex_hooks"]["path"],
+                serde_json::json!(codex_hooks)
+            );
+            assert_eq!(preview["plan"]["codex_hooks"]["action"], "create");
+        } else {
+            assert!(preview["plan"]["codex_hooks"].is_null());
+        }
+        assert!(!f.install.exists() && !f.calls.exists());
+        assert!(!codex_hooks.exists());
+
+        report(&f.run(flags), 0, "installed");
+        let marker = read_json(&f.install.join(".due-install.json"));
+        assert_eq!(marker["format_version"], if mcp || hook { 2 } else { 1 });
+        let expected_mcp = if mcp {
+            serde_json::json!("./.mcp.json")
+        } else {
+            Value::Null
+        };
+        for name in ["claude", "codex"] {
+            let manifest = read_json(&plugin.join(format!(".{name}-plugin/plugin.json")));
+            assert_eq!(manifest["mcpServers"], expected_mcp);
+            assert!(manifest.get("hooks").is_none());
+        }
+        assert_eq!(mcp_file.is_file(), mcp);
+        assert_eq!(claude_hooks.is_file(), hook);
+        assert_eq!(codex_hooks.is_file(), hook);
+        if mcp {
+            let binary = Path::new(preview["plan"]["binary"].as_str().unwrap());
+            assert!(binary.is_absolute());
+            assert_eq!(
+                binary.canonicalize().unwrap(),
+                f.binary.canonicalize().unwrap()
+            );
+            assert_eq!(
+                read_json(&mcp_file),
+                serde_json::json!({
+                    "mcpServers": {"due": {
+                        "type": "stdio", "command": binary, "args": ["mcp"]
+                    }}
+                })
+            );
+        }
+        if hook {
+            for (provider, path) in [("claude", &claude_hooks), ("codex", &codex_hooks)] {
+                let config = read_json(path);
+                let start = config["hooks"]["SessionStart"].as_array().unwrap();
+                assert_eq!(start.len(), 1);
+                let entry = &start[0]["hooks"][0];
+                assert_eq!(entry["type"], "command");
+                assert_eq!(entry["timeout"], 5);
+                let command = entry["command"].as_str().unwrap();
+                assert!(command.ends_with(&format!(
+                    " recall hook session-start --provider {provider} || true"
+                )));
+                // Invoke only the generated Due hook with synthetic input.
+                let mut child = Command::new("/bin/sh")
+                    .args(["-c", command])
+                    .current_dir(f.temp.path().join("cwd"))
+                    .env_clear()
+                    .env("HOME", f.temp.path().join("home"))
+                    .env("PATH", "")
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn_fixture()
+                    .unwrap();
+                use std::io::Write;
+                child
+                    .stdin
+                    .take()
+                    .unwrap()
+                    .write_all(br#"{"session_id":"fixture-id"}"#)
+                    .unwrap();
+                let output = child.wait_with_output().unwrap();
+                let context: Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert!(
+                    context["hookSpecificOutput"]["additionalContext"]
+                        .as_str()
+                        .unwrap()
+                        .contains(&format!("{provider} session fixture-id"))
+                );
+                assert!(!f.temp.path().join("cwd/literal").exists());
+            }
+        }
+
+        let status = report(&f.status(&[]), 0, "reported");
+        for name in ["claude", "codex"] {
+            assert_eq!(host(&status, name)["mcp"], mcp);
+            assert_eq!(host(&status, name)["hook"], hook);
+        }
+        let output = f
+            .plugin_command("status", "text", &f.host, &f.codex_host)
+            .capture()
+            .unwrap();
+        assert!(output.status.success());
+        let text = String::from_utf8(output.stdout).unwrap();
+        let word = |installed| if installed { "installed" } else { "absent" };
+        assert_eq!(
+            text.matches(&format!("MCP {}, hook {}", word(mcp), word(hook)))
+                .count(),
+            2
+        );
+
+        let calls = fs::read(&f.calls).unwrap();
+        let hooks = fs::read(&codex_hooks).ok();
+        let preview = report(&f.uninstall(&["--dry-run"]), 0, "planned");
+        assert_eq!(
+            preview["plan"]["files"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!(mcp_file)),
+            mcp
+        );
+        assert_eq!(
+            preview["plan"]["files"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!(claude_hooks)),
+            hook
+        );
+        assert_eq!(
+            preview["plan"]["codex_hooks"]["action"].as_str(),
+            hook.then_some("delete")
+        );
+        assert_eq!(fs::read(&f.calls).unwrap(), calls);
+        assert_eq!(fs::read(&codex_hooks).ok(), hooks);
+        assert!(f.install.exists());
+        report(&f.uninstall(&[]), 0, "uninstalled");
+        assert!(!f.install.exists() && !codex_hooks.exists());
+    }
+}
+
+#[cfg(unix)]
+fn read_json(path: &Path) -> Value {
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+#[cfg(all(unix, feature = "mcp-stdio", feature = "recall"))]
+#[test]
+fn single_host_install_preserves_other_options_and_guards_shared_mcp() {
+    let f = Fixture::new();
+    let codex = f.create_codex_home().join("hooks.json");
+    let claude = f.install.join("plugin/due/hooks/hooks.json");
+    let mcp = f.install.join("plugin/due/.mcp.json");
+    report(&f.run(&["--mcp", "--hook"]), 0, "installed");
+    let before = [&claude, &codex, &mcp].map(|path| fs::read(path).unwrap());
+    let calls = fs::read(&f.calls).unwrap();
+    let preview = report(&f.status(&["--dry-run"]), 0, "planned");
+    let claude_preview = host(&preview, "claude");
+    assert_eq!(claude_preview["state"], "unknown");
+    assert_eq!(claude_preview["marketplace"], "unknown");
+    assert!(claude_preview["version"].is_null() && claude_preview["enabled"].is_null());
+    assert_eq!(claude_preview["mcp"], true);
+    assert_eq!(claude_preview["hook"], true);
+    assert_eq!(fs::read(&f.calls).unwrap(), calls);
+    for preview in [&[][..], &["--dry-run"]] {
+        let flags = [&["--host", "codex", "--hook"], preview].concat();
+        let rejected = report(&f.run(&flags), 1, "not_ready");
+        assert!(
+            rejected["plan"]["issues"][0]
+                .as_str()
+                .unwrap()
+                .contains("--host both")
+        );
+        assert_eq!(
+            [&claude, &codex, &mcp].map(|path| fs::read(path).unwrap()),
+            before
+        );
+        assert_eq!(fs::read(&f.calls).unwrap(), calls);
+    }
+    let preview = report(
+        &f.run(&["--host", "codex", "--mcp", "--hook", "--dry-run"]),
+        0,
+        "planned",
+    );
+    assert!(
+        !preview["plan"]["files"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(claude))
+    );
+    let installed = report(&f.run(&["--host", "codex", "--mcp"]), 0, "installed");
+    assert!(
+        !installed["files_written"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(claude))
+    );
+    assert_eq!(fs::read(&claude).unwrap(), before[0]);
+    assert_eq!(fs::read(&mcp).unwrap(), before[2]);
+    assert!(!codex.exists());
+    let status = report(&f.status(&[]), 0, "reported");
+    assert_eq!(host(&status, "claude")["hook"], true);
+    assert_eq!(host(&status, "codex")["hook"], false);
+    assert_eq!(host(&status, "codex")["mcp"], true);
+
+    report(
+        &f.run(&["--host", "codex", "--mcp", "--hook"]),
+        0,
+        "installed",
+    );
+    report(&f.run(&["--host", "claude", "--mcp"]), 0, "installed");
+    assert_eq!(fs::read(&codex).unwrap(), before[1]);
+    assert!(!claude.exists());
+}
+
+#[cfg(all(unix, feature = "recall"))]
+#[test]
+fn matching_user_hook_is_reported_and_never_adopted() {
+    let f = Fixture::new();
+    let path = f.create_codex_home().join("hooks.json");
+    let preview = report(
+        &f.run(&["--host", "codex", "--hook", "--dry-run"]),
+        0,
+        "planned",
+    );
+    let entry = &preview["plan"]["codex_hooks"]["add"];
+    let original =
+        serde_json::to_vec(&serde_json::json!({"hooks": {"SessionStart": [entry]}})).unwrap();
+    fs::write(&path, &original).unwrap();
+
+    let installed = report(&f.run(&["--host", "codex", "--hook"]), 0, "installed");
+    assert_eq!(
+        installed["plan"]["codex_hook_unmanaged"],
+        serde_json::json!(path)
+    );
+    assert!(installed["plan"]["codex_hooks"].is_null());
+    let marker = read_json(&f.install.join(".due-install.json"));
+    assert!(marker["codex_hook"].is_null());
+    assert_eq!(marker["format_version"], 1);
+    let status = report(&f.status(&["--host", "codex"]), 0, "reported");
+    assert_eq!(host(&status, "codex")["hook"], true);
+    assert_eq!(host(&status, "codex")["hook_managed"], false);
+    let output = f
+        .plugin_command("status", "text", &f.host, &f.codex_host)
+        .args(["--host", "codex"])
+        .capture()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .contains("hook present (user-managed)")
+    );
+    report(&f.uninstall(&["--host", "codex"]), 0, "uninstalled");
+    assert_eq!(fs::read(&path).unwrap(), original);
+}
+
+#[cfg(all(unix, feature = "recall"))]
+#[test]
+fn codex_hook_preserves_mode_and_recreated_file_is_owned() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Fixture::new();
+    let path = f.create_codex_home().join("hooks.json");
+    fs::write(&path, b"{}").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    let mode = || fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    report(&f.run(&["--host", "codex", "--hook"]), 0, "installed");
+    assert_eq!(mode(), 0o644);
+    report(&f.run(&["--host", "codex"]), 0, "installed");
+    assert_eq!(mode(), 0o644);
+    assert_eq!(read_json(&path), serde_json::json!({}));
+
+    report(&f.run(&["--host", "codex", "--hook"]), 0, "installed");
+    fs::remove_file(&path).unwrap();
+    let normal = f.temp.path().join("regular-file");
+    fs::write(&normal, b"").unwrap();
+    let normal_mode = fs::metadata(normal).unwrap().permissions().mode() & 0o777;
+    report(&f.run(&["--host", "codex", "--hook"]), 0, "installed");
+    assert_eq!(mode(), normal_mode);
+    assert_eq!(
+        read_json(&f.install.join(".due-install.json"))["codex_hook"]["created"],
+        "file"
+    );
+    report(&f.uninstall(&["--host", "codex"]), 0, "uninstalled");
+    assert!(!path.exists());
+}
+
+#[cfg(all(unix, feature = "recall"))]
+#[test]
+fn codex_hook_refuses_a_missing_home_and_linked_file() {
+    use std::os::unix::fs::symlink;
+
+    let f = Fixture::new();
+    let args = ["--host", "codex", "--hook"];
+    let rejected = report(&f.run(&args), 1, "not_ready");
+    assert!(
+        rejected["plan"]["issues"][0]
+            .as_str()
+            .unwrap()
+            .contains("Codex home directory must exist")
+    );
+    assert!(!f.temp.path().join("home/.codex").exists());
+    let path = f.create_codex_home().join("hooks.json");
+    let canary = f.temp.path().join("other.json");
+    fs::write(&canary, b"{}").unwrap();
+    symlink(&canary, &path).unwrap();
+    let rejected = report(&f.run(&args), 1, "not_ready");
+    assert!(
+        rejected["plan"]["issues"][0]
+            .as_str()
+            .unwrap()
+            .contains("not a regular file")
+    );
+    assert!(fs::symlink_metadata(&path).unwrap().is_symlink());
+    fs::remove_file(&path).unwrap();
+    fs::hard_link(&canary, &path).unwrap();
+    let rejected = report(&f.run(&args), 1, "not_ready");
+    assert!(
+        rejected["plan"]["issues"][0]
+            .as_str()
+            .unwrap()
+            .contains("hard-linked hooks file")
+    );
+    assert_eq!(fs::read(&canary).unwrap(), b"{}");
+    assert!(!f.install.exists() && !f.calls.exists());
+}
+
+#[cfg(all(unix, feature = "recall"))]
+#[test]
+fn codex_home_mismatch_is_unknown_in_status_and_stops_uninstall() {
+    let f = Fixture::new();
+    let path = f.create_codex_home().join("hooks.json");
+    report(&f.run(&["--host", "codex", "--hook"]), 0, "installed");
+    let different = f.temp.path().canonicalize().unwrap().join("other-codex");
+    fs::create_dir(&different).unwrap();
+    let other_file = different.join("hooks.json");
+    fs::write(&other_file, b"{}").unwrap();
+    let run = |subcommand, flags: &[&str]| {
+        f.plugin(subcommand)
+            .args(["--host", "codex"])
+            .args(flags)
+            .env("CODEX_HOME", &different)
+            .capture()
+            .unwrap()
+    };
+    for (flags, exit, outcome) in [
+        (&[][..], 1, "incomplete"),
+        (&["--dry-run"][..], 0, "planned"),
+    ] {
+        let status = report(&run("status", flags), exit, outcome);
+        let codex = host(&status, "codex");
+        assert!(codex["hook"].is_null());
+        assert!(codex["hook_managed"].is_null());
+        let diagnostic = codex["hook_error"].as_str().unwrap();
+        assert!(
+            diagnostic.contains(path.to_str().unwrap())
+                && diagnostic.contains(other_file.to_str().unwrap())
+        );
+    }
+    let calls = fs::read(&f.calls).unwrap();
+    let uninstall = report(&run("uninstall", &[]), 1, "not_ready");
+    let issue = uninstall["plan"]["issues"][0].as_str().unwrap();
+    assert!(issue.contains(path.to_str().unwrap()) && issue.contains(other_file.to_str().unwrap()));
+    assert_eq!(fs::read(&f.calls).unwrap(), calls);
+    assert_eq!(fs::read(&other_file).unwrap(), b"{}");
+    assert!(path.is_file());
+}
+
+#[cfg(all(unix, feature = "recall"))]
+#[test]
+fn missing_codex_cli_still_clears_hook_and_ownership() {
+    for manually_removed in [false, true] {
+        let f = Fixture::new();
+        let path = f.create_codex_home().join("hooks.json");
+        fs::write(&path, br#"{"other":1}"#).unwrap();
+        report(&f.run(&["--host", "codex", "--hook"]), 0, "installed");
+        let marker = f.install.join(".due-install.json");
+        assert_eq!(read_json(&marker)["format_version"], 2);
+        if manually_removed {
+            fs::write(&path, br#"{"other":1}"#).unwrap();
+            let status = report(&f.status(&["--host", "codex"]), 0, "reported");
+            assert_eq!(host(&status, "codex")["hook"], false);
+        }
+        let calls = fs::read(&f.calls).unwrap();
+        let run = |flags: &[&str]| {
+            f.plugin_command("uninstall", "json", &f.host, Path::new("/missing/codex"))
+                .args(["--host", "codex"])
+                .args(flags)
+                .capture()
+                .unwrap()
+        };
+        let preview = report(&run(&["--dry-run"]), 0, "planned");
+        assert_eq!(preview["directory"]["status"], "would_keep");
+        assert_eq!(preview["plan"]["marker_update"], serde_json::json!(marker));
+        let output = report(&run(&[]), 1, "partial_uninstall");
+        assert_eq!(
+            host(&output, "codex")["hook"],
+            if manually_removed {
+                "absent"
+            } else {
+                "removed"
+            }
+        );
+        assert_eq!(host(&output, "codex")["plugin"], "not_attempted");
+        assert_eq!(read_json(&path), serde_json::json!({"other": 1}));
+        assert_eq!(
+            output["files_written"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!(path)),
+            !manually_removed
+        );
+        assert_eq!(read_json(&marker)["format_version"], 1);
+        assert!(read_json(&marker)["codex_hook"].is_null());
+        assert_eq!(fs::read(&f.calls).unwrap(), calls);
+        assert!(f.native_state("installed-codex"));
+    }
+}
+
+#[cfg(all(unix, any(not(feature = "mcp-stdio"), not(feature = "recall"))))]
+#[test]
+#[ignore = "requires a separately built full Due binary in DUE_PLUGIN_TEST_FULL_BINARY"]
+fn reduced_build_inspects_and_removes_a_full_build_package() {
+    let mut f = Fixture::new();
+    let codex_home = f.temp.path().join("home/.codex");
+    fs::create_dir(&codex_home).unwrap();
+    let reduced = f.binary.clone();
+    f.binary = f.temp.path().join("full-due");
+    {
+        let _guard = COPY_OR_SPAWN.lock().unwrap();
+        fs::copy(
+            std::env::var_os("DUE_PLUGIN_TEST_FULL_BINARY").unwrap(),
+            &f.binary,
+        )
+        .unwrap();
+    }
+    report(&f.run(&["--mcp", "--hook"]), 0, "installed");
+    assert_eq!(
+        read_json(&f.install.join(".due-install.json"))["format_version"],
+        2
+    );
+    f.binary = reduced;
+    let status = report(&f.status(&[]), 0, "reported");
+    for name in ["claude", "codex"] {
+        assert_eq!(host(&status, name)["mcp"], true);
+        assert_eq!(host(&status, name)["hook"], true);
+    }
+    report(&f.uninstall(&[]), 0, "uninstalled");
+    assert!(!f.install.exists() && !codex_home.join("hooks.json").exists());
+}
+
+#[cfg(all(unix, feature = "recall"))]
+#[test]
+#[ignore = "requires an older version-1-only Due binary in DUE_PLUGIN_TEST_V1_BINARY"]
+fn version_one_only_build_refuses_a_managed_codex_hook_package() {
+    let mut f = Fixture::new();
+    let hooks = f.create_codex_home().join("hooks.json");
+    report(&f.run(&["--host", "codex", "--hook"]), 0, "installed");
+    f.binary = f.temp.path().join("old-due");
+    {
+        let _guard = COPY_OR_SPAWN.lock().unwrap();
+        fs::copy(
+            std::env::var_os("DUE_PLUGIN_TEST_V1_BINARY").unwrap(),
+            &f.binary,
+        )
+        .unwrap();
+    }
+    let old = report(&f.uninstall(&["--host", "codex"]), 1, "not_ready");
+    assert_eq!(
+        old["plan"]["issues"][0],
+        "unrecognized Due install metadata"
+    );
+    assert!(hooks.exists());
+}
+
+#[cfg(all(unix, feature = "mcp-stdio", feature = "recall"))]
+#[test]
+fn reinstall_reconciles_options_and_preserves_other_codex_hooks() {
+    let f = Fixture::new();
+    let codex_home = f.temp.path().canonicalize().unwrap().join("custom-codex");
+    fs::create_dir(&codex_home).unwrap();
+    let path = codex_home.join("hooks.json");
+    let other = serde_json::json!({
+        "hooks": {
+            "SessionStart": [{"matcher": "startup", "hooks": [
+                {"type": "command", "command": "other-hook session-start --provider codex", "timeout": 5}
+            ]}],
+            "Stop": [{"hooks": [{"type": "command", "command": "some-stop-hook"}]}]
+        },
+        "other": {"enabled": true}
+    });
+    fs::write(&path, serde_json::to_vec(&other).unwrap()).unwrap();
+    let run = |subcommand, flags: &[&str]| {
+        f.plugin(subcommand)
+            .env("CODEX_HOME", &codex_home)
+            .args(flags)
+            .capture()
+            .unwrap()
+    };
+
+    report(&run("install", &["--mcp"]), 0, "installed");
+    assert_eq!(read_json(&path), other);
+    let dry = report(&run("install", &["--hook", "--dry-run"]), 0, "planned");
+    assert_eq!(
+        dry["plan"]["files_removed"],
+        serde_json::json!([f.install.join("plugin/due/.mcp.json")])
+    );
+    assert_eq!(dry["plan"]["codex_hooks"]["action"], "update");
+    assert_eq!(read_json(&path), other);
+    assert!(f.install.join("plugin/due/.mcp.json").is_file());
+    report(&run("install", &["--hook"]), 0, "installed");
+    assert!(!f.install.join("plugin/due/.mcp.json").exists());
+    let installed = read_json(&path);
+    let mut without_due = installed.clone();
+    let entries = without_due["hooks"]["SessionStart"].as_array_mut().unwrap();
+    assert_eq!(entries.len(), 2);
+    let due = entries.pop().unwrap();
+    assert_eq!(without_due, other);
+
+    let bytes = fs::read(&path).unwrap();
+    let preview = report(&run("install", &["--hook", "--dry-run"]), 0, "planned");
+    assert!(preview["plan"]["codex_hooks"].is_null());
+    report(&run("install", &["--hook"]), 0, "installed");
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+
+    let dry = report(&run("install", &["--dry-run"]), 0, "planned");
+    assert_eq!(dry["plan"]["codex_hooks"]["remove"], due);
+    assert_eq!(dry["plan"]["codex_hooks"]["action"], "update");
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    report(&run("install", &[]), 0, "installed");
+    assert_eq!(read_json(&path), other);
+    assert!(!f.install.join("plugin/due/hooks").exists());
+
+    report(&run("install", &["--mcp", "--hook"]), 0, "installed");
+    let preview = report(
+        &run("uninstall", &["--host", "codex", "--dry-run"]),
+        0,
+        "planned",
+    );
+    assert_eq!(preview["directory"]["status"], "would_keep");
+    assert_eq!(
+        preview["plan"]["marker_update"],
+        serde_json::json!(f.install.join(".due-install.json"))
+    );
+    assert_eq!(preview["plan"]["codex_hooks"]["remove"], due);
+    report(&run("uninstall", &["--host", "codex"]), 0, "uninstalled");
+    assert_eq!(read_json(&path), other);
+    let status = report(&run("status", &[]), 0, "reported");
+    assert_eq!(host(&status, "claude")["hook"], true);
+    assert_eq!(host(&status, "codex")["hook"], false);
+    assert_eq!(host(&status, "codex")["mcp"], false);
+    report(&run("uninstall", &[]), 0, "uninstalled");
+    assert_eq!(read_json(&path), other);
+}
+
+#[cfg(all(unix, feature = "mcp-stdio", feature = "recall"))]
+#[test]
+fn invalid_codex_hooks_are_refused_before_package_or_host_changes() {
+    let f = Fixture::new();
+    let hooks = f.temp.path().join("home/.codex/hooks.json");
+    fs::create_dir(hooks.parent().unwrap()).unwrap();
+    for bad in [
+        "{broken",
+        "null",
+        r#"{"hooks":[]}"#,
+        r#"{"hooks":{"SessionStart":{}}}"#,
+        r#"{"hooks":{"SessionStart":[{"hooks":"broken"}]}}"#,
+    ] {
+        fs::write(&hooks, bad).unwrap();
+        let result = report(&f.run(&["--mcp", "--hook"]), 1, "not_ready");
+        assert!(
+            result["plan"]["issues"][0]
+                .as_str()
+                .unwrap()
+                .contains("hooks.json")
+        );
+        assert!(!f.install.exists() && !f.calls.exists());
+        assert_eq!(fs::read_to_string(&hooks).unwrap(), bad);
+    }
+    fs::remove_file(&hooks).unwrap();
+    report(&f.run(&["--mcp", "--hook"]), 0, "installed");
+    fs::write(&hooks, "{broken").unwrap();
+    let calls = fs::read(&f.calls).unwrap();
+    let marker_path = f.install.join(".due-install.json");
+    let marker = fs::read(&marker_path).unwrap();
+    report(&f.run(&[]), 1, "not_ready");
+    report(&f.uninstall(&[]), 1, "not_ready");
+    assert_eq!(fs::read_to_string(&hooks).unwrap(), "{broken");
+    assert_eq!(fs::read(&marker_path).unwrap(), marker);
+    assert_eq!(fs::read(&f.calls).unwrap(), calls);
+    assert!(f.install.join("plugin/due/.mcp.json").is_file());
+}
+
+#[cfg(all(unix, feature = "mcp-stdio", feature = "recall"))]
+#[test]
+fn existing_hook_structure_and_edited_groups_survive_uninstall() {
+    for original in [
+        serde_json::json!({"unknown": 1}),
+        serde_json::json!({"hooks": {}}),
+        serde_json::json!({"hooks": {"SessionStart": []}}),
+    ] {
+        let f = Fixture::new();
+        let path = f.create_codex_home().join("hooks.json");
+        fs::write(&path, serde_json::to_vec(&original).unwrap()).unwrap();
+        report(&f.run(&["--host", "codex", "--hook"]), 0, "installed");
+        assert!(!f.install.join("plugin/due/hooks").exists());
+        report(&f.uninstall(&["--host", "codex"]), 0, "uninstalled");
+        assert_eq!(read_json(&path), original);
+    }
+
+    let f = Fixture::new();
+    let path = f.create_codex_home().join("hooks.json");
+    report(&f.run(&["--hook"]), 0, "installed");
+    let mut edited = read_json(&path);
+    edited["hooks"]["SessionStart"][0]["matcher"] = serde_json::json!("resume");
+    let bytes = serde_json::to_vec(&edited).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    let status = report(&f.status(&[]), 0, "reported");
+    assert_eq!(host(&status, "codex")["hook"], false);
+    report(&f.uninstall(&[]), 0, "uninstalled");
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+}
+
+#[cfg(unix)]
+#[test]
+fn unrecorded_optional_package_files_are_refused() {
+    for name in ["plugin/due/.mcp.json", "plugin/due/hooks/hooks.json"] {
+        let f = Fixture::new();
+        report(&f.run(&[]), 0, "installed");
+        let marker = f.install.join(".due-install.json");
+        let mut previous: Value = serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
+        previous.as_object_mut().unwrap().remove("bundle");
+        fs::write(marker, serde_json::to_vec(&previous).unwrap()).unwrap();
+        let status = report(&f.status(&[]), 0, "reported");
+        for name in ["claude", "codex"] {
+            assert_eq!(host(&status, name)["mcp"], false);
+            assert_eq!(host(&status, name)["hook"], false);
+        }
+        let unrecorded = f.install.join(name);
+        fs::create_dir_all(unrecorded.parent().unwrap()).unwrap();
+        fs::write(&unrecorded, "{}").unwrap();
+        let calls = fs::read(&f.calls).unwrap();
+        report(&f.run(&[]), 1, "not_ready");
+        report(&f.uninstall(&[]), 1, "not_ready");
+        assert_eq!(fs::read(&f.calls).unwrap(), calls);
+        assert_eq!(fs::read_to_string(&unrecorded).unwrap(), "{}");
+    }
+}
+
+#[cfg(any(not(feature = "mcp-stdio"), not(feature = "recall")))]
+#[test]
+fn optional_integrations_require_their_cli_features() {
+    let f = Fixture::new();
+    for (flag, command, available) in [
+        ("--mcp", "due mcp", cfg!(feature = "mcp-stdio")),
+        ("--hook", "due recall", cfg!(feature = "recall")),
+    ] {
+        if available {
+            continue;
+        }
+        for flags in [vec![flag], vec![flag, "--dry-run"]] {
+            let value = report(&f.run(&flags), 1, "not_ready");
+            assert!(
+                value["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("This build has no {command}"))
+            );
+            assert!(value["plan"].is_null());
+            assert!(!f.install.exists() && !f.calls.exists());
+            assert!(!f.temp.path().join("home/.codex").exists());
+        }
+    }
 }
 
 #[cfg(unix)]

@@ -621,6 +621,19 @@ WHAT SETUP DOES:
   Keep the package directory in place and due on the host's PATH. The caller
   manages Due, provider binaries, and credentials. Setup starts no model turn.
 
+OPTIONAL INTEGRATIONS:
+  --mcp adds plugin/due/.mcp.json and references it from both native plugin
+  manifests. The host starts the absolute Due executable with `mcp` in the
+  host's starting directory. That directory bounds the run tool. With recall
+  enabled, the Recall tools can read sessions across the machine.
+  --hook adds a five-second SessionStart hook that gives Recall the current
+  session ID. Claude loads plugin/due/hooks/hooks.json. For Codex, Due adds
+  one group to hooks.SessionStart in $CODEX_HOME/hooks.json (default
+  ~/.codex). Reinstall applies hook options to selected hosts. The Codex home
+  directory must exist. To change the shared MCP declaration, select both
+  hosts if both are registered. Omit an option on reinstall to remove it, or
+  use due plugin uninstall to remove the plugin and its integrations.
+
 PREVIEW AND RECOVERY:
   --dry-run reads metadata and resolves the selected host executables.
   It writes nothing and starts no host process. Select only installed hosts.
@@ -672,6 +685,9 @@ WHAT REMOVAL DOES:
   directory is kept while the other host is recorded as using it, or when its
   metadata does not record its hosts. Uninstall both hosts to remove it. An
   older managed package can be removed even if it lacks newer bundled files.
+  For Codex, Due removes its exact recorded SessionStart group from
+  hooks.json. Due clears that hook even if the Codex CLI is unavailable. The
+  result is partial_uninstall while native removal is pending.
   The due executable, provider CLIs, credentials and other plugins are
   untouched.
 
@@ -693,9 +709,10 @@ FILES:
 
 OUTPUT AND EXIT CODES:
   Text summarizes removal. --output json returns one versioned report with a
-  result for each host and the directory. 0 means planned or uninstalled,
-  1 means not ready or partially uninstalled, 2 means an argument error, and
-  130 means cancelled. Removal starts no model work.
+  result for each host and the directory. files_written lists files rewritten
+  during removal, such as hooks.json or a retained package marker. 0 means
+  planned or uninstalled, 1 means not ready or partially uninstalled, 2 means
+  an argument error, and 130 means cancelled. Removal starts no model work.
 
 LEARN MORE:
   due plugin status # Confirm what remains in each host
@@ -707,6 +724,7 @@ pub const PLUGIN_STATUS: &str = r#"EXAMPLES:
     due plugin status # Inspect both hosts
     due plugin status --host claude # Inspect only Claude Code
     due plugin status --output json # One versioned report
+    due plugin status --dry-run # Inspect local records without starting hosts
 
 WHAT STATUS REPORTS:
   For each selected host: whether due@due-local is installed, the version and
@@ -717,11 +735,22 @@ WHAT STATUS REPORTS:
   bundled_version is the plugin version in this binary. A host on another
   version needs `due plugin install`. A selected host whose CLI is not found
   is reported as unavailable.
+  Claude's mcp and hook describe the managed package declarations. Claude
+  Code picks up package changes on its next plugin update. For Codex, status
+  reads $CODEX_HOME/hooks.json (default ~/.codex/hooks.json) and reports
+  whether the matching hook is present and managed by Due. If the recorded
+  and current hooks paths differ, status reports the hook as unknown.
 
 READ-ONLY:
-  Status runs only each host's `plugin list` and `plugin marketplace list`
-  commands, writes no file and changes no registration.
-  It starts no model work and does not verify skill discovery in a host session.
+  Status reads local files and uses each host's `plugin list` and
+  `plugin marketplace list` commands. It writes no file, changes no
+  registration and starts no model work. It does not verify skill discovery
+  in a host session.
+  --dry-run returns planned with exit 0 after resolving the paths. For an
+  available host, plugin and marketplace states stay unknown. Host version
+  and enabled state also stay unknown. Claude's mcp and hook are inferred
+  from the recorded host registration, option flags and package files.
+  The preview still inspects the Codex hooks file.
 
 ENVIRONMENT VARIABLES:
   XDG_DATA_HOME  Absolute parent directory for the default Due package.
@@ -734,9 +763,8 @@ FILES:
 
 OUTPUT AND EXIT CODES:
   Text summarizes status. --output json returns one versioned status report.
-  0 means every selected host was inspected or unavailable. 1 means a host
-  could not be inspected or the paths are invalid. 2 means an argument error
-  and 130 means cancelled.
+  0 means planned or reported. 1 means incomplete inspection or invalid
+  paths. 2 means an argument error and 130 means cancelled.
 
 LEARN MORE:
   due plugin install --help # Install or refresh the plugin
