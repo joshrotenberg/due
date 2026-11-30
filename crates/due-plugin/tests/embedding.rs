@@ -35,3 +35,36 @@ async fn host_can_plan_without_the_due_executable_or_host_registration() {
     assert_eq!(receipt["completed_steps"], json!([]));
     assert!(!target.exists());
 }
+
+#[test]
+fn status_error_keeps_the_bundled_base_version() {
+    let status = due_plugin::StatusReport::not_ready("embedding-client", None);
+    let report = serde_json::to_value(status).unwrap();
+    assert_eq!(report["bundled_version"], env!("CARGO_PKG_VERSION"));
+    assert!(report["expected_version"].is_null());
+}
+
+#[tokio::test]
+async fn skills_only_status_can_compute_the_expected_version_without_a_binary_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let args = due_plugin::StatusOptions {
+        dry_run: true,
+        host: Host::Claude,
+        install_dir: Some(temp.path().join("managed")),
+        claude_bin: Some("/bin/sh".into()),
+        codex_bin: None,
+        due_binary: None,
+        cli_version: "embedding-client".into(),
+    };
+    let report = due_plugin::status(&args, || -> io::Result<Pending<()>> {
+        panic!("dry run must not register cancellation");
+    })
+    .await;
+    assert_eq!(report.bundled_version, env!("CARGO_PKG_VERSION"));
+    assert!(
+        report
+            .expected_version
+            .unwrap()
+            .starts_with(concat!(env!("CARGO_PKG_VERSION"), "+due."))
+    );
+}
