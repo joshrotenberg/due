@@ -6,7 +6,7 @@ multiple workers over MCP. Use whichever provider you already have installed
 and authenticated. Native tools and permissions come from the provider, and the
 caller supplies the assignment and verifies the result.
 
-Read the [Due documentation](https://joshrotenberg.github.io/due/).
+Read the [Due documentation](https://joshrotenberg.com/due/).
 
 ## Install and run
 
