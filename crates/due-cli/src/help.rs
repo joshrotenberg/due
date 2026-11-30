@@ -620,20 +620,23 @@ WHAT SETUP DOES:
   manifests. Apply refreshes the managed package and registers it through each
   selected host CLI. Existing matching marketplace registrations are retained.
   Keep the package directory in place and due on the host's PATH. The caller
-  manages Due, provider binaries, and credentials. Setup starts no model turn.
+  manages Due, provider binaries, and credentials. Setup starts no model work.
 
 OPTIONAL INTEGRATIONS:
   --mcp adds plugin/due/.mcp.json and references it from both native plugin
   manifests. The host starts the absolute Due executable with `mcp` in the
   host's starting directory. That directory bounds the run tool. With recall
   enabled, the Recall tools can read sessions across the machine.
+  A [mcp_servers.due] table in $CODEX_HOME/config.toml takes precedence
+  over the plugin server.
   --hook adds a five-second SessionStart hook that gives Recall the current
   session ID. Claude loads plugin/due/hooks/hooks.json. For Codex, Due adds
   one group to hooks.SessionStart in $CODEX_HOME/hooks.json (default
-  ~/.codex). Reinstall applies hook options to selected hosts. The Codex home
-  directory must exist. To change the shared MCP declaration, select both
-  hosts if both are registered. Omit an option on reinstall to remove it, or
-  use due plugin uninstall to remove the plugin and its integrations.
+  ~/.codex/hooks.json). Codex asks you to trust a new or changed hook with
+  /hooks before it runs. Reinstall applies hook options to selected hosts.
+  The Codex home directory must exist. To change the shared MCP declaration,
+  select both hosts if both are registered. Omit an option on reinstall to
+  remove it, or use due plugin uninstall to remove the plugin.
 
 PREVIEW AND RECOVERY:
   --dry-run reads metadata and resolves the selected host executables.
@@ -658,7 +661,7 @@ FILES:
 OUTPUT AND EXIT CODES:
   Text summarizes setup. --output json returns one versioned setup report.
   0 means planned or installed, 1 means not ready or partially installed,
-  2 means an argument error and 130 means cancelled. Setup starts no model work.
+  2 means an argument error and 130 means cancelled.
 
 LEARN MORE:
   due plugin status # Check the result in each host
@@ -732,7 +735,8 @@ WHAT STATUS REPORTS:
   enabled state the host reports, and whether the due-local marketplace is
   registered at the managed directory, elsewhere, or absent. For the managed
   directory: whether the package is present, its plugin version, the Due
-  version that wrote it, and update_available when bundled files are missing.
+  version that wrote it, and update_available when bundled files are missing
+  or the legacy root plugin.json is present.
   bundled_version is the plugin version in this binary. A host on another
   version needs `due plugin install`. A selected host whose CLI is not found
   is reported as unavailable.
@@ -741,6 +745,15 @@ WHAT STATUS REPORTS:
   reads $CODEX_HOME/hooks.json (default ~/.codex/hooks.json) and reports
   whether the matching hook is present and managed by Due. If the recorded
   and current hooks paths differ, status reports the hook as unknown.
+  For Codex, mcp is true when the installed plugin declares a server Codex
+  would load. A legacy root plugin.json hides the native manifest. Reinstall
+  to remove it. A [mcp_servers.due] entry in config.toml takes precedence.
+  In that case, mcp_config is "overrides_plugin" and Codex uses the
+  configured server instead. The override does not change mcp.
+  Status checks config.toml only for packages installed with --mcp and reports
+  an unreadable or invalid file.
+  Codex runs a new or changed hook only after you trust it with /hooks.
+  Due does not read hook trust.
 
 READ-ONLY:
   Status reads local files and uses each host's `plugin list` and
@@ -751,7 +764,7 @@ READ-ONLY:
   available host, plugin and marketplace states stay unknown. Host version
   and enabled state also stay unknown. Claude's mcp and hook are inferred
   from the recorded host registration, option flags and package files.
-  The preview still inspects the Codex hooks file.
+  The preview still inspects the Codex hook, config and package files.
 
 ENVIRONMENT VARIABLES:
   XDG_DATA_HOME  Absolute parent directory for the default Due package.

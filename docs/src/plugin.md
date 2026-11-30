@@ -17,6 +17,17 @@ Each command's `--output json` returns its own versioned report. See
 [installation and recovery](install.md#install-the-bundled-plugin) for paths,
 partial failures, update, removal and migration rules.
 
+With `--mcp`, both native manifests reference `./.mcp.json`. In Codex status,
+`mcp: true` means the installed plugin declares a server Codex would load.
+If `$CODEX_HOME/config.toml` contains a `[mcp_servers.due]` table, status
+also reports `mcp_config: "overrides_plugin"`. Codex uses that config entry
+instead, and `mcp` stays true.
+
+With `--hook`, Due adds a SessionStart hook to
+`$CODEX_HOME/hooks.json`. Codex home defaults to `~/.codex`. Codex asks you
+to trust a new or changed hook with `/hooks` before it runs. Status reports
+whether the hook is installed. Due does not read hook trust.
+
 The skills-only plugin in [`plugin/due`](https://github.com/joshrotenberg/due/tree/main/plugin/due) provides
 [`delegate`](https://github.com/joshrotenberg/due/blob/main/plugin/due/skills/delegate/SKILL.md),
 [`work-loop`](https://github.com/joshrotenberg/due/blob/main/plugin/due/skills/work-loop/SKILL.md) for orders larger

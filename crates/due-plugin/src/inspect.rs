@@ -1,13 +1,18 @@
 //! Report where the managed plugin is installed, without changing anything.
 
-use std::{fs, future::Future, io, path::PathBuf};
+use std::{
+    fs,
+    future::Future,
+    io,
+    path::{Path, PathBuf},
+};
 
 use serde::Serialize;
 use serde_json::Value;
 
 use super::{
-    Action, CLAUDE_HOOKS, HOST_TIMEOUT, Host, MANIFEST, MCP_CONFIG, Metadata, ResolvedHost,
-    Selection, Step, directory,
+    Action, CLAUDE_HOOKS, CODEX_MANIFEST, HOST_TIMEOUT, Host, LEGACY_MANIFEST, MANIFEST,
+    MCP_CONFIG, Metadata, ResolvedHost, Selection, Step, codex_file, directory,
     hooks::{self, HookStatus},
     installed, list_plugins, missing_bundle_files, registration, resolve_hosts, run_host,
     validate_tree,
@@ -49,16 +54,77 @@ pub struct HostStatus {
     pub marketplace: &'static str,
     /// Location the host records for the `due-local` marketplace.
     pub marketplace_path: Option<PathBuf>,
-    /// Whether the managed plugin declares the optional MCP server.
+    /// Whether the managed plugin declares the optional MCP server. For Codex,
+    /// true means the installed plugin declares a server Codex would load.
+    /// When `mcp_config` is `"overrides_plugin"`, Codex uses the
+    /// `[mcp_servers.due]` config entry instead. The override does not change this field.
     pub mcp: bool,
+    /// Codex config observation when a Due override exists or inspection is unavailable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mcp_config: Option<CodexMcpConfig>,
     /// Whether the SessionStart hook is present, or null when it is unknown.
     pub hook: Option<bool>,
     /// Whether a present hook belongs to Due.
     pub hook_managed: Option<bool>,
+    /// For a present Codex hook, Due reports installation without inspecting trust.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hook_trust: Option<&'static str>,
     /// Why the hook could not be inspected.
     pub hook_error: Option<String>,
     /// Diagnostic, if the host could not be inspected.
     pub error: Option<String>,
+}
+
+/// Result of checking Codex config.toml for a Due server override.
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CodexMcpConfig {
+    /// The user-configured Due server takes precedence.
+    OverridesPlugin,
+    /// The file could not be located or read.
+    Unreadable,
+    /// The file contains invalid UTF-8 or TOML.
+    Invalid,
+}
+
+fn codex_mcp_config() -> Option<CodexMcpConfig> {
+    let path = match codex_file("config.toml") {
+        Ok(path) => path,
+        Err(_) => return Some(CodexMcpConfig::Unreadable),
+    };
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+        Err(_) => return Some(CodexMcpConfig::Unreadable),
+    };
+    let Ok(config) = std::str::from_utf8(&bytes) else {
+        return Some(CodexMcpConfig::Invalid);
+    };
+    match config.parse::<toml::Table>() {
+        Ok(table) => table
+            .get("mcp_servers")
+            .and_then(|servers| servers.get("due"))
+            .is_some_and(toml::Value::is_table)
+            .then_some(CodexMcpConfig::OverridesPlugin),
+        Err(_) => Some(CodexMcpConfig::Invalid),
+    }
+}
+
+fn read_manifest(path: &Path) -> Option<Value> {
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+fn codex_declares_mcp(root: &Path) -> bool {
+    !root.join(LEGACY_MANIFEST).exists()
+        && read_manifest(&root.join(CODEX_MANIFEST))
+            .is_some_and(|manifest| manifest["mcpServers"] == "./.mcp.json")
+        && read_manifest(&root.join(MCP_CONFIG)).is_some_and(|config| {
+            let server = &config["mcpServers"]["due"];
+            server["type"] == "stdio"
+                && server["command"]
+                    .as_str()
+                    .is_some_and(|command| !command.is_empty())
+        })
 }
 
 /// The managed marketplace directory on disk.
@@ -72,7 +138,7 @@ pub struct PackageStatus {
     pub version: Option<String>,
     /// Version of the Due executable that wrote the package.
     pub cli_version: Option<String>,
-    /// Whether the installed package predates files in the current bundle.
+    /// Whether bundled files are missing or the legacy root manifest is present.
     pub update_available: bool,
     /// Why the directory is not a valid Due package.
     pub error: Option<String>,
@@ -126,11 +192,10 @@ fn package_status(install_dir: PathBuf) -> (PackageStatus, Option<Metadata>) {
     let metadata = match validate_tree(root, false) {
         Ok(Some(metadata)) => {
             status.state = "present";
-            status.update_available = missing_bundle_files(root, &metadata);
+            status.update_available =
+                root.join(LEGACY_MANIFEST).exists() || missing_bundle_files(root, &metadata);
             status.cli_version = Some(metadata.cli_version.clone());
-            status.version = fs::read(root.join("plugin/due/plugin.json"))
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            status.version = read_manifest(&root.join(CODEX_MANIFEST))
                 .and_then(|manifest| manifest["version"].as_str().map(str::to_owned));
             Some(metadata)
         }
@@ -209,6 +274,8 @@ where
             marketplace: "unknown",
             marketplace_path: None,
             mcp: false,
+            mcp_config: None,
+            hook_trust: None,
             hook: Some(false),
             hook_managed: Some(false),
             hook_error: None,
@@ -284,7 +351,13 @@ where
             } else {
                 result.state == "installed" && result.marketplace == "registered"
             };
-            result.mcp = managed && metadata.bundle.mcp && root.join(MCP_CONFIG).is_file();
+            result.mcp = managed
+                && metadata.bundle.mcp
+                && if host.name == "codex" {
+                    codex_declares_mcp(&root)
+                } else {
+                    root.join(MCP_CONFIG).is_file()
+                };
             if host.name == "claude" {
                 let hook =
                     managed && metadata.bundle.claude_hook && root.join(CLAUDE_HOOKS).is_file();
@@ -293,6 +366,12 @@ where
             }
         }
         if host.name == "codex" && report.status != "cancelled" {
+            if metadata
+                .as_ref()
+                .is_some_and(|metadata| metadata.bundle.mcp)
+            {
+                result.mcp_config = codex_mcp_config();
+            }
             let record = metadata
                 .as_ref()
                 .and_then(|metadata| metadata.codex_hook.as_ref());
@@ -302,7 +381,9 @@ where
                 .filter(|path| path.to_str().is_some());
             match hooks::inspect(record, binary) {
                 Ok(hook) => {
-                    result.hook = Some(!matches!(hook, HookStatus::Absent));
+                    let present = !matches!(hook, HookStatus::Absent);
+                    result.hook = Some(present);
+                    result.hook_trust = present.then_some("not_checked");
                     result.hook_managed = Some(matches!(hook, HookStatus::Managed));
                 }
                 Err(error) => {

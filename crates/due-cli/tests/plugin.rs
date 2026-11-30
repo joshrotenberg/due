@@ -259,7 +259,7 @@ fn relocated_dry_run_is_write_free_and_starts_no_host() {
     let value = report(&f.run(&["--dry-run"]), 0, "planned");
     assert_eq!(value["plan"]["ready"], true);
     assert_eq!(value["plan"]["commands"].as_array().unwrap().len(), 8);
-    assert_eq!(value["plan"]["files"].as_array().unwrap().len(), 10);
+    assert_eq!(value["plan"]["files"].as_array().unwrap().len(), 9);
     assert!(
         value["plan"]["files"]
             .as_array()
@@ -280,12 +280,9 @@ fn standalone_apply_materializes_both_formats_and_only_native_plugin_commands() 
     let f = Fixture::new();
     let value = report(&f.run(&[]), 0, "installed");
     assert_eq!(value["completed_steps"].as_array().unwrap().len(), 7);
-    assert_eq!(value["files_written"].as_array().unwrap().len(), 10);
+    assert_eq!(value["files_written"].as_array().unwrap().len(), 9);
     let plugin = f.install.join("plugin/due");
-    assert_eq!(
-        fs::read(plugin.join("plugin.json")).unwrap(),
-        include_bytes!("../../../plugin/due/plugin.json")
-    );
+    assert!(!plugin.join("plugin.json").exists());
     assert_eq!(
         fs::read(plugin.join("skills/delegate/SKILL.md")).unwrap(),
         include_bytes!("../../../plugin/due/skills/delegate/SKILL.md")
@@ -298,18 +295,14 @@ fn standalone_apply_materializes_both_formats_and_only_native_plugin_commands() 
         fs::read(plugin.join("skills/recall/SKILL.md")).unwrap(),
         include_bytes!("../../../plugin/due/skills/recall/SKILL.md")
     );
-    for file in [
-        "plugin.json",
-        ".claude-plugin/plugin.json",
-        ".codex-plugin/plugin.json",
-    ] {
+    for file in [".claude-plugin/plugin.json", ".codex-plugin/plugin.json"] {
         let manifest: Value =
             serde_json::from_slice(&fs::read(plugin.join(file)).unwrap()).unwrap();
         assert_eq!(manifest["name"], "due");
         assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
     }
     let portable: Value =
-        serde_json::from_slice(&fs::read(plugin.join("plugin.json")).unwrap()).unwrap();
+        serde_json::from_str(include_str!("../../../plugin/due/plugin.json")).unwrap();
     let codex: Value =
         serde_json::from_slice(&fs::read(plugin.join(".codex-plugin/plugin.json")).unwrap())
             .unwrap();
@@ -418,7 +411,7 @@ fn failed_native_step_preserves_local_package_and_stops_before_later_hosts() {
             .unwrap()
             .contains("synthetic setup failure")
     );
-    assert_eq!(value["files_written"].as_array().unwrap().len(), 10);
+    assert_eq!(value["files_written"].as_array().unwrap().len(), 9);
     // The host whose registration failed is not recorded as using the directory.
     assert_eq!(f.recorded_hosts(), serde_json::json!([]));
     assert!(
@@ -444,16 +437,22 @@ fn rerun_refreshes_only_owned_package_and_lock_is_exclusive() {
     report(&f.run(&[]), 0, "installed");
     let skill = f.install.join("plugin/due/skills/delegate/SKILL.md");
     fs::write(&skill, "old managed bytes").unwrap();
-    // Updating from the one-shot package must refresh all portable/native
-    // metadata without reinstalling or replacing the marketplace identity.
+    // Recreate an older installation that wrote the portable manifest.
     let marker = f.install.join(".due-install.json");
     fs::write(
         &marker,
         r#"{"format_version":1,"managed_by":"due","cli_version":"0.1.0"}"#,
     )
     .unwrap();
+    let legacy = f.install.join("plugin/due/plugin.json");
+    fs::write(&legacy, include_bytes!("../../../plugin/due/plugin.json")).unwrap();
+    let preview = report(&f.run(&["--dry-run"]), 0, "planned");
+    assert_eq!(
+        preview["plan"]["files_removed"],
+        serde_json::json!([legacy])
+    );
+    assert!(legacy.exists());
     for name in [
-        "plugin/due/plugin.json",
         "plugin/due/.claude-plugin/plugin.json",
         "plugin/due/.codex-plugin/plugin.json",
     ] {
@@ -463,6 +462,8 @@ fn rerun_refreshes_only_owned_package_and_lock_is_exclusive() {
         fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
     }
     let again = report(&f.run(&[]), 0, "installed");
+    assert!(!legacy.exists());
+    assert_eq!(again["files_removed"], serde_json::json!([legacy]));
     assert_eq!(again["completed_steps"].as_array().unwrap().len(), 5);
     assert_eq!(again["skipped_steps"].as_array().unwrap().len(), 3);
     assert!(
@@ -481,7 +482,6 @@ fn rerun_refreshes_only_owned_package_and_lock_is_exclusive() {
     // Metadata written before host tracking learns its hosts from a full install.
     assert_eq!(metadata["hosts"], serde_json::json!(["claude", "codex"]));
     for name in [
-        "plugin/due/plugin.json",
         "plugin/due/.claude-plugin/plugin.json",
         "plugin/due/.codex-plugin/plugin.json",
     ] {
@@ -612,6 +612,9 @@ fn plugin_help_explains_scope_and_rejects_invalid_host() {
             "--dry-run",
             "no model work",
         ];
+        if matches!(subcommand, "install" | "status") {
+            words.extend(["/hooks", "[mcp_servers.due]", "takes precedence"]);
+        }
         if subcommand == "install" {
             words.extend(["--mcp", "--hook", "both hosts", "hooks.SessionStart"]);
         }
@@ -734,7 +737,7 @@ fn cancellation_reports_partial_setup_and_settles_its_native_processes() {
         value["failed_step"]["stderr"],
         "native setup awaiting completion"
     );
-    assert_eq!(value["files_written"].as_array().unwrap().len(), 10);
+    assert_eq!(value["files_written"].as_array().unwrap().len(), 9);
     assert!(!f.install.join(".due-init.lock").exists());
 }
 
@@ -806,6 +809,151 @@ fn host<'a>(value: &'a Value, name: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("no {name} result in {value}"))
 }
 
+#[cfg(all(unix, feature = "mcp-stdio"))]
+#[test]
+fn status_checks_only_the_due_table_in_the_selected_codex_home() {
+    let f = Fixture::new();
+    let home = f.temp.path().join("custom-codex");
+    fs::create_dir(&home).unwrap();
+    let config = home.join("config.toml");
+    let check = |mcp: bool, expected: Option<&str>, detail: Option<&str>| {
+        let execute = |format| {
+            f.plugin_command("status", format, &f.host, &f.codex_host)
+                .env("CODEX_HOME", &home)
+                .capture()
+                .unwrap()
+        };
+        let status = report(&execute("json"), 0, "reported");
+        let codex = host(&status, "codex");
+        assert_eq!(codex["mcp"], mcp);
+        assert_eq!(codex.get("mcp_config"), expected.map(Value::from).as_ref());
+        assert!(host(&status, "claude").get("mcp_config").is_none());
+        let output = execute("text");
+        assert!(output.status.success());
+        let text = String::from_utf8(output.stdout).unwrap();
+        if let Some(detail) = detail {
+            assert!(text.contains(detail), "{text}");
+        } else {
+            assert!(!text.contains("config.toml"), "{text}");
+        }
+    };
+
+    fs::write(&config, "[mcp_servers.due]").unwrap();
+    check(false, None, None);
+    report(&f.run(&[]), 0, "installed");
+    check(false, None, None);
+
+    report(&f.run(&["--mcp"]), 0, "installed");
+    for table in [
+        "[mcp_servers.due]\ncommand = 'x'",
+        "[mcp_servers.\"due\"]\ncommand = 'x'",
+        r#"mcp_servers.due.command = "x""#,
+        r#"mcp_servers = { due = { command = "x" } }"#,
+    ] {
+        fs::write(&config, table).unwrap();
+        check(
+            true,
+            Some("overrides_plugin"),
+            Some("[mcp_servers.due] in Codex config.toml takes precedence"),
+        );
+    }
+    fs::write(
+        &config,
+        "[mcp_servers.other]\ncommand = '[mcp_servers.due]'",
+    )
+    .unwrap();
+    check(true, None, None);
+    for invalid in [b"[mcp_servers.due".as_slice(), &[0xff]] {
+        fs::write(&config, invalid).unwrap();
+        check(
+            true,
+            Some("invalid"),
+            Some("Could not parse Codex config.toml"),
+        );
+    }
+    fs::remove_file(&config).unwrap();
+    check(true, None, None);
+    fs::create_dir(&config).unwrap();
+    check(
+        true,
+        Some("unreadable"),
+        Some("Could not read Codex config.toml"),
+    );
+}
+
+#[cfg(all(unix, feature = "mcp-stdio"))]
+#[test]
+fn codex_mcp_status_requires_an_unshadowed_typed_native_server() {
+    let f = Fixture::new();
+    report(&f.run(&["--mcp"]), 0, "installed");
+    let plugin = f.install.join("plugin/due");
+    let installed = || {
+        host(&report(&f.status(&[]), 0, "reported"), "codex")["mcp"]
+            .as_bool()
+            .unwrap()
+    };
+    assert!(installed());
+    let legacy = plugin.join("plugin.json");
+    fs::write(&legacy, include_bytes!("../../../plugin/due/plugin.json")).unwrap();
+    let status = report(&f.status(&[]), 0, "reported");
+    assert_eq!(host(&status, "codex")["mcp"], false);
+    assert_eq!(status["package"]["update_available"], true);
+    fs::remove_file(legacy).unwrap();
+    let status = report(&f.status(&[]), 0, "reported");
+    assert_eq!(host(&status, "codex")["mcp"], true);
+    assert_eq!(status["package"]["update_available"], false);
+    let server_path = plugin.join(".mcp.json");
+    let servers = read_json(&server_path);
+    for field in ["type", "command"] {
+        let mut invalid = servers.clone();
+        invalid["mcpServers"]["due"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        fs::write(&server_path, invalid.to_string()).unwrap();
+        assert!(!installed());
+    }
+    fs::write(&server_path, servers.to_string()).unwrap();
+    fs::write(plugin.join(".codex-plugin/plugin.json"), "{}").unwrap();
+    assert!(!installed());
+}
+
+#[cfg(all(unix, feature = "mcp-stdio", feature = "recall"))]
+#[test]
+fn codex_integration_notes_require_a_successful_install_or_plan() {
+    let f = Fixture::new();
+    f.create_codex_home();
+    for (codex, expected) in [
+        (Path::new("/missing/codex"), "not_ready"),
+        (f.codex_host.as_path(), "partial_install"),
+    ] {
+        let output = f
+            .plugin_command("install", "text", &f.host, codex)
+            .args(["--host", "codex", "--mcp", "--hook"])
+            .env("DUE_PLUGIN_FAIL", "add")
+            .capture()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            text.contains(&format!("Plugin setup: {expected}")),
+            "{text}"
+        );
+        assert!(!text.contains("[mcp_servers.due]"), "{text}");
+        assert!(!text.contains("/hooks in Codex before it runs"), "{text}");
+    }
+
+    let output = f
+        .plugin_command("install", "text", &f.host, &f.codex_host)
+        .args(["--host", "codex", "--mcp", "--hook"])
+        .capture()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(text.contains("[mcp_servers.due]"));
+    assert!(text.contains("/hooks in Codex before it runs"));
+}
+
 #[cfg(all(unix, feature = "mcp-stdio", feature = "recall"))]
 #[test]
 fn optional_integrations_matrix() {
@@ -846,6 +994,7 @@ fn optional_integrations_matrix() {
         assert!(!codex_hooks.exists());
 
         report(&f.run(flags), 0, "installed");
+        assert!(!plugin.join("plugin.json").exists());
         let marker = read_json(&f.install.join(".due-install.json"));
         assert_eq!(marker["format_version"], if mcp || hook { 2 } else { 1 });
         let expected_mcp = if mcp {
@@ -936,6 +1085,25 @@ fn optional_integrations_matrix() {
                 .count(),
             2
         );
+
+        assert_eq!(
+            host(&status, "codex")["hook_trust"].as_str(),
+            hook.then_some("not_checked")
+        );
+        assert!(host(&status, "claude").get("hook_trust").is_none());
+        assert_eq!(text.contains("only after you trust it with /hooks"), hook);
+        assert_eq!(text.contains("Due does not read hook trust"), hook);
+
+        let install = f
+            .plugin_command("install", "text", &f.host, &f.codex_host)
+            .arg("--dry-run")
+            .args(flags)
+            .capture()
+            .unwrap();
+        assert!(install.status.success());
+        let install = String::from_utf8(install.stdout).unwrap();
+        assert_eq!(install.contains("/hooks in Codex before it runs"), hook);
+        assert_eq!(install.contains("[mcp_servers.due]"), mcp);
 
         let calls = fs::read(&f.calls).unwrap();
         let hooks = fs::read(&codex_hooks).ok();
@@ -1569,7 +1737,7 @@ fn uninstall_dry_run_changes_nothing_and_starts_no_host() {
         commands[7]["args"],
         serde_json::json!(["plugin", "marketplace", "remove", "due-local", "--json"])
     );
-    assert_eq!(value["plan"]["files"].as_array().unwrap().len(), 10);
+    assert_eq!(value["plan"]["files"].as_array().unwrap().len(), 9);
     assert!(
         value["plan"]["files"]
             .as_array()
@@ -1610,6 +1778,11 @@ fn uninstall_dry_run_changes_nothing_and_starts_no_host() {
 fn previous_two_skill_package() -> Fixture {
     let f = Fixture::new();
     report(&f.run(&[]), 0, "installed");
+    fs::write(
+        f.install.join("plugin/due/plugin.json"),
+        include_bytes!("../../../plugin/due/plugin.json"),
+    )
+    .unwrap();
     let skill_dir = f.install.join("plugin/due/skills/recall");
     fs::remove_file(skill_dir.join("SKILL.md")).unwrap();
     fs::remove_dir(skill_dir).unwrap();
@@ -1634,6 +1807,12 @@ fn previous_two_skill_package_is_reported_as_an_update_and_can_be_removed() {
     }));
     let preview = report(&f.uninstall(&["--dry-run"]), 0, "planned");
     assert_eq!(preview["update_available"], true);
+    assert!(
+        preview["plan"]["files"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(f.install.join("plugin/due/plugin.json")))
+    );
     assert_eq!(preview["plan"]["files"].as_array().unwrap().len(), 9);
     let text = f
         .plugin_command("uninstall", "text", &f.host, &f.codex_host)
@@ -1684,7 +1863,7 @@ fn uninstall_removes_both_hosts_and_the_managed_directory_and_is_repeatable() {
     assert!(value["skipped_steps"].as_array().unwrap().is_empty());
     assert!(value["failed_steps"].as_array().unwrap().is_empty());
     assert_eq!(value["directory"]["status"], "removed");
-    assert_eq!(value["files_removed"].as_array().unwrap().len(), 10);
+    assert_eq!(value["files_removed"].as_array().unwrap().len(), 9);
     assert!(
         value["files_removed"]
             .as_array()
