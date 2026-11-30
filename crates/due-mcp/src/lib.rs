@@ -340,7 +340,7 @@ fn router(app: Arc<App>) -> McpRouter {
         return router;
     }
     #[cfg(feature = "recall")]
-    let router = router.merge(due_recall::mcp::router_with_shutdown(
+    let router = router.merge(due_recall::mcp::router_with_session_last(
         due_recall::Ctx::from_env(),
         due_recall::mcp::ServeOpts::default(),
         "recall_",

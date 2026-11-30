@@ -118,6 +118,15 @@ pub struct Counts {
 /// A time as a record writes it, `2026-11-28T15:57:33.123Z`, in
 /// milliseconds since 1970.
 pub(crate) fn instant(text: &str) -> Option<i64> {
+    parse_instant::<3>(text)
+}
+
+/// Parse a provider's UTC record timestamp to nanoseconds since the Unix epoch.
+pub fn record_timestamp_ns(text: &str) -> Option<i64> {
+    parse_instant::<9>(text)
+}
+
+fn parse_instant<const DIGITS: usize>(text: &str) -> Option<i64> {
     let bytes = text.as_bytes();
     let shape = b"dddd-dd-ddTdd:dd:dd";
     if bytes.len() < shape.len() + 1
@@ -140,10 +149,12 @@ pub(crate) fn instant(text: &str) -> Option<i64> {
         return None;
     }
     let rest = text[19..].strip_suffix('Z')?;
-    let millis = match rest.strip_prefix('.') {
+    let fraction = match rest.strip_prefix('.') {
         None if rest.is_empty() => 0,
         Some(fraction) if !fraction.is_empty() && fraction.bytes().all(|b| b.is_ascii_digit()) => {
-            format!("{fraction:0<3}")[..3].parse::<i64>().ok()?
+            format!("{fraction:0<DIGITS$}")[..DIGITS]
+                .parse::<i64>()
+                .ok()?
         }
         _ => return None,
     };
@@ -155,11 +166,8 @@ pub(crate) fn instant(text: &str) -> Option<i64> {
     let day_of_year = (153 * shifted + 2) / 5 + day - 1;
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
     let days = era * 146_097 + day_of_era - 719_468;
-    Some(((days * 24 + hour) * 60 + minute) * 60_000 + second * 1000 + millis)
-}
-
-fn seconds_between(from: Option<i64>, to: Option<i64>) -> Option<f64> {
-    Some((to? - from?) as f64 / 1000.0)
+    let seconds = ((days * 24 + hour) * 60 + minute) * 60 + second;
+    i64::try_from(i128::from(seconds) * 10_i128.pow(DIGITS as u32) + i128::from(fraction)).ok()
 }
 
 /// The first line of a text that has anything on it, cut to 80 characters.
@@ -202,7 +210,7 @@ pub(crate) fn cut(line: &str, units: usize) -> String {
 /// Gives the name of the tag the text is wrapped in, and the text: as it
 /// is for plain text, the summary for tagged text that has one, and the
 /// text with its tags taken out otherwise.
-pub(crate) fn written_by(said: &str) -> (Option<String>, String) {
+fn prompt_source(said: &str, details: bool) -> (Option<String>, String) {
     // Without its system reminders.
     let mut rest = said;
     let mut plain = String::new();
@@ -228,7 +236,17 @@ pub(crate) fn written_by(said: &str) -> (Option<String>, String) {
         })
         .unwrap_or_default();
     if tag.is_empty() || tag == "pasted_content" {
-        return (None, plain.to_owned());
+        return (
+            None,
+            if details {
+                plain.to_owned()
+            } else {
+                String::new()
+            },
+        );
+    }
+    if !details {
+        return (Some(tag), String::new());
     }
     let summary = plain.find("<summary>").and_then(|start| {
         let inner = &plain[start + "<summary>".len()..];
@@ -283,6 +301,7 @@ struct Open {
 
 struct Pending {
     at: Option<i64>,
+    offset: Option<u64>,
     /// An assistant record has come after it.
     followed: bool,
 }
@@ -299,6 +318,9 @@ struct Ending {
 /// The state between records.
 pub(crate) struct Steps {
     provider: Provider,
+    details: bool,
+    line_offset: Option<u64>,
+    started_offset: Option<u64>,
     turns: usize,
     ended: usize,
     interrupted: usize,
@@ -315,6 +337,9 @@ impl Steps {
     pub(crate) fn new(provider: Provider) -> Self {
         Steps {
             provider,
+            details: true,
+            line_offset: None,
+            started_offset: None,
             turns: 0,
             ended: 0,
             interrupted: 0,
@@ -324,6 +349,22 @@ impl Steps {
             pending: None,
             ending: None,
             last: None,
+        }
+    }
+
+    pub(crate) fn for_turn_starts(provider: Provider) -> Self {
+        Self {
+            details: false,
+            ..Self::new(provider)
+        }
+    }
+
+    fn record_time(&self, record: &Value) -> Option<i64> {
+        let stamp = text(record.get("timestamp"))?;
+        if self.details {
+            instant(stamp)
+        } else {
+            record_timestamp_ns(stamp)
         }
     }
 
@@ -363,6 +404,11 @@ impl Steps {
     fn start(&mut self, at: Option<i64>, trigger: Option<String>, events: &mut Vec<Event>) {
         let n = self.turns + 1;
         let started = self.pending.as_ref().and_then(|pending| pending.at).or(at);
+        self.started_offset = self
+            .pending
+            .as_ref()
+            .and_then(|pending| pending.offset)
+            .or(self.line_offset);
         self.turns = n;
         self.open = Some(Open { n, started });
         self.pending = None;
@@ -383,7 +429,15 @@ impl Steps {
         self.ending = None;
         match self.open.take() {
             Some(open) => {
-                events.push(event(open.n, seconds_between(open.started, at)));
+                let took_s = open.started.zip(at).map(|(from, to)| {
+                    let units = if self.details {
+                        1000.0
+                    } else {
+                        1_000_000_000.0
+                    };
+                    (i128::from(to) - i128::from(from)) as f64 / units
+                });
+                events.push(event(open.n, took_s));
                 true
             }
             None => {
@@ -404,7 +458,7 @@ impl Steps {
                 seen,
                 ..
             } = ending;
-            let text = Some(texts.join("\n\n"));
+            let text = self.details.then(|| texts.join("\n\n"));
             if self.close(
                 |n, took_s| Event::Ended {
                     n,
@@ -449,13 +503,22 @@ impl Steps {
         }
     }
 
+    pub(crate) fn line_at(&mut self, line: &str, offset: u64, events: &mut Vec<Event>) {
+        self.line_offset = Some(offset);
+        self.line(line, events);
+    }
+
+    pub(crate) fn started_offset(&self) -> Option<u64> {
+        self.started_offset
+    }
+
     fn claude(&mut self, record: &Value, events: &mut Vec<Event>) {
         if truthy(record.get("isSidechain")) {
             return;
         }
         let message = record.get("message");
         let content = message.and_then(|message| message.get("content"));
-        let at = text(record.get("timestamp")).and_then(instant);
+        let at = self.record_time(record);
         match text(record.get("type")) {
             Some("assistant") => {
                 let id = message
@@ -499,27 +562,29 @@ impl Steps {
                 };
                 // Tools and notes, in the order of the blocks. Text in the
                 // ending message is the answer and not a note.
-                for block in blocks {
-                    match text(block.get("type")) {
-                        Some("tool_use") => events.push(Event::Tool {
-                            name: text(block.get("name")).unwrap_or_default().to_owned(),
-                            at,
-                            input: block
-                                .get("input")
-                                .filter(|input| !input.is_null())
-                                .map(Value::to_string),
-                        }),
-                        Some("text") if ends.is_none() => {
-                            if let Some(note) =
-                                text(block.get("text")).filter(|note| !trim(note).is_empty())
-                            {
-                                events.push(Event::Note {
-                                    at,
-                                    text: note.to_owned(),
-                                });
+                if self.details {
+                    for block in blocks {
+                        match text(block.get("type")) {
+                            Some("tool_use") => events.push(Event::Tool {
+                                name: text(block.get("name")).unwrap_or_default().to_owned(),
+                                at,
+                                input: block
+                                    .get("input")
+                                    .filter(|input| !input.is_null())
+                                    .map(Value::to_string),
+                            }),
+                            Some("text") if ends.is_none() => {
+                                if let Some(note) =
+                                    text(block.get("text")).filter(|note| !trim(note).is_empty())
+                                {
+                                    events.push(Event::Note {
+                                        at,
+                                        text: note.to_owned(),
+                                    });
+                                }
                             }
+                            _ => {}
                         }
-                        _ => {}
                     }
                 }
                 if let Some(reason) = ends {
@@ -532,7 +597,9 @@ impl Steps {
                     });
                     ending.reason = reason;
                     ending.at = at;
-                    ending.texts.extend(of("text", "text"));
+                    if self.details {
+                        ending.texts.extend(of("text", "text"));
+                    }
                 }
             }
             Some("user") => {
@@ -584,15 +651,20 @@ impl Steps {
                 }
                 self.pending = Some(Pending {
                     at,
+                    offset: self.line_offset,
                     followed: false,
                 });
                 if self.open.is_some() {
                     self.steers += 1;
                 }
-                let (tag, plain) = written_by(&said);
+                let (tag, plain) = prompt_source(&said, self.details);
                 events.push(Event::Prompt {
                     at,
-                    head: head(&said),
+                    head: if self.details {
+                        head(&said)
+                    } else {
+                        String::new()
+                    },
                     during: self.open_turn(),
                     text: plain,
                     tag,
@@ -608,7 +680,7 @@ impl Steps {
         let payload = record.get("payload");
         let field = |key: &str| payload.and_then(|payload| payload.get(key));
         let kind = text(field("type"));
-        let at = text(record.get("timestamp")).and_then(instant);
+        let at = self.record_time(record);
         let said = || -> String {
             field("content")
                 .and_then(Value::as_array)
@@ -631,9 +703,13 @@ impl Steps {
                 self.start(at, trigger, events);
             }
             (Some("event_msg"), Some("task_complete")) => {
-                let answer = text(field("last_agent_message"))
-                    .map(str::to_owned)
-                    .or(self.last.clone());
+                let answer = if self.details {
+                    text(field("last_agent_message"))
+                        .map(str::to_owned)
+                        .or(self.last.clone())
+                } else {
+                    None
+                };
                 if self.close(
                     |n, took_s| Event::Ended {
                         n,
@@ -671,26 +747,32 @@ impl Steps {
                     if start.is_empty() || CODEX_OWN.iter().any(|own| start.starts_with(own)) {
                         return;
                     }
-                    let (tag, plain) = written_by(&said);
+                    let (tag, plain) = prompt_source(&said, self.details);
                     events.push(Event::Prompt {
                         at,
-                        head: head(&said),
+                        head: if self.details {
+                            head(&said)
+                        } else {
+                            String::new()
+                        },
                         during: None,
                         text: plain,
                         tag,
                         entrypoint: None,
                     });
                 }
-                Some("assistant") if text(field("phase")) == Some("final_answer") => {
+                Some("assistant")
+                    if self.details && text(field("phase")) == Some("final_answer") =>
+                {
                     self.last = Some(said());
                 }
-                Some("assistant") => events.push(Event::Note { at, text: said() }),
+                Some("assistant") if self.details => events.push(Event::Note { at, text: said() }),
                 _ => {}
             },
             (
                 Some("response_item"),
                 Some(call @ ("custom_tool_call" | "function_call" | "local_shell_call")),
-            ) => {
+            ) if self.details => {
                 let input = ["arguments", "input", "action"]
                     .iter()
                     .find_map(|key| field(key).filter(|value| truthy(Some(value))))
@@ -972,7 +1054,7 @@ mod tests {
 
     #[test]
     fn a_prompt_says_who_wrote_it() {
-        let by = |said: &str| written_by(said);
+        let by = |said: &str| prompt_source(said, true);
         assert_eq!(by("  Fix it.  "), (None, "Fix it.".to_owned()));
         // A non-breaking space at the end stays, as in the script.
         assert_eq!(by("Fix it.\u{a0}\n"), (None, "Fix it.\u{a0}".to_owned()));

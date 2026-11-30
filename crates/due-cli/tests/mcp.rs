@@ -208,7 +208,7 @@ const RESIDENT_TOOLS: [&str; 9] = [
 ];
 
 #[cfg(feature = "recall")]
-const RECALL_TOOLS: &[&str] = &["recall_search", "recall_sessions"];
+const RECALL_TOOLS: &[&str] = &["recall_find", "recall_search", "recall_sessions"];
 #[cfg(not(feature = "recall"))]
 const RECALL_TOOLS: &[&str] = &[];
 

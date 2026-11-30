@@ -143,20 +143,25 @@ const PROGRESS_EVERY: Duration = Duration::from_secs(2);
 /// both alone; a rewrite of the indexed part, even one that keeps or grows the size,
 /// changes at least one of them (#25).
 pub(crate) fn region_hashes(path: &std::path::Path, offset: u64) -> Option<(i64, i64)> {
+    read_region_hashes(path, offset).ok()
+}
+
+pub(crate) fn read_region_hashes(
+    path: &std::path::Path,
+    offset: u64,
+) -> std::io::Result<(i64, i64)> {
     use std::io::Read;
-    let read = |from: u64, len: u64| -> Option<i64> {
+    let read = |from: u64, len: u64| -> std::io::Result<i64> {
         let mut buf = Vec::with_capacity(len as usize);
-        archive::open_archive(path, from)
-            .ok()?
+        archive::open_archive(path, from)?
             .take(len)
-            .read_to_end(&mut buf)
-            .ok()?;
-        Some(bytes_hash(&buf) as i64)
+            .read_to_end(&mut buf)?;
+        Ok(bytes_hash(&buf) as i64)
     };
     let head = read(0, REGION.min(offset))?;
     let tail_from = offset.saturating_sub(REGION);
     let tail = read(tail_from, offset - tail_from)?;
-    Some((head, tail))
+    Ok((head, tail))
 }
 
 /// The build key an existing file was made with.
@@ -221,7 +226,7 @@ fn require_writable(path: &std::path::Path) -> Result<()> {
     }
 }
 
-fn same_snapshot(before: &std::fs::Metadata, after: &std::fs::Metadata) -> bool {
+pub(crate) fn same_snapshot(before: &std::fs::Metadata, after: &std::fs::Metadata) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -318,7 +323,7 @@ impl Hidden {
     }
 }
 
-fn mtime_ns(t: SystemTime) -> i64 {
+pub(crate) fn mtime_ns(t: SystemTime) -> i64 {
     t.duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos() as i64)
         .unwrap_or(0)
@@ -839,6 +844,16 @@ struct IndexedTitle {
     custom_title: Option<String>,
 }
 
+pub(crate) struct IndexedFile {
+    pub row_id: i64,
+    pub path: PathBuf,
+    pub size: u64,
+    pub mtime_ns: i64,
+    pub offset: u64,
+    pub hashes: (i64, i64),
+    pub inherited_end: Option<u64>,
+}
+
 struct StoredRow {
     id: i64,
     hashes: (i64, i64),
@@ -915,7 +930,7 @@ fn text_eligible(meta: &SessionMeta) -> bool {
         .is_some_and(|o| TEXT_EXCLUDED_ORIGINS.contains(&o))
 }
 
-fn kind_str(k: RecordKind) -> &'static str {
+pub(crate) fn kind_str(k: RecordKind) -> &'static str {
     match k {
         RecordKind::User => "user",
         RecordKind::Assistant => "assistant",
@@ -1808,6 +1823,50 @@ fn like_escape(s: &str) -> String {
 }
 
 impl Index {
+    /// Find corroborates matches with the same index snapshot that returned them.
+    pub(crate) fn begin_find_snapshot(&self) -> Result<()> {
+        if self.conn.is_autocommit() {
+            self.conn.execute_batch("BEGIN")?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn indexed_file(&self, provider: Provider, id: &str) -> Result<IndexedFile> {
+        Ok(self.conn.query_row(
+            "SELECT id, file, size, mtime_ns, offset, head_hash, tail_hash, codex_inherited_end
+             FROM sessions WHERE provider = ?1 AND session_id = ?2",
+            params![provider.as_str(), id],
+            |r| {
+                Ok(IndexedFile {
+                    row_id: r.get(0)?,
+                    path: PathBuf::from(r.get::<_, String>(1)?),
+                    size: r.get::<_, i64>(2)? as u64,
+                    mtime_ns: r.get(3)?,
+                    offset: r.get::<_, i64>(4)? as u64,
+                    hashes: (r.get(5)?, r.get(6)?),
+                    inherited_end: r.get::<_, Option<i64>>(7)?.map(|end| end as u64),
+                })
+            },
+        )?)
+    }
+
+    pub(crate) fn matched_text(
+        &self,
+        file: &IndexedFile,
+        matches: &[Match],
+    ) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT text FROM records WHERE rowid = ?1")?;
+        matches
+            .iter()
+            .map(|m| {
+                crate::cancel::check()?;
+                Ok(stmt.query_row([file.row_id << 32 | m.index as i64], |r| r.get(0))?)
+            })
+            .collect()
+    }
+
     pub fn search(
         &self,
         opts: &SearchOpts,

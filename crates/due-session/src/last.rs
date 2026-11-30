@@ -14,7 +14,7 @@
 
 use std::io;
 
-use crate::events::Event;
+use crate::events::{Event, Steps};
 use crate::follow::history;
 use crate::{Provider, SessionFile};
 
@@ -178,6 +178,7 @@ struct Asked {
     tag: Option<String>,
     entrypoint: Option<String>,
     at: Option<i64>,
+    offset: Option<u64>,
 }
 
 impl Asked {
@@ -274,6 +275,7 @@ impl Building {
 /// Folds events into turns, one event at a time.
 pub(crate) struct Fold {
     provider: Provider,
+    details: bool,
     done: Vec<PastTurn>,
     open: Option<Building>,
     /// Prompts written since the last turn began, waiting for theirs.
@@ -284,13 +286,25 @@ impl Fold {
     pub(crate) fn new(provider: Provider) -> Self {
         Fold {
             provider,
+            details: true,
             done: Vec::new(),
             open: None,
             pending: Vec::new(),
         }
     }
 
+    fn for_turn_starts(provider: Provider) -> Self {
+        Self {
+            details: false,
+            ..Self::new(provider)
+        }
+    }
+
     pub(crate) fn push(&mut self, event: Event) {
+        self.push_at(event, None);
+    }
+
+    fn push_at(&mut self, event: Event, offset: Option<u64>) {
         match event {
             Event::Prompt {
                 at,
@@ -300,10 +314,13 @@ impl Fold {
                 ..
             } => {
                 let asked = Asked {
-                    text,
-                    tag,
-                    entrypoint,
+                    text: if self.details { text } else { String::new() },
+                    tag: tag.filter(|tag| {
+                        self.details || tag == "command-name" || LOCAL.contains(&tag.as_str())
+                    }),
+                    entrypoint: if self.details { entrypoint } else { None },
                     at,
+                    offset,
                 };
                 match &mut self.open {
                     Some(turn)
@@ -311,10 +328,11 @@ impl Fold {
                     {
                         turn.take(asked)
                     }
-                    Some(turn) => {
+                    Some(turn) if self.details => {
                         turn.turn.steers.push(asked.text.clone());
                         turn.item(Kind::Prompt, asked.at, Some(asked.text), None);
                     }
+                    Some(_) => {}
                     None => {
                         // A local command is two records: its name, then
                         // its output.
@@ -347,13 +365,17 @@ impl Fold {
                 self.open = Some(turn);
             }
             Event::Tool { name, at, input } => {
-                if let Some(turn) = &mut self.open {
+                if self.details
+                    && let Some(turn) = &mut self.open
+                {
                     turn.turn.tools.push(name.clone());
                     turn.item(Kind::Tool, at, input, Some(name));
                 }
             }
             Event::Note { at, text } => {
-                if let Some(turn) = &mut self.open {
+                if self.details
+                    && let Some(turn) = &mut self.open
+                {
                     turn.turn.notes += 1;
                     turn.item(Kind::Note, at, Some(text), None);
                 }
@@ -367,7 +389,7 @@ impl Fold {
             } => {
                 if let Some(mut turn) = self.open.take() {
                     turn.turn.reason = Some(reason);
-                    turn.turn.answer = text;
+                    turn.turn.answer = if self.details { text } else { None };
                     turn.turn.ended = at;
                     turn.turn.took_s = took_s;
                     self.done.push(turn.finish(End::Ended));
@@ -397,10 +419,14 @@ impl Fold {
         if let Some(turn) = &self.open {
             return Some(turn.clone().finish(End::Open));
         }
-        let waiting = self.pending.last().filter(|waiting| !waiting.local())?;
+        let waiting = self.waiting()?;
         let mut turn = Building::new(self.done.len() + 1, waiting.at, None);
         turn.take(waiting.clone());
         Some(turn.finish(End::Open))
+    }
+
+    fn waiting(&self) -> Option<&Asked> {
+        self.pending.last().filter(|waiting| !waiting.local())
     }
 
     /// Every turn, with the current one last.
@@ -425,6 +451,69 @@ pub(crate) fn turns(provider: Provider, events: Vec<Event>) -> Vec<PastTurn> {
 pub fn last(file: &SessionFile) -> io::Result<Vec<PastTurn>> {
     let (events, _) = history(file)?;
     Ok(turns(file.provider, events))
+}
+
+/// The source position and time of a turn start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TurnStart {
+    /// Byte offset of the start line in the JSONL file.
+    pub offset: Option<u64>,
+    /// Start time in nanoseconds since the Unix epoch.
+    pub timestamp: Option<i64>,
+}
+
+/// Fold turn starts from JSONL lines supplied by another reader, in file order.
+/// Uses the same event decoder and turn numbering as [`last`].
+pub struct TurnStarts {
+    steps: Steps,
+    fold: Fold,
+    events: Vec<Event>,
+    starts: Vec<TurnStart>,
+}
+
+impl TurnStarts {
+    /// Start folding a session of this provider.
+    pub fn new(provider: Provider) -> Self {
+        Self {
+            steps: Steps::for_turn_starts(provider),
+            fold: Fold::for_turn_starts(provider),
+            events: Vec::new(),
+            starts: Vec::new(),
+        }
+    }
+
+    /// Feed one raw JSONL line and the byte offset of its first byte.
+    pub fn push_line(&mut self, offset: u64, line: &[u8]) {
+        self.steps
+            .line_at(&String::from_utf8_lossy(line), offset, &mut self.events);
+        for event in self.events.drain(..) {
+            if let Event::Started { at, .. } = &event {
+                self.starts.push(TurnStart {
+                    offset: self.steps.started_offset(),
+                    timestamp: *at,
+                });
+            }
+            self.fold.push_at(event, Some(offset));
+        }
+        self.fold.done.clear();
+    }
+
+    /// Start positions in turn order. Position zero is turn one.
+    pub fn finish(mut self) -> Vec<TurnStart> {
+        self.steps.flush(&mut self.events);
+        for event in self.events.drain(..) {
+            self.fold.push(event);
+        }
+        if self.fold.open.is_none()
+            && let Some(waiting) = self.fold.waiting()
+        {
+            self.starts.push(TurnStart {
+                timestamp: waiting.at,
+                offset: waiting.offset,
+            });
+        }
+        self.starts
+    }
 }
 
 /// The messages of turns, in order: each turn's prompt, its notes, tool
@@ -464,6 +553,34 @@ pub fn messages(turns: &[PastTurn]) -> Vec<Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turn_starts_retain_no_tool_inputs_notes_or_steers_in_an_open_turn() {
+        let big = "x".repeat(128 * 1024);
+        let mut starts = TurnStarts::new(Provider::Codex);
+        starts.push_line(0, started("composer").as_bytes());
+        for offset in 1..=16 {
+            let tool = format!(
+                r#"{{"type":"response_item","payload":{{"type":"function_call","name":"read","arguments":"{big}"}}}}"#
+            );
+            let note = format!(
+                r#"{{"type":"response_item","payload":{{"type":"message","role":"assistant","content":[{{"type":"output_text","text":"{big}"}}]}}}}"#
+            );
+            let steer = format!(
+                r#"{{"type":"response_item","payload":{{"type":"message","role":"user","content":[{{"type":"input_text","text":"{big}"}}]}}}}"#
+            );
+            for line in [tool, note, steer] {
+                starts.push_line(offset, line.as_bytes());
+            }
+        }
+        let open = &starts.fold.open.as_ref().unwrap().turn;
+        assert_eq!(open.prompt.as_deref(), Some(""));
+        assert_eq!(open.items.capacity(), 0);
+        assert_eq!(open.steers.capacity(), 0);
+        assert_eq!(open.tools.capacity(), 0);
+        assert_eq!(open.notes, 0);
+        assert_eq!(starts.finish()[0].offset, Some(0));
+    }
     use crate::events::Steps;
 
     fn fold(provider: Provider, lines: &[&str]) -> Vec<PastTurn> {

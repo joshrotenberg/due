@@ -34,13 +34,16 @@ mod status;
 mod turn;
 mod wait;
 
+pub use events::record_timestamp_ns;
 pub use events::{Counts, Event};
 pub use files::{NoSession, Roots, SessionFile, all, find, find_active, find_new_codex_tui};
 pub use follow::{Follow, Item, replay};
 pub use holder::{
     Host, Live, Machine, Pilot, at_prompt, claude_live, codex_live, composer_line, pilots,
 };
-pub use last::{End as TurnEnd, From, Kind, Message, PastTurn, last, messages};
+pub use last::{
+    End as TurnEnd, From, Kind, Message, PastTurn, TurnStart, TurnStarts, last, messages,
+};
 pub use provider::{Provider, UnknownProvider};
 pub use query_error::SessionError;
 pub use status::{
