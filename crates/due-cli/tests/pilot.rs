@@ -61,7 +61,7 @@ impl Cli {
 
     fn command(&self, args: &[&str]) -> Command {
         let root = self.temp.path();
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_due-test-cli"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_due"));
         cmd.arg("pilot")
             .args(args)
             .current_dir(root)

@@ -35,15 +35,7 @@ use cli::{Command, Output, PromptSource, Provider, RunArgs, RunCommand, TraceFor
 use result::{RunError, RunResult};
 
 fn managed_settings_path() -> Option<std::path::PathBuf> {
-    if option_env!("CARGO_BIN_NAME") == Some("due-test-cli") {
-        Some(
-            std::env::var_os("DUE_TEST_MANAGED_SETTINGS")
-                .expect("test CLI requires an isolated managed settings file")
-                .into(),
-        )
-    } else {
-        oneshot::managed_settings_path()
-    }
+    oneshot::managed_settings_path()
 }
 
 #[tokio::main]

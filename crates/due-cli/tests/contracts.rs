@@ -286,7 +286,7 @@ fn actual_success_failure_and_trace_records_match_exported_contracts() {
             fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
             let answer_schema = dir.path().join("answer.json");
             fs::write(&answer_schema, "true").unwrap();
-            let output = Command::new(env!("CARGO_BIN_EXE_due-test-cli"))
+            let output = Command::new(env!("CARGO_BIN_EXE_due"))
                 .env_clear()
                 .env(
                     "DUE_TEST_MANAGED_SETTINGS",

@@ -17,16 +17,6 @@ dist = true
 name = "due"
 path = "src/main.rs"
 
-# Integration tests launch the same CLI with an injected policy path. The
-# production executable always takes its managed settings from the platform.
-[[bin]]
-name = "due-test-cli"
-path = "tests/fixtures/test_cli.rs"
-required-features = ["due-core/cli-test-fixture"]
-test = false
-bench = false
-doc = false
-
 [lib]
 name = "due"
 

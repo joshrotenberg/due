@@ -28,6 +28,18 @@ pub(super) struct DenyRules {
 
 /// Platform location of the administrator's Claude settings file.
 pub fn managed_settings_path() -> Option<std::path::PathBuf> {
+    // Due's own integration tests build with this feature through a
+    // dev-dependency, so they never read the machine's managed settings.
+    // Release builds do not enable it.
+    #[cfg(feature = "cli-test-fixture")]
+    {
+        Some(
+            std::env::var_os("DUE_TEST_MANAGED_SETTINGS")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| "/nonexistent/due-test-managed-settings.json".into()),
+        )
+    }
+    #[cfg(not(feature = "cli-test-fixture"))]
     if cfg!(target_os = "macos") {
         Some("/Library/Application Support/ClaudeCode/managed-settings.json".into())
     } else if cfg!(target_os = "linux") {
