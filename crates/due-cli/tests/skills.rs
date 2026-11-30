@@ -195,6 +195,10 @@ fn recall_guide_names_only_supported_subcommands_and_flags() {
     for subcommand_help in help.values() {
         all_flags.extend(help_flags(subcommand_help));
     }
+    let plugin_install = standalone.run(&["plugin", "install", "--help"]);
+    success(&plugin_install);
+    let plugin_help = String::from_utf8(plugin_install.stdout).unwrap();
+    all_flags.extend(help_flags(&plugin_help).filter(|flag| matches!(*flag, "--mcp" | "--hook")));
     for flag in flags(&guide) {
         // This flag belongs to the separately documented `due run --resume ID`.
         if flag != "--resume" {

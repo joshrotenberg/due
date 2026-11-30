@@ -5,11 +5,13 @@ Codex and verify the outcome. The default path uses the local Due CLI. Start
 with `due run` for one turn and use `due skills show overview` to discover other
 commands and installed guides.
 
-A host with a configured Due MCP connection can use the same skill for
-resident workers and follow-ups. The default Due build includes it; configure the
-host to launch `due mcp --cwd /path/to/workspace`. See `due skills show mcp` in
-that build for the tool lifecycle and named profiles. The host operator
-configures MCP separately.
+A host with a Due MCP connection can use the same skill for resident workers
+and follow-ups. Install with `due plugin install --mcp` to write `.mcp.json`
+in the package and reference it from both host manifests. It launches the
+absolute Due executable with `mcp`, using the directory where the host starts
+it. That directory bounds the `run` tool. With Recall built in, the Recall
+tools can read every available Claude Code and Codex session on the machine.
+See `due skills show mcp` for tool details and named profiles.
 
 CLI delegation needs `due` on PATH. The machine running the worker needs an
 installed and authenticated provider CLI. Installation starts no model work.
@@ -28,7 +30,9 @@ the host has them through Due MCP. It requires a build with the `recall` feature
 
 Use `due plugin install --dry-run`, then `due plugin install` to install for
 both hosts, or select `--host claude` or `--host codex`. Reload plugins or start
-a fresh host session after installation. Repeat setup from an updated Due binary
-to refresh the managed package. `due plugin status` reports where the plugin is
-installed and `due plugin uninstall` removes it. Detailed procedures remain in
-that binary's help and guides.
+a fresh host session after installation. Add `--hook` to install the five-second
+Recall SessionStart hook in the Claude package's `hooks/hooks.json` and in
+Codex's `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`). `--mcp`
+requires `mcp-stdio` and `--hook` requires `recall`. Repeat setup with the
+options you want to keep, or run `due plugin uninstall` to remove the plugin
+and its integrations. `due plugin status` reports both options per host.

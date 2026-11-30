@@ -1,8 +1,11 @@
 //! Package, install, inspect and remove the local Due plugin.
 
+mod hooks;
 mod inspect;
 mod remove;
 
+pub use hooks::HookChange;
+use hooks::{HookPlan, HookRecord, session_start};
 pub use inspect::{HostStatus, PackageStatus, StatusOptions, StatusReport, status};
 pub use remove::{DirectoryOutcome, HostRemoval, UninstallOptions, UninstallReport, uninstall};
 
@@ -24,6 +27,8 @@ const LOCK: &str = ".due-init.lock";
 const MARKETPLACE: &str = "due-local";
 const PLUGIN_ID: &str = "due@due-local";
 const MANIFEST: &str = include_str!("../../../plugin/due/plugin.json");
+const MCP_CONFIG: &str = "plugin/due/.mcp.json";
+const CLAUDE_HOOKS: &str = "plugin/due/hooks/hooks.json";
 const SKILL: &[u8] = include_bytes!("../../../plugin/due/skills/delegate/SKILL.md");
 const WORK_LOOP_SKILL: &[u8] = include_bytes!("../../../plugin/due/skills/work-loop/SKILL.md");
 const HOST_TIMEOUT: Duration = Duration::from_secs(30);
@@ -45,6 +50,10 @@ pub enum Host {
 pub struct InstallOptions {
     /// Preview the plan without writes or native host commands.
     pub dry_run: bool,
+    /// Include the plugin's stdio MCP server.
+    pub mcp: bool,
+    /// Install the session-start recall hook for the selected hosts.
+    pub hook: bool,
     /// Select the hosts to configure.
     pub host: Host,
     /// Override the managed marketplace directory.
@@ -102,6 +111,18 @@ pub struct Plan {
     binary: Option<PathBuf>,
     /// Files the plan writes, or removes for an uninstall.
     pub files: Vec<PathBuf>,
+    /// Optional package files dropped by an install.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files_removed: Vec<PathBuf>,
+    /// Managed package marker rewritten when an uninstall keeps the package.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub marker_update: Option<PathBuf>,
+    /// Planned change to the Codex user hooks file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codex_hooks: Option<HookChange>,
+    /// A matching Codex hook group that belongs to the user.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codex_hook_unmanaged: Option<PathBuf>,
     /// Candidate native commands in execution order.
     pub commands: Vec<HostCommand>,
     /// Preflight diagnostics.
@@ -136,6 +157,8 @@ pub struct Report {
     /// Prepared plan, if one could be built.
     pub plan: Option<Plan>,
     files_written: Vec<PathBuf>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    files_removed: Vec<PathBuf>,
     completed_steps: Vec<Step>,
     skipped_steps: Vec<HostCommand>,
     /// Failed native step, if execution reached one.
@@ -153,6 +176,72 @@ struct Metadata {
     /// written before host tracking, where the users are unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     hosts: Option<Vec<String>>,
+    #[serde(default)]
+    bundle: BundleOptions,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    codex_hook: Option<HookRecord>,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+struct BundleOptions {
+    mcp: bool,
+    claude_hook: bool,
+}
+
+impl BundleOptions {
+    fn files(self) -> impl Iterator<Item = &'static str> {
+        [
+            self.mcp.then_some(MCP_CONFIG),
+            self.claude_hook.then_some(CLAUDE_HOOKS),
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+
+impl InstallOptions {
+    fn bundle(&self, root: &Path, metadata: Option<&Metadata>) -> Result<BundleOptions> {
+        let old = metadata.map_or_else(BundleOptions::default, |metadata| metadata.bundle);
+        if self.host != Host::Both
+            && metadata.is_some_and(|metadata| {
+                let other = if self.host == Host::Codex {
+                    "claude"
+                } else {
+                    "codex"
+                };
+                metadata
+                    .hosts
+                    .as_ref()
+                    .is_none_or(|hosts| hosts.iter().any(|host| host == other))
+            })
+            && (old.mcp != self.mcp
+                || (self.mcp
+                    && fs::read(root.join(MCP_CONFIG)).ok().as_deref()
+                        != Some(mcp_config(&self.due_binary).as_slice())))
+        {
+            return Err("changing the shared MCP declaration requires selecting both hosts with --host both".into());
+        }
+        Ok(BundleOptions {
+            mcp: self.mcp,
+            claude_hook: if self.host == Host::Codex {
+                old.claude_hook
+            } else {
+                self.hook
+            },
+        })
+    }
+
+    fn codex_hook(&self, root: &Path, metadata: Option<&Metadata>) -> Result<Option<HookPlan>> {
+        if self.host == Host::Claude {
+            return Ok(None);
+        }
+        HookPlan::prepare(
+            root,
+            metadata.and_then(|metadata| metadata.codex_hook.as_ref()),
+            self.hook.then(|| session_start(&self.due_binary, "codex")),
+        )
+        .map(Some)
+    }
 }
 
 /// Host and path selection shared by install, uninstall and status.
@@ -230,17 +319,27 @@ fn json_bytes(value: &impl Serialize) -> Vec<u8> {
     bytes
 }
 
-fn package() -> Vec<(&'static str, Vec<u8>)> {
+fn mcp_config(binary: &Path) -> Vec<u8> {
+    json_bytes(&json!({
+        "mcpServers": {"due": {"type": "stdio", "command": binary, "args": ["mcp"]}}
+    }))
+}
+
+fn package(options: BundleOptions, binary: &Path) -> Vec<(&'static str, Vec<u8>)> {
     let portable: Value = serde_json::from_str(MANIFEST).expect("bundled manifest");
-    let native = json!({
+    let mut native = json!({
         "name": portable["name"], "version": portable["version"],
         "description": portable["description"], "author": portable["author"],
         "license": "MIT OR Apache-2.0"
     });
+    if options.mcp {
+        native["mcpServers"] = json!("./.mcp.json");
+    }
+    // Claude discovers the standard hooks/hooks.json path automatically.
     let mut codex = native.clone();
     codex["skills"] = json!("./skills/");
     codex["interface"] = portable["extensions"]["com.openai"]["interface"].clone();
-    vec![
+    let mut files = vec![
         ("plugin/due/plugin.json", MANIFEST.as_bytes().to_vec()),
         (
             "plugin/due/README.md",
@@ -275,7 +374,28 @@ fn package() -> Vec<(&'static str, Vec<u8>)> {
                     "description":portable["description"]}]
             })),
         ),
-    ]
+    ];
+    if options.mcp {
+        files.push((MCP_CONFIG, mcp_config(binary)));
+    }
+    if options.claude_hook {
+        files.push((
+            CLAUDE_HOOKS,
+            json_bytes(&json!({
+                "hooks": {"SessionStart": [session_start(binary, "claude")]}
+            })),
+        ));
+    }
+    files
+}
+
+fn package_paths(root: &Path, options: BundleOptions) -> impl Iterator<Item = PathBuf> + '_ {
+    package(BundleOptions::default(), Path::new(""))
+        .into_iter()
+        .map(|(name, _)| name)
+        .chain(options.files())
+        .map(|name| root.join(name))
+        .chain([root.join(MARKER)])
 }
 
 fn absolute(path: &Path) -> Result<PathBuf> {
@@ -329,9 +449,9 @@ fn regular(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn validate_tree(root: &Path, locked: bool) -> Result<()> {
+fn validate_tree(root: &Path, locked: bool) -> Result<Option<Metadata>> {
     match fs::symlink_metadata(root) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.to_string()),
         Ok(info) if !info.is_dir() || info.file_type().is_symlink() => {
             return Err(format!(
@@ -344,7 +464,7 @@ fn validate_tree(root: &Path, locked: bool) -> Result<()> {
     let marker = root.join(MARKER);
     let mut entries = fs::read_dir(root).map_err(|e| e.to_string())?;
     if entries.next().is_none() {
-        return Ok(());
+        return Ok(None);
     }
     // A newly created root contains only our lock before its first marker write.
     if locked
@@ -353,19 +473,18 @@ fn validate_tree(root: &Path, locked: bool) -> Result<()> {
             .map_err(|e| e.to_string())?
             .all(|entry| entry.is_ok_and(|e| e.file_name() == LOCK))
     {
-        return Ok(());
+        return Ok(None);
     }
-    read_metadata(root)?;
-    let mut allowed: Vec<_> = package()
-        .into_iter()
-        .map(|(name, _)| root.join(name))
+    let metadata = read_metadata(root)?;
+    let allowed: Vec<_> = package_paths(root, metadata.bundle)
+        .chain([root.join(LOCK)])
         .collect();
-    allowed.extend([marker, root.join(LOCK)]);
-    validate_entries(root, &allowed)
+    validate_entries(root, &allowed)?;
+    Ok(Some(metadata))
 }
 
-fn missing_bundle_files(root: &Path) -> bool {
-    package().iter().any(|(name, _)| !root.join(name).is_file())
+fn missing_bundle_files(root: &Path, metadata: &Metadata) -> bool {
+    package_paths(root, metadata.bundle).any(|path| !path.is_file())
 }
 
 /// Reads the marker of a nonempty managed directory, refusing anything else.
@@ -385,22 +504,31 @@ fn read_metadata(root: &Path) -> Result<Metadata> {
         .map_err(|e| e.to_string())?;
     let metadata: Metadata =
         serde_json::from_slice(&bytes).map_err(|_| "invalid Due install metadata".to_owned())?;
-    if bytes.len() > 16 * 1024 || metadata.format_version != 1 || metadata.managed_by != "due" {
+    if bytes.len() > 16 * 1024
+        || !matches!(metadata.format_version, 1 | 2)
+        || metadata.managed_by != "due"
+    {
         return Err("unrecognized Due install metadata".into());
     }
     Ok(metadata)
 }
 
-fn write_metadata(root: &Path, cli_version: &str, hosts: &Option<Vec<String>>) -> Result<()> {
-    atomic_write(
-        &root.join(MARKER),
-        &json_bytes(&Metadata {
-            format_version: 1,
-            managed_by: "due".into(),
-            cli_version: cli_version.into(),
-            hosts: hosts.clone(),
-        }),
-    )
+fn write_metadata(root: &Path, metadata: &mut Metadata) -> Result<()> {
+    metadata.format_version =
+        if metadata.codex_hook.is_some() || metadata.bundle.files().next().is_some() {
+            2
+        } else {
+            1
+        };
+    atomic_write(&root.join(MARKER), &json_bytes(metadata))
+}
+
+fn obsolete_files(root: &Path, old: BundleOptions, new: BundleOptions) -> Vec<PathBuf> {
+    old.files()
+        .filter(|name| !new.files().any(|keep| keep == *name))
+        .map(|name| root.join(name))
+        .filter(|path| path.exists())
+        .collect()
 }
 
 fn validate_entries(dir: &Path, files: &[PathBuf]) -> Result<()> {
@@ -432,20 +560,45 @@ fn plan(args: &InstallOptions) -> Result<Plan> {
     if current_binary.to_str().is_none() {
         return Err("current executable path must be valid UTF-8".into());
     }
+    if (args.mcp || args.hook) && !current_binary.is_absolute() {
+        return Err("current executable path must be absolute for plugin options".into());
+    }
     let mut plan = Plan {
         ready: true,
         install_dir: root.clone(),
         binary: Some(current_binary),
-        files: package()
-            .iter()
-            .map(|(name, _)| root.join(name))
-            .chain([root.join(MARKER)])
-            .collect(),
+        files: Vec::new(),
+        files_removed: Vec::new(),
+        marker_update: None,
+        codex_hooks: None,
+        codex_hook_unmanaged: None,
         commands: Vec::new(),
         issues: Vec::new(),
     };
-    if let Err(error) = validate_tree(&root, false) {
-        plan.issues.push(error);
+    match validate_tree(&root, false) {
+        Ok(metadata) => {
+            match args.bundle(&root, metadata.as_ref()) {
+                Ok(bundle) => {
+                    let claude_hooks = root.join(CLAUDE_HOOKS);
+                    plan.files = package_paths(&root, bundle)
+                        .filter(|path| args.host != Host::Codex || path != &claude_hooks)
+                        .collect();
+                    if let Some(metadata) = &metadata {
+                        plan.files_removed = obsolete_files(&root, metadata.bundle, bundle);
+                    }
+                }
+                Err(error) => plan.issues.push(error),
+            }
+            match args.codex_hook(&root, metadata.as_ref()) {
+                Ok(Some(hook)) => {
+                    plan.codex_hooks = hook.change;
+                    plan.codex_hook_unmanaged = hook.unmanaged;
+                }
+                Ok(None) => {}
+                Err(error) => plan.issues.push(error),
+            }
+        }
+        Err(error) => plan.issues.push(error),
     }
     let selection = Selection {
         host: args.host,
@@ -526,34 +679,53 @@ fn acquire_lock(root: &Path) -> Result<InstallLock> {
     Ok(InstallLock(lock_path))
 }
 
-/// Writes the package under the install lock and returns the hosts recorded
-/// as using the directory before this run.
 fn materialize(
     plan: &Plan,
-    cli_version: &str,
+    args: &InstallOptions,
     written: &mut Vec<PathBuf>,
-) -> Result<(InstallLock, Option<Vec<String>>)> {
+    removed: &mut Vec<PathBuf>,
+) -> Result<(InstallLock, Metadata, Option<HookPlan>)> {
     validate_tree(&plan.install_dir, false)?;
     fs::create_dir_all(&plan.install_dir).map_err(|e| e.to_string())?;
     let lock = acquire_lock(&plan.install_dir)?;
-    validate_tree(&plan.install_dir, true)?;
-    let marker = plan.install_dir.join(MARKER);
-    // A first install knows its users; an existing marker without the field
-    // predates host tracking and stays unknown until both hosts are installed.
-    let hosts = if marker.try_exists().map_err(|e| e.to_string())? {
-        read_metadata(&plan.install_dir)?.hosts
-    } else {
-        Some(Vec::new())
-    };
-    write_metadata(&plan.install_dir, cli_version, &hosts)?;
-    written.push(marker);
-    for (name, bytes) in package() {
+    let previous = validate_tree(&plan.install_dir, true)?;
+    let bundle = args.bundle(&plan.install_dir, previous.as_ref())?;
+    let hook = args.codex_hook(&plan.install_dir, previous.as_ref())?;
+    let mut metadata = previous.unwrap_or_else(|| Metadata {
+        format_version: 1,
+        managed_by: "due".into(),
+        cli_version: args.cli_version.clone(),
+        hosts: Some(Vec::new()),
+        bundle: BundleOptions::default(),
+        codex_hook: None,
+    });
+    for path in obsolete_files(&plan.install_dir, metadata.bundle, bundle) {
+        fs::remove_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        removed.push(path);
+    }
+    // Remove the optional subdirectory even if an earlier attempt removed its file.
+    if metadata.bundle.claude_hook && !bundle.claude_hook {
+        let dir = plan.install_dir.join("plugin/due/hooks");
+        match fs::remove_dir(&dir) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{}: {error}", dir.display())),
+        }
+    }
+    metadata.bundle = bundle;
+    metadata.cli_version.clone_from(&args.cli_version);
+    write_metadata(&plan.install_dir, &mut metadata)?;
+    written.push(plan.install_dir.join(MARKER));
+    for (name, bytes) in package(metadata.bundle, &args.due_binary) {
+        if args.host == Host::Codex && name == CLAUDE_HOOKS {
+            continue;
+        }
         validate_tree(&plan.install_dir, true)?;
         let path = plan.install_dir.join(name);
         atomic_write(&path, &bytes)?;
         written.push(path);
     }
-    Ok((lock, hosts))
+    Ok((lock, metadata, hook))
 }
 
 async fn bounded_output(
@@ -810,6 +982,7 @@ impl Report {
             status: "not_ready",
             plan: None,
             files_written: Vec::new(),
+            files_removed: Vec::new(),
             completed_steps: Vec::new(),
             skipped_steps: Vec::new(),
             failed_step: None,
@@ -854,7 +1027,12 @@ where
         }
     };
     tokio::pin!(cancel);
-    let (_lock, mut users) = match materialize(plan, &args.cli_version, &mut report.files_written) {
+    let (_lock, mut metadata, mut hook) = match materialize(
+        plan,
+        args,
+        &mut report.files_written,
+        &mut report.files_removed,
+    ) {
         Ok(prepared) => prepared,
         Err(error) => {
             report.status = "partial_install";
@@ -892,7 +1070,7 @@ where
                 } else {
                     "partial_install"
                 };
-                report.error = Some("Package files and earlier successful host steps remain applied. Inspect the failed step before re-running the install; host policy and credentials were not changed by Due.".into());
+                report.error = Some("Package files and earlier successful host steps remain applied. Inspect the failed step before re-running the install.".into());
                 report.failed_step = Some(step);
                 return report;
             }
@@ -905,23 +1083,67 @@ where
         }
         marketplace_present = false;
         plugin_present = false;
-        match &mut users {
-            Some(known) if known.contains(&command.host) => continue,
-            Some(known) => known.push(command.host.clone()),
+        let users_changed = match &mut metadata.hosts {
+            Some(known) if !known.contains(&command.host) => {
+                known.push(command.host.clone());
+                true
+            }
             // Metadata without host tracking becomes known once both hosts are installed.
             None if last && args.host == Host::Both => {
-                users = Some(vec!["claude".into(), "codex".into()]);
+                metadata.hosts = Some(vec!["claude".into(), "codex".into()]);
+                true
             }
-            None => continue,
-        }
-        if let Err(error) = write_metadata(&plan.install_dir, &args.cli_version, &users) {
+            _ => false,
+        };
+        let result = if command.host == "codex" {
+            record_codex_setup(
+                &plan.install_dir,
+                &mut metadata,
+                hook.take().expect("Codex hook preflight"),
+                users_changed,
+            )
+            .map(|change| {
+                if let Some(change) = change {
+                    if change.action == "delete" {
+                        report.files_removed.push(change.path);
+                    } else {
+                        report.files_written.push(change.path);
+                    }
+                }
+            })
+        } else if users_changed {
+            write_metadata(&plan.install_dir, &mut metadata)
+        } else {
+            Ok(())
+        };
+        if let Err(error) = result {
             report.status = "partial_install";
-            report.error = Some(format!("record host registration: {error}"));
+            report.error = Some(format!("finish {} setup: {error}", command.host));
             return report;
         }
     }
     report.status = "installed";
     report
+}
+
+fn record_codex_setup(
+    root: &Path,
+    metadata: &mut Metadata,
+    hook: HookPlan,
+    users_changed: bool,
+) -> Result<Option<HookChange>> {
+    let record_changed = metadata.codex_hook != hook.record;
+    hook.apply()?;
+    metadata.codex_hook.clone_from(&hook.record);
+    if (users_changed || record_changed)
+        && let Err(error) = write_metadata(root, metadata)
+    {
+        return Err(match hook.restore() {
+            Ok(()) => error,
+            Err(restore) => format!("{error}; could not restore hooks.json: {restore}"),
+        });
+    }
+    Ok(hook.change)
 }
 
 #[cfg(all(test, unix))]
@@ -939,6 +1161,56 @@ mod tests {
                 .map(str::to_owned)
                 .collect(),
         }
+    }
+
+    #[test]
+    fn codex_hook_refuses_changes_made_after_planning() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("package");
+        let path = temp.path().join("hooks.json");
+        fs::write(&path, b"{}").unwrap();
+        let desired = session_start(Path::new("/example/bin/due"), "codex");
+        let plan = HookPlan::prepare_at(&root, None, Some(desired), path.clone()).unwrap();
+        let edited = br#"{"elsewhere":true}"#;
+        fs::write(&path, edited).unwrap();
+        let error = plan.apply().unwrap_err();
+        assert!(error.contains("changed during plugin setup"), "{error}");
+        assert_eq!(fs::read(path).unwrap(), edited);
+    }
+
+    #[test]
+    fn codex_hook_restores_content_and_mode_if_marker_write_fails() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("package");
+        // An atomic file rename cannot replace an existing directory.
+        fs::create_dir_all(root.join(MARKER)).unwrap();
+        let path = temp.path().join("hooks.json");
+        let entry = session_start(Path::new("/example/bin/due"), "codex");
+        let added = HookPlan::prepare_at(&root, None, Some(entry), path.clone()).unwrap();
+        added.apply().unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        let before = fs::read(&path).unwrap();
+        let removal =
+            HookPlan::prepare_at(&root, added.record.as_ref(), None, path.clone()).unwrap();
+        let mut metadata = Metadata {
+            format_version: 2,
+            managed_by: "due".into(),
+            cli_version: "test".into(),
+            hosts: Some(vec!["codex".into()]),
+            bundle: BundleOptions::default(),
+            codex_hook: added.record,
+        };
+        let Err(error) = record_codex_setup(&root, &mut metadata, removal, false) else {
+            panic!("the marker directory should prevent the write");
+        };
+        assert!(!error.contains("could not restore"), "{error}");
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
     }
 
     /// Every file under `plugin/due` must be in the package list, with the
@@ -970,7 +1242,7 @@ mod tests {
             "plugin/due/.claude-plugin/plugin.json",
             "plugin/due/.codex-plugin/plugin.json",
         ];
-        let mut packaged: Vec<(String, Vec<u8>)> = package()
+        let mut packaged: Vec<(String, Vec<u8>)> = package(BundleOptions::default(), Path::new(""))
             .into_iter()
             .filter(|(path, _)| path.starts_with("plugin/due/") && !generated.contains(path))
             .map(|(path, bytes)| (path.to_owned(), bytes))

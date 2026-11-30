@@ -21,6 +21,17 @@ redacts its entire response. Where a tool takes an `id`, pass a full session
 ID or a unique prefix. Plugin users can use the delegate skill with a Due
 connection configured by the host operator.
 
+Use `due plugin install --mcp` to add `.mcp.json` to the managed plugin and
+reference it from both native manifests. It starts the absolute Due executable
+with `mcp` in the directory chosen by the host. This starting directory bounds
+the `run` tool. With Recall built in, the Recall tools can read every available
+session on the machine. Add `--hook` to give Recall the current session ID.
+That writes `hooks/hooks.json` to the Claude plugin and adds a SessionStart
+group under `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`) for Codex.
+The options require `mcp-stdio` and `recall`, respectively. Repeat setup with
+only the options you want to keep, or run `due plugin uninstall` to remove
+the plugin and its integrations.
+
 | Tool | Use |
 | --- | --- |
 | `run` | Run one turn with `provider` and `prompt`. An attempted run returns the same result object as `due run --output json`, with the answer as text content. |
