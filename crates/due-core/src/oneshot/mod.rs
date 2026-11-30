@@ -27,6 +27,7 @@ use std::{
 };
 
 use crate::{
+    environment::{WORKER_DEPTH, WorkerDepth},
     result::{ErrorKind, Invocation, InvocationEnv, ResumeCheckResult, RunError, RunResult},
     types::{
         Access, Effort, MAX_INPUT, Provider, validate_model, validate_native_id,
@@ -130,7 +131,7 @@ struct Context {
     pub cwd: PathBuf,
     pub schema: Option<Schema>,
     pub filtered_vars: Option<BTreeMap<String, String>>,
-    pub env_changes: Option<InvocationEnv>,
+    pub env_changes: InvocationEnv,
 }
 
 impl Context {
@@ -138,6 +139,11 @@ impl Context {
     where
         I: IntoIterator<Item = (OsString, OsString)>,
     {
+        let parent: Vec<_> = parent_env().into_iter().collect();
+        let depth = WorkerDepth::from_parent(&parent);
+        if !run.dry_run {
+            depth.check()?;
+        }
         if let Some(cwd) = &run.cwd {
             require_utf8_path(cwd, "working directory")?;
         }
@@ -195,14 +201,14 @@ impl Context {
             } else {
                 access::EnvMode::Run
             };
-            let child = access::child_env(run.provider, parent_env(), &run.env, mode);
-            (Some(child.vars), Some(child.changes))
+            let child = access::child_env(run.provider, parent, &run.env, mode, depth.child());
+            (Some(child.vars), child.changes)
         } else {
-            let removed = crate::environment::session_markers(parent_env());
-            let changes = (!removed.is_empty()).then_some(InvocationEnv {
-                removed,
+            let changes = InvocationEnv {
+                set: BTreeMap::from([(WORKER_DEPTH.into(), depth.child().to_string())]),
+                removed: crate::environment::session_markers(parent),
                 ..Default::default()
-            });
+            };
             (None, changes)
         };
         Ok(Self {
@@ -220,7 +226,7 @@ impl Context {
             cwd: self.cwd.clone(),
             args,
             stdin_bytes: prompt.len(),
-            env: self.env_changes.clone(),
+            env: Some(self.env_changes.clone()),
         }
     }
 }
@@ -249,7 +255,23 @@ pub async fn execute<C>(
 where
     C: Future<Output = ()> + Send,
 {
-    let result = execute_turn(run, prompt, &progress, cancel, std::env::vars_os).await;
+    execute_with_parent_env(run, prompt, progress, cancel, std::env::vars_os).await
+}
+
+/// Execute with a supplied parent environment for planning the child environment.
+#[doc(hidden)]
+pub async fn execute_with_parent_env<C, I>(
+    run: &RunOptions,
+    prompt: &str,
+    progress: Arc<dyn RunObserver>,
+    cancel: C,
+    parent_env: impl FnOnce() -> I,
+) -> RunResult
+where
+    C: Future<Output = ()> + Send,
+    I: IntoIterator<Item = (OsString, OsString)>,
+{
+    let result = execute_turn(run, prompt, &progress, cancel, parent_env).await;
     result
         .with_requested(
             run.model
@@ -294,7 +316,7 @@ where
         Err(error) => return RunResult::new(run.provider).fail(error),
     };
     let mut result = execute_resolved(run, &context, prompt, progress, cancel).await;
-    result.env = context.env_changes;
+    result.env = Some(context.env_changes);
     result.access = run.access;
     result.net = run.net;
     if run.net {
@@ -341,10 +363,8 @@ async fn execute_provider<C>(
 where
     C: Future<Output = ()> + Send,
 {
-    if !run.dry_run
-        && let Some(env) = &context.env_changes
-    {
-        progress.environment(env);
+    if !run.dry_run {
+        progress.environment(&context.env_changes);
     }
     if !run.dry_run && run.net {
         progress.network_enabled();

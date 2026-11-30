@@ -5,7 +5,7 @@ mod stdio;
 use std::{future::Future, process::ExitCode, sync::Arc, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -30,27 +30,50 @@ struct Request {
     params: Value,
 }
 
-#[derive(Debug)]
-struct RpcError(i32, String);
+#[derive(Debug, Serialize)]
+struct RpcError {
+    code: i32,
+    message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    data: Option<Value>,
+}
 
 impl RpcError {
+    fn new(code: i32, message: String) -> Self {
+        Self {
+            code,
+            message,
+            data: None,
+        }
+    }
+
+    fn session_open(error: due_core::result::RunError) -> Self {
+        let data = (error.kind == due_core::result::ErrorKind::WorkerDepthLimit)
+            .then(|| json!({"kind": error.kind}));
+        Self {
+            code: -32000,
+            message: error.message,
+            data,
+        }
+    }
+
     fn response(self, id: Value) -> Value {
-        json!({"jsonrpc":"2.0", "id":id, "error":{"code":self.0,"message":self.1}})
+        json!({"jsonrpc":"2.0", "id":id, "error":self})
     }
 }
 
 fn parse(line: &str) -> Result<Request, RpcError> {
     let value: Value =
-        serde_json::from_str(line).map_err(|_| RpcError(-32700, "Parse error".into()))?;
+        serde_json::from_str(line).map_err(|_| RpcError::new(-32700, "Parse error".into()))?;
     let object = value.as_object().ok_or_else(|| {
-        RpcError(
+        RpcError::new(
             -32600,
             "Invalid Request (one object per line; no batches)".into(),
         )
     })?;
-    let invalid = || RpcError(-32600, "Invalid Request (invalid JSON-RPC envelope)".into());
+    let invalid = || RpcError::new(-32600, "Invalid Request (invalid JSON-RPC envelope)".into());
     if object.get("jsonrpc") != Some(&json!("2.0")) {
-        return Err(RpcError(
+        return Err(RpcError::new(
             -32600,
             "Invalid Request (jsonrpc must be \"2.0\")".into(),
         ));
@@ -148,13 +171,13 @@ struct ReplyInput {
 
 fn params<T: DeserializeOwned>(value: Value) -> Result<T, RpcError> {
     if !value.is_object() {
-        return Err(RpcError(
+        return Err(RpcError::new(
             -32602,
             "Invalid params: expected named parameters".into(),
         ));
     }
     serde_json::from_value(value)
-        .map_err(|error| RpcError(-32602, format!("Invalid params: {error}")))
+        .map_err(|error| RpcError::new(-32602, format!("Invalid params: {error}")))
 }
 
 fn describe_open(value: &mut Value) {
@@ -174,12 +197,13 @@ async fn dispatch(manager: &Manager, method: &str, input: Value) -> Result<Value
             let options = params::<OpenInput>(input)?
                 .resolve()
                 .await
-                .map_err(|error| RpcError(-32602, format!("Invalid params: {error}")))?;
-            let mut result = manager.open(options).await;
-            if let Ok(value) = &mut result {
-                describe_open(value);
-            }
-            result
+                .map_err(|error| RpcError::new(-32602, format!("Invalid params: {error}")))?;
+            let mut value = manager
+                .open(options)
+                .await
+                .map_err(RpcError::session_open)?;
+            describe_open(&mut value);
+            Ok(value)
         }
         "turn.start" => {
             let input: StartInput = params(input)?;
@@ -229,9 +253,9 @@ async fn dispatch(manager: &Manager, method: &str, input: Value) -> Result<Value
             let input: SessionInput = params(input)?;
             manager.close(Some(&input.session_id)).await
         }
-        _ => return Err(RpcError(-32601, "Method not found".into())),
+        _ => return Err(RpcError::new(-32601, "Method not found".into())),
     };
-    result.map_err(|message| RpcError(-32000, message))
+    result.map_err(|message| RpcError::new(-32000, message))
 }
 
 struct Frame {
@@ -337,7 +361,7 @@ where
                 };
                 if jobs.len() >= MAX_REQUESTS {
                     if let Some(id) = request.id
-                        && let Err(error) = enqueue(&sender, &budget, RpcError(-32001, "Too many in-flight requests".into()).response(id)) {
+                        && let Err(error) = enqueue(&sender, &budget, RpcError::new(-32001, "Too many in-flight requests".into()).response(id)) {
                         break Err(error);
                     }
                     continue;
@@ -494,11 +518,17 @@ mod tests {
     #[test]
     fn malformed_envelopes_and_batch_have_protocol_errors() {
         let error = parse("{").err().unwrap();
-        assert_eq!((error.0, error.1.as_str()), (-32700, "Parse error"));
+        assert_eq!(
+            (error.code, error.message.as_str()),
+            (-32700, "Parse error")
+        );
         for value in ["null", "42", "[]", r#"[{"jsonrpc":"2.0","method":"x"}]"#] {
             let error = parse(value).err().unwrap();
-            assert_eq!(error.0, -32600);
-            assert_eq!(error.1, "Invalid Request (one object per line; no batches)");
+            assert_eq!(error.code, -32600);
+            assert_eq!(
+                error.message,
+                "Invalid Request (one object per line; no batches)"
+            );
         }
         for value in [
             r#"{"method":"x"}"#,
@@ -507,8 +537,8 @@ mod tests {
             r#"{"jsonrpc":null,"method":"x"}"#,
         ] {
             let error = parse(value).err().unwrap();
-            assert_eq!(error.0, -32600);
-            assert_eq!(error.1, "Invalid Request (jsonrpc must be \"2.0\")");
+            assert_eq!(error.code, -32600);
+            assert_eq!(error.message, "Invalid Request (jsonrpc must be \"2.0\")");
         }
         for value in [
             r#"{"jsonrpc":"2.0"}"#,
@@ -517,8 +547,8 @@ mod tests {
             r#"{"jsonrpc":"2.0","method":"x","id":1.5}"#,
         ] {
             let error = parse(value).err().unwrap();
-            assert_eq!(error.0, -32600);
-            assert_eq!(error.1, "Invalid Request (invalid JSON-RPC envelope)");
+            assert_eq!(error.code, -32600);
+            assert_eq!(error.message, "Invalid Request (invalid JSON-RPC envelope)");
         }
     }
 
@@ -529,14 +559,14 @@ mod tests {
             dispatch(&manager, "missing", json!({}))
                 .await
                 .unwrap_err()
-                .0,
+                .code,
             -32601
         );
         assert_eq!(
             dispatch(&manager, "session.close", json!([]))
                 .await
                 .unwrap_err()
-                .0,
+                .code,
             -32602
         );
         assert_eq!(
@@ -547,7 +577,7 @@ mod tests {
             )
             .await
             .unwrap_err()
-            .0,
+            .code,
             -32602
         );
     }

@@ -23,7 +23,7 @@ async fn author_and_reviewer_keep_separate_histories() {
     let author = worker(Provider::Claude, &workspace, &author_dir);
     let reviewer = worker(Provider::Codex, &workspace, &reviewer_dir);
 
-    let engine = Engine::new(Limits::default()).unwrap();
+    let engine = Engine::with_depth_env(Limits::default(), |_| None).unwrap();
     let outcome = review_once(&engine, author, reviewer).await;
     // Always settle both workers before propagating a workflow error.
     engine.shutdown().await.unwrap();

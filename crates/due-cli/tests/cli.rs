@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod support;
+
 use serde_json::Value;
 use std::ffi::OsString;
 use std::fs;
@@ -40,7 +42,7 @@ impl Fixture {
     }
 
     fn command_without_provider(&self, mode: &str) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_due"));
+        let mut cmd = support::due_command();
         cmd.args(["run", "--binary"])
             .arg(&self.binary)
             .env("DUE_TEST_DIR", self.root.path())
@@ -542,7 +544,7 @@ fn dry_run_does_not_spawn_or_expose_prompt() {
         assert!(!String::from_utf8_lossy(&output.stderr).contains(prompt));
         assert!(!fixture.root.path().join("argv").exists());
 
-        let output = run(Command::new(env!("CARGO_BIN_EXE_due"))
+        let output = run(support::due_command()
             .args([
                 "run",
                 "--provider",
@@ -1094,7 +1096,7 @@ fn closed_stderr_preserves_final_results_and_run_exit_codes() {
 #[test]
 fn closed_stderr_preserves_intake_error_json_and_exit_code() {
     let root = tempfile::tempdir().unwrap();
-    let output = run(Command::new(env!("CARGO_BIN_EXE_due"))
+    let output = run(support::due_command()
         .args(["run", "--request"])
         .arg(root.path().join("missing.json"))
         .args(["--output", "json"])
@@ -1114,7 +1116,7 @@ fn stdout_failure_still_exits_one_when_stderr_is_closed() {
         // exercising the best-effort output-error diagnostic path too.
         Stdio::from(OwnedFd::from(UnixDatagram::unbound().unwrap())),
     ] {
-        let output = run(Command::new(env!("CARGO_BIN_EXE_due"))
+        let output = run(support::due_command()
             .args(["run", "--request"])
             .arg(root.path().join("missing.json"))
             .args(["--output", "json"])
@@ -1135,7 +1137,7 @@ fn non_utf8_invocation_paths_fail_before_planning_or_spawning() {
                 .join(OsString::from_vec(b"invalid-\xff".to_vec()));
             for format in ["text", "json"] {
                 for dry_run in [false, true] {
-                    let mut command = Command::new(env!("CARGO_BIN_EXE_due"));
+                    let mut command = support::due_command();
                     command
                         .args([
                             "run",
@@ -1457,7 +1459,7 @@ fn malformed_claude_terminal_fields_are_protocol_errors() {
 fn missing_binary_is_a_structured_runtime_error() {
     for provider in ["claude", "codex"] {
         let root = tempfile::tempdir().unwrap();
-        let output = run(Command::new(env!("CARGO_BIN_EXE_due"))
+        let output = run(support::due_command()
             .args([
                 "run",
                 "--provider",
@@ -1487,7 +1489,7 @@ fn binary_resolution_uses_original_directory_before_changing_child_cwd() {
         fs::set_permissions(&default_binary, fs::Permissions::from_mode(0o755)).unwrap();
 
         for explicit_relative in [true, false] {
-            let mut command = Command::new(env!("CARGO_BIN_EXE_due"));
+            let mut command = support::due_command();
             command
                 .args([
                     "run",

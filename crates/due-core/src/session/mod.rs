@@ -438,12 +438,13 @@ impl Backend {
         options: &OpenOptions,
         sink: EventSink,
         fork_source: Option<&str>,
+        child_depth: u64,
     ) -> Result<Self, String> {
         match options.provider {
-            Provider::Claude => claude::Backend::open(options, sink, fork_source)
+            Provider::Claude => claude::Backend::open(options, sink, fork_source, child_depth)
                 .await
                 .map(Self::Claude),
-            Provider::Codex => codex::Backend::open(options, sink, fork_source)
+            Provider::Codex => codex::Backend::open(options, sink, fork_source, child_depth)
                 .await
                 .map(Self::Codex),
         }
@@ -512,22 +513,31 @@ impl Manager {
 
     /// Open a native session and return its identifiers and resolved options.
     /// Fails on invalid options, an occupied or closing manager, or native startup failure.
-    pub async fn open(&self, options: OpenOptions) -> Result<Value, String> {
-        self.open_with_fork(options, None).await
+    pub async fn open(&self, options: OpenOptions) -> Result<Value, RunError> {
+        let depth = crate::environment::WorkerDepth::from_lookup(|name| std::env::var_os(name));
+        depth.check()?;
+        self.open_with_fork(options, None, depth.child()).await
     }
 
     pub(crate) async fn open_with_fork(
         &self,
         mut options: OpenOptions,
         fork_source: Option<&str>,
-    ) -> Result<Value, String> {
-        options.validate()?;
+        child_depth: u64,
+    ) -> Result<Value, RunError> {
+        options.validate().map_err(RunError::invalid)?;
         let mut slot = self.session.lock().await;
         if self.stopping.load(Ordering::Acquire) {
-            return Err("server is shutting down".into());
+            return Err(RunError::new(
+                ErrorKind::Cancelled,
+                "server is shutting down",
+            ));
         }
         if slot.is_some() {
-            return Err("close the current session before opening another".into());
+            return Err(RunError::new(
+                ErrorKind::SessionBusy,
+                "close the current session before opening another",
+            ));
         }
         let id = self
             .journal
@@ -544,11 +554,11 @@ impl Manager {
         };
         sink.state.lock().unwrap().requested =
             RequestedSettings::new(options.model.as_deref(), options.effort);
-        let backend = match Backend::open(&options, sink.clone(), fork_source).await {
+        let backend = match Backend::open(&options, sink.clone(), fork_source, child_depth).await {
             Ok(backend) => backend,
             Err(error) => {
                 sink.failed(error.clone());
-                return Err(error);
+                return Err(RunError::new(ErrorKind::Provider, error));
             }
         };
         let mut response = json!({
@@ -1004,7 +1014,11 @@ mod tests {
             serde_json::from_value(json!({"provider":"claude", "binary":"/no-provider-needed"}))
                 .unwrap();
         assert_eq!(
-            manager.open(options).await.unwrap_err(),
+            manager
+                .open_with_fork(options, None, 1)
+                .await
+                .unwrap_err()
+                .message,
             "server is shutting down"
         );
     }

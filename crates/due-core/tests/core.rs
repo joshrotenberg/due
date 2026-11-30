@@ -172,8 +172,24 @@ exec /bin/bash "$DUE_SESSION_FIXTURE_DIR/native" "$@"
 fn engine() -> Engine {
     let mut limits = Limits::default();
     limits.settlement_timeout = Duration::from_secs(10);
-    Engine::new(limits).unwrap()
+    Engine::with_depth_env(limits, |_| None).unwrap()
 }
+#[tokio::test]
+async fn admission_refuses_a_parent_at_its_injected_maximum_depth() {
+    let engine = Engine::with_depth_env(Limits::default(), |name| match name {
+        "DUE_WORKER_DEPTH" | "DUE_MAX_WORKER_DEPTH" => Some("3".into()),
+        _ => None,
+    })
+    .unwrap();
+    let fixture = Fixture::new(Provider::Codex);
+    let error = engine.spawn(fixture.assignment("first")).await.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::WorkerDepthLimit);
+    assert!(error.message.contains("DUE_WORKER_DEPTH=3"));
+    assert!(error.message.contains("DUE_MAX_WORKER_DEPTH=3"));
+    assert!(!fixture.directory.path().join("argv").exists());
+    engine.shutdown().await.unwrap();
+}
+
 async fn finished(engine: &Engine, run: &RunRef) -> RunSnapshot {
     let mut options = WaitOptions::default();
     options.timeout = Some(Duration::from_secs(15));
@@ -234,7 +250,7 @@ async fn release_reclaims_both_limits_without_affecting_another_worker() {
     let mut limits = Limits::default();
     limits.max_sessions = 2;
     limits.max_runs = 3;
-    let engine = Engine::new(limits).unwrap();
+    let engine = Engine::with_depth_env(limits, |_| None).unwrap();
 
     let first = engine.spawn(claude.assignment("first")).await.unwrap();
     let first_snapshot = finished(&engine, &first).await;
@@ -309,7 +325,7 @@ async fn release_run_reclaims_retention_and_wakes_a_grouped_wait() {
     let mut limits = Limits::default();
     limits.max_sessions = 1;
     limits.max_runs = 2;
-    let engine = Engine::new(limits).unwrap();
+    let engine = Engine::with_depth_env(limits, |_| None).unwrap();
     let first = engine.spawn(fixture.assignment("first")).await.unwrap();
     let snapshot = finished(&engine, &first).await;
     let session = snapshot.session;
@@ -444,7 +460,7 @@ async fn release_keeps_capacity_reserved_if_settlement_times_out() {
     limits.max_sessions = 1;
     limits.max_runs = 2;
     limits.settlement_timeout = Duration::from_millis(100);
-    let engine = Engine::new(limits).unwrap();
+    let engine = Engine::with_depth_env(limits, |_| None).unwrap();
     let run = engine.spawn(fixture.assignment("first")).await.unwrap();
     let session = finished(&engine, &run).await.session;
     let dir = fixture.directory.path();
@@ -760,7 +776,7 @@ async fn validation_capacity_and_foreign_handles_are_rejected_without_launching(
     let mut limits = Limits::default();
     limits.max_runs = 1;
     limits.max_sessions = 1;
-    let engine = Engine::new(limits).unwrap();
+    let engine = Engine::with_depth_env(limits, |_| None).unwrap();
     let other = self::engine();
     let mut bad = fixture.assignment("valid");
     bad.worker.native_args = vec!["--resume".into(), "smuggled".into()];
@@ -1242,7 +1258,7 @@ async fn a_worker_that_has_to_be_stopped_is_a_settlement_failure_even_after_exit
     // grace before it sends SIGTERM.
     let mut limits = Limits::default();
     limits.settlement_timeout = Duration::from_secs(30);
-    let engine = Engine::new(limits).unwrap();
+    let engine = Engine::with_depth_env(limits, |_| None).unwrap();
     let run = engine.spawn(fixture.assignment("first")).await.unwrap();
     let completed = finished(&engine, &run).await;
     assert!(matches!(
@@ -1401,7 +1417,7 @@ async fn shutdown_closes_idle_siblings_when_startup_is_stuck() {
     let idle = Fixture::new(Provider::Codex);
     let mut limits = Limits::default();
     limits.settlement_timeout = Duration::from_millis(500);
-    let engine = Engine::new(limits).unwrap();
+    let engine = Engine::with_depth_env(limits, |_| None).unwrap();
     let idle_run = engine.spawn(idle.assignment("finish")).await.unwrap();
     let idle_snapshot = finished(&engine, &idle_run).await;
     assert!(matches!(
@@ -2049,7 +2065,7 @@ async fn confirmed_abnormal_exit_reclaims_session_and_run_capacity() {
         let mut limits = Limits::default();
         limits.max_sessions = 2;
         limits.max_runs = 2;
-        let engine = Engine::new(limits).unwrap();
+        let engine = Engine::with_depth_env(limits, |_| None).unwrap();
         let first = engine
             .spawn(crashed.assignment("native-exit-error"))
             .await

@@ -1,3 +1,5 @@
+mod support;
+
 use serde_json::{Value, json};
 use std::process::{Command, Stdio};
 
@@ -247,10 +249,7 @@ fn result_schema_covers_plans_and_input_errors_and_rejects_broken_presence() {
             "--dry-run",
         ],
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_due"))
-            .args(args)
-            .output()
-            .unwrap();
+        let output = support::due_command().args(args).output().unwrap();
         let result: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert!(result["provenance"].is_object());
         assert!(result.get("resume_check").is_none());
@@ -409,7 +408,7 @@ fn rejected_intake_preserves_known_schema_intent_without_guessing_from_broken_pr
     .unwrap();
     for path in [dir.path().join("missing.json"), malformed] {
         for explicit in [false, true] {
-            let mut command = Command::new(env!("CARGO_BIN_EXE_due"));
+            let mut command = support::due_command();
             command
                 .args(["run", "--request"])
                 .arg(&path)
