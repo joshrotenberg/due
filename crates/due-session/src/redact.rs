@@ -1,7 +1,5 @@
 //! Replaces recognized secrets, such as API keys, tokens, and private keys,
 //! in text and JSON keys and values with `[redacted:<kind>]`.
-//!
-//! This module mirrors trovador's `redact` module until issue #220 merges them.
 
 use std::borrow::Cow;
 use std::sync::OnceLock;
@@ -66,7 +64,7 @@ fn rules() -> &'static [Rule] {
 
 /// The text with every secret replaced by `[redacted:<kind>]`. Borrowed when nothing
 /// matched, which is the common case.
-fn redact_str(text: &str) -> Cow<'_, str> {
+pub fn redact_str(text: &str) -> Cow<'_, str> {
     let mut out: Cow<str> = Cow::Borrowed(text);
     for rule in rules() {
         if !rule.re.is_match(&out) {

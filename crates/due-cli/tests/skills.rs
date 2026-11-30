@@ -37,6 +37,8 @@ const SKILLS: &[&str] = &[
     "contracts",
     "observe",
     "session",
+    #[cfg(feature = "recall")]
+    "recall",
     #[cfg(feature = "rpc")]
     "rpc",
 ];
@@ -121,6 +123,74 @@ fn canonical(name: &str) -> String {
             .join("SKILL.md"),
     )
     .unwrap()
+}
+
+#[cfg(feature = "recall")]
+#[test]
+fn recall_guide_names_only_supported_subcommands_and_flags() {
+    fn flags(text: &str) -> BTreeSet<&str> {
+        text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+            .filter(|word| {
+                word.strip_prefix("--")
+                    .is_some_and(|flag| flag.starts_with(|c: char| c.is_ascii_alphanumeric()))
+            })
+            .collect()
+    }
+
+    fn help_flags(help: &str) -> impl Iterator<Item = &str> {
+        help.lines()
+            .map(str::trim_start)
+            .filter(|line| line.starts_with('-'))
+            .flat_map(|line| flags(line.split("  ").next().unwrap()))
+    }
+
+    let standalone = Standalone::new();
+    let output = standalone.run(&["skills", "show", "recall"]);
+    success(&output);
+    let guide = String::from_utf8(output.stdout).unwrap();
+    let group = standalone.run(&["recall", "--help"]);
+    success(&group);
+    let group_help = String::from_utf8(group.stdout).unwrap();
+    let commands = group_help
+        .split_once("Commands:\n")
+        .unwrap()
+        .1
+        .lines()
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| line.split_whitespace().next())
+        .collect::<BTreeSet<_>>();
+    let mut all_flags: BTreeSet<_> = help_flags(&group_help).collect();
+    let mut help = std::collections::BTreeMap::new();
+    let inline = guide.split('`').skip(1).step_by(2);
+    let lines = guide.lines().map(str::trim_start);
+    for example in inline.chain(lines) {
+        let Some(command) = example.strip_prefix("due recall ") else {
+            continue;
+        };
+        let name = command.split_whitespace().next().unwrap();
+        assert!(commands.contains(name), "unknown subcommand in {example}");
+        let subcommand_help = help.entry(name).or_insert_with(|| {
+            let output = standalone.run(&["recall", name, "--help"]);
+            success(&output);
+            String::from_utf8(output.stdout).unwrap()
+        });
+        for flag in flags(command) {
+            assert!(
+                help_flags(subcommand_help).any(|allowed| allowed == flag),
+                "unknown flag in {example}"
+            );
+        }
+    }
+    assert_eq!(help.len(), 7, "the guide should show every Recall command");
+    for subcommand_help in help.values() {
+        all_flags.extend(help_flags(subcommand_help));
+    }
+    for flag in flags(&guide) {
+        // This flag belongs to the separately documented `due run --resume ID`.
+        if flag != "--resume" {
+            assert!(all_flags.contains(flag), "unknown Recall flag {flag}");
+        }
+    }
 }
 
 #[test]
@@ -314,6 +384,7 @@ fn help_exposes_run_and_skills_routes_without_a_provider() {
         if args == ["--help"] {
             for (name, available) in [
                 ("mcp", cfg!(feature = "mcp-stdio")),
+                ("recall", cfg!(feature = "recall")),
                 ("repl", cfg!(all(unix, feature = "mcp-stdio"))),
             ] {
                 assert_eq!(help.contains(&format!("due skills show {name}")), available);
@@ -326,6 +397,25 @@ fn help_exposes_run_and_skills_routes_without_a_provider() {
             );
         }
     }
+    standalone.assert_no_files_written();
+}
+
+#[cfg(not(feature = "recall"))]
+#[test]
+fn recall_is_absent_without_the_feature() {
+    let standalone = Standalone::new();
+    let help = standalone.run(&["--help"]);
+    success(&help);
+    assert!(!String::from_utf8(help.stdout).unwrap().contains("recall"));
+
+    let out = standalone.run(&["recall", "list"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    assert!(
+        String::from_utf8(out.stderr)
+            .unwrap()
+            .contains("unrecognized subcommand 'recall'")
+    );
     standalone.assert_no_files_written();
 }
 
@@ -382,6 +472,20 @@ fn short_and_long_help_are_distinct_offline_for_each_command() {
     }
     if cfg!(feature = "mcp-stdio") {
         commands.push(vec!["mcp"]);
+    }
+    if cfg!(feature = "recall") {
+        for action in [
+            "search",
+            "list",
+            "show",
+            "transcript",
+            "text",
+            "index",
+            "doctor",
+        ] {
+            commands.push(vec!["recall", action]);
+        }
+        commands.push(vec!["recall"]);
     }
     if cfg!(all(unix, feature = "mcp-stdio")) {
         commands.push(vec!["repl"]);

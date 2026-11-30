@@ -38,11 +38,21 @@ due run --help
 ```
 
 The Cargo package lives in `crates/due-cli` and installs the `due` executable.
-Run the commands below from the workspace root. The default feature set is
-`mcp-stdio`, which adds the stdio MCP command and its embedded guide to the
-foreground CLI. Check that the installed binary exposes `due mcp --help` and
+Run the commands below from the workspace root. The default features are
+`mcp-stdio` and `recall`. The `recall` feature adds `due recall` and its
+embedded guide and compiles bundled SQLite for the search index. The
+`mcp-stdio` feature adds the stdio MCP command and its embedded guide.
+Check that the installed binary exposes `due mcp --help` and
 `due skills show mcp`, then follow the
 [MCP setup guide](../crates/due-cli/embedded-skills/mcp/SKILL.md) to configure your client.
+
+Recall caches its index at `~/.cache/due/recall/index.db`. With an absolute
+`XDG_CACHE_HOME`, it lives at `$XDG_CACHE_HOME/due/recall/index.db`.
+Set `DUE_RECALL_HOME` to override the cache directory. You can safely delete
+the Recall cache directory. The next `due recall search` or `due recall index`
+rebuilds it. Recall uses `TROVADOR_HOME` only to protect trovador's index
+directory from being used as its cache. Set `DUE_RECALL_*` for tunables.
+Matching `TROVADOR_*` tunables still work as fallbacks.
 
 The `due rpc` command is opt-in. Add it to the default build, or select a
 smaller build if you only need the foreground CLI or RPC:

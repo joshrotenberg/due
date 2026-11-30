@@ -71,6 +71,12 @@ const SKILLS: &[Skill] = &[
         description: "List, inspect, follow, and wait on local Claude Code and Codex sessions.",
         content: include_str!("../embedded-skills/session/SKILL.md"),
     },
+    #[cfg(feature = "recall")]
+    Skill {
+        name: "recall",
+        description: "Search and read past Claude Code and Codex sessions.",
+        content: include_str!("../embedded-skills/recall/SKILL.md"),
+    },
     #[cfg(feature = "rpc")]
     Skill {
         name: "rpc",

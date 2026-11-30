@@ -15,6 +15,8 @@ pub fn overview() -> String {
     text.push_str(
         "  session   List, inspect, follow and wait on local Claude Code and Codex sessions.\n",
     );
+    #[cfg(feature = "recall")]
+    text.push_str("  recall    Search and read past Claude Code and Codex sessions.\n");
     text.push_str(
         "\nPROFILES\n  Reuse JSON defaults, then supply the assignment separately:\n    printf '%s\\n' '{\"schema_version\":1,\"provider\":\"claude\"}' > worker.json\n    due run --request worker.json -p 'Review the parser.' --dry-run --output json\n    due skills show profiles\n\nDISCOVER OFFLINE\n    due skills list --output json        List guides in this installed build\n    due skills show overview             Choose a workflow and get started\n    due skills show use-cases            Decide whether Due fits; pick a pattern\n    due skills show run                  Prepare and verify one-shot assignments\n    due skills show contracts            Interpret results and structured answers\n    due skills show observe              Monitor and summarize progress\n",
     );
@@ -24,6 +26,8 @@ pub fn overview() -> String {
     text.push_str(
         "    due skills show mcp                  Configure an MCP client and manage workers\n",
     );
+    #[cfg(feature = "recall")]
+    text.push_str("    due skills show recall               Search and read past sessions\n");
     #[cfg(all(unix, feature = "mcp-stdio"))]
     text.push_str("    due skills show repl                 Use Due's MCP tools in a terminal\n");
     text.push_str(
@@ -106,6 +110,52 @@ OUTPUT AND EXIT CODES
 
 LEARN MORE
   due skills show session"#;
+
+#[cfg(feature = "recall")]
+pub const RECALL: &str = r#"EXAMPLES
+  due recall search "connection reset by peer" --since 2w
+  due recall list --provider codex --project payments --limit 10
+  due recall show 019ac2f4
+  due recall transcript 019ac2f4 --offset 20 --limit 10
+  due recall text 019ac2f4
+  due recall index --rebuild
+  due recall doctor
+
+FIND PAST SESSIONS
+  Search requires all words and quoted phrases. Pass --fts for FTS5 syntax or
+  --regex for a case-insensitive regular expression. Use --recent for newest
+  sessions first. List always sorts newest first.
+  Both commands filter by provider, project path, origin, archived status and
+  last activity. --since and --until take an RFC 3339 time, a UTC date, or a
+  duration such as 2d. Follow next_offset with --offset for another page.
+  Search also accepts --exclude-session and --per-session.
+
+READ PAST SESSIONS
+  Show, transcript and text accept a full session ID or an unambiguous prefix.
+  Show's resumable field reflects transcript size only. Use due session show ID
+  to see who holds the session. Due run --resume ID refuses a held session.
+  Transcript offsets count records. Text offsets count characters. For
+  continuations, pass the returned revision as --expected-revision.
+
+INDEX AND SETTINGS
+  Recall caches its index at ~/.cache/due/recall/index.db, or
+  $XDG_CACHE_HOME/due/recall/index.db with an absolute XDG_CACHE_HOME.
+  DUE_RECALL_HOME overrides the cache directory. You can safely delete the
+  Recall cache directory. The next search or index command rebuilds it.
+  Set DUE_RECALL_* to configure Recall. TROVADOR_* works as a tunable fallback.
+  Recall uses TROVADOR_HOME only to reject an index path that points there.
+  Doctor reports the cache directory and effective limits.
+
+OUTPUT AND EXIT CODES
+  Each result is one JSON document on stdout. Diagnostics go to stderr.
+  Output redacts recognized secrets by default. --no-redact shows them.
+  0 means success. 1 means an operation failed, including session lookup
+  and query errors. Doctor can print a report with errors and exit 1.
+  2 means a command-line argument error or refusal to use trovador's index
+  directory.
+
+LEARN MORE
+  due skills show recall"#;
 
 pub const RUN: &str = r#"GETTING STARTED
   One invocation executes one foreground provider turn:
@@ -289,7 +339,7 @@ GUIDES
   observe     Progress traces, cancellation and offline summaries
   session     Local session history and live turns
   Other guides depend on build features; use the installed catalog to discover
-  guidance for RPC and MCP when available.
+  guidance for RPC, MCP and recall when available.
 
 OUTPUT
   list --output json returns schema_version, cli_version and skills metadata.
@@ -453,7 +503,7 @@ pub const BUILD_INFO: &str = r#"EXAMPLES
 WHAT IT REPORTS
   The package version, the source revision and working tree state recorded
   when this binary was built, and the enabled Due feature flags (for example
-  mcp-stdio and rpc). Values are fixed at compile time. Nothing is read from a
+  mcp-stdio, recall and rpc). Values are fixed at compile time. Nothing is read from a
   checkout, the environment or the network when the command runs, so the
   current directory never changes the answer. due --version is unchanged.
 
