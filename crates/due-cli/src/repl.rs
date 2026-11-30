@@ -11,19 +11,27 @@ use clap::Args;
 
 #[derive(Debug, Args)]
 pub struct ReplArgs {
-    /// Working directory for the Due MCP server.
+    /// MCP server working directory.
+    #[arg(long_help = "Pass this directory to the Due MCP server as --cwd.")]
     #[arg(long, value_name = "DIR")]
     cwd: Option<PathBuf>,
-    /// Named worker catalog for the Due MCP server.
+    /// Named worker catalog.
+    #[arg(long_help = "Pass this version-1 JSON catalog to the Due MCP server as --profiles.")]
     #[arg(long, value_name = "FILE")]
     profiles: Option<PathBuf>,
-    /// Override the mcp-repl executable by name or path.
+    /// mcp-repl name or path.
+    #[arg(long_help = "Choose the mcp-repl executable. This takes precedence over DUE_MCP_REPL.")]
     #[arg(long, value_name = "PROGRAM")]
     mcp_repl: Option<PathBuf>,
-    /// Print the command without running it.
+    /// Preview the launcher command.
+    #[arg(long_help = "Check executability and print the command without starting it.")]
     #[arg(long)]
     dry_run: bool,
-    /// Arguments passed to mcp-repl. Put Due options first.
+    /// Options forwarded to mcp-repl.
+    #[arg(
+        long_help = "Forward these arguments to mcp-repl. Put Due launcher options first. \
+        Due supplies the server command and its separator."
+    )]
     #[arg(
         value_name = "MCP_REPL_ARGS",
         trailing_var_arg = true,

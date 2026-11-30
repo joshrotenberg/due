@@ -11,9 +11,10 @@ use crate::cli::Output;
 const CODEX_WARNING: &str = "A piloted Codex is not sandboxed the way a headless child is. It loads everything in ~/.codex/config.toml, including MCP servers and profiles, and loads user allow rules. MCP servers and commands allowed by those rules run outside the sandbox.";
 
 #[derive(Debug, Args)]
-#[command(after_help = crate::help::SHORT, after_long_help = crate::help::PILOT)]
+#[command(after_long_help = crate::help::pilot(crate::help::PILOT, crate::help::PILOT_OUTPUT))]
 pub struct PilotArgs {
-    /// Human-readable text or JSON for start, say, wait, list and stop
+    /// Format.
+    #[arg(long_help = "Choose text or JSON for start, say, wait, list and stop.")]
     #[arg(
         long,
         value_enum,
@@ -30,69 +31,104 @@ pub struct PilotArgs {
 #[derive(Debug, Subcommand)]
 enum PilotCommand {
     /// Start a Claude Code or Codex TUI in the current directory
-    #[command(after_help = crate::help::SHORT, after_long_help = crate::help::PILOT)]
+    #[command(after_long_help = crate::help::pilot(crate::help::PILOT_START, crate::help::PILOT_START_OUTPUT))]
     Start {
+        /// Provider TUI to start.
+        #[arg(long_help = "Choose Claude Code or Codex for the provider terminal.")]
         #[arg(value_name = "PROVIDER")]
         provider: Provider,
-        /// Resume a session by ID or unique prefix
+
+        /// Session ID or prefix to resume.
+        #[arg(long_help = "Continue a session by native ID or unambiguous prefix.")]
         #[arg(short = 'r', value_name = "ID")]
         resume: Option<String>,
-        /// Allow the provider to edit the working directory
+
+        /// Allow working-directory edits.
+        #[arg(
+            long_help = "Allow edits in the current working directory. The default policy is read."
+        )]
         #[arg(long)]
         edit: bool,
-        /// Allow network access for the provider's commands
+
+        /// Allow the provider network access.
+        #[arg(long_help = "Allow commands run by the provider to reach any host.")]
         #[arg(long)]
         net: bool,
-        /// Let Claude ask for permission
+
+        /// Allow Claude permission prompts.
+        #[arg(long_help = "Let Claude ask for permission in the terminal.")]
         #[arg(long)]
         manual: bool,
-        /// Provider model
+
+        /// Native provider model.
+        #[arg(long_help = "Select the native provider model by name or alias.")]
         #[arg(short = 'm', value_name = "MODEL")]
         model: Option<String>,
-        /// Provider effort (default medium)
+
+        /// Provider reasoning effort.
+        #[arg(long_help = "Set the provider's reasoning effort. The default is medium.")]
         #[arg(short = 'e', value_name = "EFFORT")]
         effort: Option<String>,
-        /// Pass a caller environment variable through the access filter. Repeat for more names.
+
+        /// Pass an environment variable.
+        #[arg(
+            long_help = "Pass a caller variable through the access filter. Repeat --env NAME to \
+            pass more variables."
+        )]
         #[arg(long, value_name = "NAME")]
         env: Vec<String>,
     },
     /// Send a prompt and print its answer
-    #[command(after_help = crate::help::SHORT, after_long_help = crate::help::PILOT)]
+    #[command(after_long_help = crate::help::pilot(crate::help::PILOT_SAY, crate::help::PILOT_SAY_OUTPUT))]
     Say {
-        /// Limit the wait after sending, leaving the turn running.
+        /// Maximum wait after sending.
+        #[arg(
+            long_help = "Limit the wait after sending the prompt. The provider keeps running if the \
+            wait times out."
+        )]
         #[arg(long, value_name = "DURATION", value_parser = crate::session::parse_timeout)]
         timeout: Option<Duration>,
-        /// Prompt words. Reads stdin when omitted.
+
+        /// Prompt words, or stdin if omitted.
+        #[arg(long_help = "Pass prompt words or omit them to read the full prompt from stdin.")]
         #[arg(value_name = "PROMPT")]
         prompt: Vec<String>,
     },
     /// Print the answer to the last prompt sent by say
-    #[command(after_help = crate::help::SHORT, after_long_help = crate::help::PILOT)]
+    #[command(after_long_help = crate::help::pilot(crate::help::PILOT_WAIT, crate::help::PILOT_WAIT_OUTPUT))]
     Wait {
-        /// Give up after a duration such as 30s or 5m. Use 0s to check once.
+        /// Maximum wait duration.
+        #[arg(
+            long_help = "Give up waiting for the answer after this duration, such as 30s or 5m. \
+            Use 0s to check once without waiting."
+        )]
         #[arg(long, value_name = "DURATION", value_parser = crate::session::parse_timeout)]
         timeout: Option<Duration>,
     },
     /// Print the pane's screen
-    #[command(after_help = crate::help::SHORT, after_long_help = crate::help::PILOT)]
+    #[command(after_long_help = crate::help::pilot(crate::help::PILOT_SCREEN, crate::help::PILOT_SCREEN_OUTPUT))]
     Screen,
     /// Send tmux keys and print the resulting screen
-    #[command(after_help = crate::help::SHORT, after_long_help = crate::help::PILOT)]
+    #[command(after_long_help = crate::help::pilot(crate::help::PILOT_KEY, crate::help::PILOT_KEY_OUTPUT))]
     Key {
+        /// One or more tmux keys.
+        #[arg(
+            long_help = "Pass tmux key names, such as Escape. The resulting screen goes to stdout."
+        )]
         #[arg(value_name = "KEY", required = true)]
         keys: Vec<String>,
     },
     /// Attach a read-only terminal
-    #[command(after_help = crate::help::SHORT, after_long_help = crate::help::PILOT)]
+    #[command(after_long_help = crate::help::pilot(crate::help::PILOT_WATCH, crate::help::PILOT_ATTACH_OUTPUT))]
     Watch,
     /// Attach a terminal with the keyboard
-    #[command(after_help = crate::help::SHORT, after_long_help = crate::help::PILOT)]
+    #[command(after_long_help = crate::help::pilot(crate::help::PILOT_TAKE, crate::help::PILOT_ATTACH_OUTPUT))]
     Take,
     /// Stop the TUI and its tmux server
-    #[command(after_help = crate::help::SHORT, after_long_help = crate::help::PILOT)]
+    #[command(after_long_help = crate::help::pilot(crate::help::PILOT_STOP, crate::help::PILOT_STOP_OUTPUT))]
     Stop,
     /// List pilots in all working directories
-    #[command(after_help = crate::help::SHORT, after_long_help = crate::help::PILOT)]
+    #[command(after_long_help = crate::help::pilot(crate::help::PILOT_LIST, crate::help::PILOT_LIST_OUTPUT))]
     List,
 }
 

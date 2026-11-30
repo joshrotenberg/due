@@ -15,11 +15,16 @@ use super::stop::{named, stopped, unread};
 
 #[derive(Debug, Args)]
 pub struct WaitArgs {
-    /// The session: an id, the start of one, or a session file
+    /// Session ID, prefix or file.
+    #[arg(long_help = "Use a full native ID, an unambiguous prefix or a path to a session file.")]
     #[arg(value_name = "ID")]
     session: String,
 
-    /// Give up after a duration such as 30s or 5m. Use 0s to check once.
+    /// Maximum wait duration.
+    #[arg(
+        long_help = "Give up waiting for the open turn after this duration, such as 30s or 5m. \
+        Use 0s to check once without waiting."
+    )]
     #[arg(long, value_name = "DURATION", value_parser = parse_timeout, help_heading = "Waiting")]
     timeout: Option<Duration>,
 }

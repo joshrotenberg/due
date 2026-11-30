@@ -1,14 +1,17 @@
 use std::{path::PathBuf, time::Duration};
 
-use clap::{ArgGroup, Args, Parser, Subcommand, ValueEnum};
+use clap::{
+    ArgGroup, ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum,
+};
 use due_core::oneshot::ResumeCheck;
+
+pub const NAME: &str = "due";
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "due",
+    name = NAME,
     version,
     about = "Delegate and supervise coding work with Claude Code or Codex",
-    after_help = crate::help::SHORT,
     after_long_help = crate::help::overview()
 )]
 pub struct Cli {
@@ -16,35 +19,68 @@ pub struct Cli {
     pub command: Command,
 }
 
-#[cfg(not(feature = "recall"))]
-pub fn parse() -> Cli {
-    Cli::parse()
+pub(crate) fn command() -> clap::Command {
+    crate::help::configure(Cli::command())
 }
 
-#[cfg(feature = "recall")]
 pub fn parse() -> Cli {
-    use std::io::{IsTerminal, Write};
-
     let args: Vec<_> = std::env::args_os().collect();
-    match Cli::try_parse_from(&args) {
-        Ok(cli) => cli,
-        Err(error) => {
-            if error.use_stderr() && redact_usage_error(&args) {
-                let rendered = error.render();
-                let message = rendered.to_string();
-                let redacted = due_recall::redact::redact_str(&message);
-                if redacted != message {
-                    let mut stderr = std::io::stderr().lock();
-                    let styled = (stderr.is_terminal() && std::env::var_os("NO_COLOR").is_none())
-                        .then(|| redact_styled_error(&rendered, &redacted))
-                        .flatten();
-                    let _ = stderr.write_all(styled.as_deref().unwrap_or(&redacted).as_bytes());
-                    std::process::exit(error.exit_code());
-                }
-            }
-            error.exit()
+    let error = match try_parse_from(&args) {
+        Ok(cli) => return cli,
+        Err(error) => error,
+    };
+    #[cfg(feature = "recall")]
+    if error.use_stderr() && redact_usage_error(&args) {
+        use std::io::{IsTerminal, Write};
+
+        let rendered = error.render();
+        let message = rendered.to_string();
+        let redacted = due_recall::redact::redact_str(&message);
+        if redacted != message {
+            let mut stderr = std::io::stderr().lock();
+            let styled = (stderr.is_terminal() && std::env::var_os("NO_COLOR").is_none())
+                .then(|| redact_styled_error(&rendered, &redacted))
+                .flatten();
+            let _ = stderr.write_all(styled.as_deref().unwrap_or(&redacted).as_bytes());
+            std::process::exit(error.exit_code());
         }
     }
+    error.exit()
+}
+
+pub(crate) fn try_parse_from(args: &[std::ffi::OsString]) -> Result<Cli, clap::Error> {
+    let mut tree = command();
+    let matches = tree.try_get_matches_from_mut(args)?;
+    if let Some(error) = help_route(&mut tree, &matches) {
+        return Err(error);
+    }
+    Cli::from_arg_matches(&matches).map_err(|error| error.format(&mut tree))
+}
+
+fn help_route(tree: &mut clap::Command, matches: &ArgMatches) -> Option<clap::Error> {
+    let (name, submatches) = matches.subcommand()?;
+    if name != "help" {
+        return help_route(tree.find_subcommand_mut(name).unwrap(), submatches);
+    }
+
+    tree.build();
+    let mut target = tree;
+    if let Some(path) = submatches.get_many::<std::ffi::OsString>("command") {
+        for name in path {
+            if target.find_subcommand(name).is_none() {
+                return Some(target.error(
+                    clap::error::ErrorKind::InvalidSubcommand,
+                    format!("unrecognized subcommand '{}'", name.to_string_lossy()),
+                ));
+            }
+            target = target.find_subcommand_mut(name).unwrap();
+        }
+    }
+    Some(
+        target
+            .try_get_matches_from_mut([NAME, "--help"])
+            .unwrap_err(),
+    )
 }
 
 #[cfg(feature = "recall")]
@@ -80,7 +116,7 @@ fn no_redact_before_error(args: &[std::ffi::OsString]) -> bool {
     };
     // A prefix ending at the opt-out may be incomplete. A token or value error
     // in that prefix means clap did not reach the opt-out.
-    match Cli::try_parse_from(&args[..=flag]) {
+    match try_parse_from(&args[..=flag]) {
         Ok(_) => true,
         Err(error) => matches!(
             error.kind(),
@@ -103,17 +139,15 @@ pub enum Command {
     Recall(crate::recall::RecallArgs),
     /// Host a resident session over JSON-RPC stdio for a custom client.
     #[cfg(feature = "rpc")]
-    #[command(after_help = crate::help::SHORT, after_long_help = crate::help::RPC)]
+    #[command(after_long_help = crate::help::RPC)]
     Rpc,
     /// Host Due workers for an MCP client over stdio.
     #[cfg(feature = "mcp-stdio")]
-    #[command(
-        after_long_help = crate::help::MCP
-    )]
+    #[command(after_long_help = crate::help::mcp())]
     Mcp(crate::mcp::McpArgs),
     /// Open an interactive mcp-repl session with Due.
     #[cfg(all(unix, feature = "mcp-stdio"))]
-    #[command(after_help = crate::help::SHORT, after_long_help = crate::help::REPL)]
+    #[command(after_long_help = crate::help::REPL)]
     Repl(crate::repl::ReplArgs),
     /// Install, remove or inspect the bundled plugin in local agent hosts.
     Plugin(crate::plugin::PluginArgs),
@@ -123,17 +157,15 @@ pub enum Command {
     Schema(crate::contracts::SchemaArgs),
     /// Inspect a saved progress trace offline.
     Trace(crate::trace_summary::TraceArgs),
-    /// Report this executable's compile-time version, source revision and features.
+    /// Report the compiled version, revision and features.
     BuildInfo(crate::build_info::BuildInfoArgs),
 }
 
 #[derive(Debug, Args)]
-#[command(
-    after_help = crate::help::SHORT,
-    after_long_help = crate::help::SKILLS
-)]
+#[command(after_long_help = crate::help::SKILLS)]
 pub struct SkillsArgs {
-    /// Human-readable guidance or a versioned JSON document.
+    /// Format.
+    #[arg(long_help = "Choose Markdown guidance or a versioned JSON document.")]
     #[arg(long, value_enum, default_value = "text", global = true)]
     pub output: Output,
 
@@ -143,13 +175,14 @@ pub struct SkillsArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum SkillsCommand {
-    /// List available names and descriptions (also the default for `due skills`).
-    #[command(after_help = crate::help::SHORT, after_long_help = crate::help::SKILLS)]
+    /// List guides and descriptions. This is the default action.
+    #[command(after_long_help = crate::help::SKILLS_LIST)]
     List,
     /// Print one complete embedded SKILL.md.
-    #[command(after_help = crate::help::SHORT, after_long_help = crate::help::SKILLS)]
+    #[command(after_long_help = crate::help::SKILLS_SHOW)]
     Show {
-        /// Skill name from `due skills list`.
+        /// Installed guide name.
+        #[arg(long_help = "Select the guide to print. Use a name from due skills list.")]
         #[arg(value_name = "NAME")]
         name: String,
     },
@@ -174,20 +207,23 @@ pub enum TraceFormat {
 #[command(
     group(ArgGroup::new("prompt_source").args(["prompt", "stdin", "editor"])),
     group(ArgGroup::new("progress_sink").multiple(true).args(["trace", "trace_file"])),
-    after_help = crate::help::SHORT,
     after_long_help = crate::help::RUN
 )]
 pub struct RunCommand {
-    /// Read a versioned JSON request/profile; explicit execution flags override it.
+    /// JSON task or profile.
     #[arg(
-        long,
-        value_name = "FILE|-",
-        help_heading = "Request and prompt",
-        long_help = "Read a version-1 JSON task or partial profile from a file, or stdin with -. Explicit execution flags override file values; absent flags inherit. Paths inside the request resolve from the caller directory. See due skills show profiles."
+        long_help = "Read a version-1 task or partial profile from a file, or use --request - \
+        to read it from stdin. Explicit execution flags override file values. \
+        Omitted flags inherit. Paths resolve from the caller directory."
     )]
+    #[arg(long, value_name = "FILE|-", help_heading = "Request and prompt")]
     pub request: Option<PathBuf>,
 
-    /// Provider CLI to invoke; its existing authentication and settings apply.
+    /// Provider CLI.
+    #[arg(
+        long_help = "Select Claude Code or Codex. The selected CLI uses its existing \
+        authentication and settings unless an access policy changes them."
+    )]
     #[arg(
         long,
         value_parser = provider_parser(),
@@ -196,105 +232,182 @@ pub struct RunCommand {
     )]
     pub provider: Option<Provider>,
 
-    /// Prompt text (always sent to the provider through stdin).
+    /// Assignment text.
+    #[arg(
+        long_help = "Send the prompt to the provider through stdin. This replaces any prompt \
+        from the request profile."
+    )]
     #[arg(short = 'p', long, value_name = "TEXT", allow_hyphen_values = true, required_unless_present_any = ["request", "stdin", "editor"], help_heading = "Request and prompt")]
     pub prompt: Option<String>,
 
-    /// Read the complete prompt from stdin, replacing any profile prompt.
+    /// Read the prompt from stdin.
+    #[arg(
+        long_help = "Read the complete prompt from stdin and replace any prompt from the \
+        request profile. Use a file for --request when passing --stdin."
+    )]
     #[arg(long, help_heading = "Request and prompt")]
     pub stdin: bool,
 
-    /// Edit the prompt on a controlling terminal (VISUAL, then EDITOR, then vi).
+    /// Edit the prompt on a terminal.
+    #[arg(
+        long_help = "Edit the prompt on the controlling terminal. The request prompt supplies \
+        initial text. For example, use `due run --provider codex --editor --output json`."
+    )]
     #[arg(long, help_heading = "Request and prompt")]
     pub editor: bool,
 
-    /// Native model name or alias; omitted means inherit, then provider default.
+    /// Native model name or alias.
+    #[arg(
+        long_help = "Select the native model by name or alias. Omit this to inherit the profile \
+        model or use the provider default."
+    )]
     #[arg(long, value_name = "ID", value_parser = clap::builder::NonEmptyStringValueParser::new(), help_heading = "Execution")]
     pub model: Option<String>,
 
-    /// Reasoning effort (provider/model support varies).
+    /// Effort.
+    #[arg(
+        long_help = "Set the reasoning effort. Available levels depend on the provider and model."
+    )]
     #[arg(long, value_parser = effort_parser(), help_heading = "Execution")]
     pub effort: Option<Effort>,
 
-    /// Apply an isolated sandbox policy on either provider to read files and run commands, or also edit the working directory.
+    /// Sandbox policy.
+    #[arg(
+        long_help = "Choose the provider sandbox policy. Use read to permit file reads and \
+        commands. Use edit to also allow changes in the working directory. See ACCESS below \
+        for native limits."
+    )]
     #[arg(long, value_parser = access_parser(), help_heading = "Execution")]
     pub access: Option<Access>,
 
-    /// Allow command networking and local sockets under an access mode (provider limits apply).
+    /// Allow networking under an access mode.
+    #[arg(
+        long_help = "Allow command networking and local sockets under an access mode. \
+        Provider limits apply. See ACCESS below."
+    )]
     #[arg(long, help_heading = "Execution")]
     pub net: bool,
 
-    /// Pass a caller environment variable through the access filter. Repeat for more names.
+    /// Pass an environment variable.
+    #[arg(
+        long_help = "Pass a caller variable through the access filter. An access policy is \
+        required. Repeat --env NAME to pass more variables."
+    )]
     #[arg(long, value_name = "NAME", help_heading = "Execution")]
     pub env: Vec<String>,
 
-    /// Child working directory; defaults to the caller's current directory.
+    /// Provider working directory.
+    #[arg(
+        long_help = "Set the provider's working directory. It defaults to the caller directory. \
+        The prompt editor still opens in Due's working directory."
+    )]
     #[arg(short = 'C', long, value_name = "DIR", help_heading = "Execution")]
     pub cwd: Option<PathBuf>,
 
-    /// Provider execution deadline, for example 30s or 5m (no default).
+    /// Provider deadline.
+    #[arg(
+        long_help = "Set the provider execution deadline. Give a duration such as 30s or 5m. \
+        If omitted, there is no deadline."
+    )]
     #[arg(long, value_name = "DURATION", value_parser = parse_timeout, help_heading = "Execution")]
     pub timeout: Option<Duration>,
 
-    /// Final answer text or one versioned JSON result, including runtime errors.
+    /// Format.
     #[arg(
-        long,
-        value_enum,
-        default_value = "text",
-        help_heading = "Output",
-        long_help = "Select final answer text or one versioned Due JSON result, including runtime errors. This does not ask the model for JSON; --schema supplies a separate answer schema. JSON callers must inspect status and error, then independently verify task effects."
+        long_help = "Choose final answer text or one Due JSON result, including runtime errors. \
+        Use --schema to request JSON from the model. Inspect status and error in \
+        the result, then independently verify task effects."
     )]
+    #[arg(long, value_enum, default_value = "text", help_heading = "Output")]
     pub output: Output,
 
-    /// Request a structured answer using this JSON Schema file.
+    /// Answer JSON Schema file.
+    #[arg(
+        long_help = "Request a structured answer with a provider-supported JSON Schema. \
+        Due reports the result without independently validating that answer."
+    )]
     #[arg(long, value_name = "FILE", help_heading = "Output")]
     pub schema: Option<PathBuf>,
 
-    /// Continue this provider's native session/thread ID with the prompt.
+    /// Continue a native session.
+    #[arg(
+        long_help = "Continue a saved native session or thread. Pass the ID returned as \
+        result.session_id. For example, use `due run --provider claude --resume 019ac2f4 -p Continue`."
+    )]
     #[arg(long, value_name = "ID", conflicts_with = "ephemeral", value_parser = clap::builder::NonEmptyStringValueParser::new(), help_heading = "Execution")]
     pub resume: Option<String>,
 
-    /// Skip the session holder check for a resumed run.
+    /// Skip the resume holder check.
+    #[arg(
+        long_help = "With a resume ID, skip checking whether another process holds the session."
+    )]
     #[arg(long, help_heading = "Execution")]
     pub no_resume_check: bool,
 
-    /// Ask the provider not to persist this session.
+    /// Request an ephemeral session.
+    #[arg(long_help = "Ask the provider to avoid persisting this session. It cannot be resumed.")]
     #[arg(long, conflicts_with = "no_ephemeral", help_heading = "Execution")]
     pub ephemeral: bool,
 
-    /// Override a profile's ephemeral setting to allow native session persistence.
+    /// Allow session persistence.
+    #[arg(
+        long_help = "Allow session persistence, overriding a profile with ephemeral set to true."
+    )]
     #[arg(long, help_heading = "Execution")]
     pub no_ephemeral: bool,
 
-    /// Validate and show the merged invocation without spawning a provider.
+    /// Preview the provider invocation.
+    #[arg(
+        long_help = "Validate and show the merged invocation without starting the provider. \
+        Using --editor still opens the editor."
+    )]
     #[arg(long, help_heading = "Planning")]
     pub dry_run: bool,
 
-    /// Override the selected provider's executable.
+    /// Provider executable override.
+    #[arg(long_help = "Override the provider executable that Due normally looks up on PATH.")]
     #[arg(long, value_name = "PATH", help_heading = "Execution")]
     pub binary: Option<PathBuf>,
 
-    /// Show live progress on stderr; bare --trace selects text.
+    /// Progress format.
+    #[arg(
+        long_help = "Print live progress to stderr. Bare --trace selects text. Use --trace=json \
+        for JSON Lines."
+    )]
     #[arg(long, value_enum, num_args = 0..=1, default_missing_value = "text", require_equals = true, help_heading = "Progress")]
     pub trace: Option<TraceFormat>,
 
-    /// Create a new JSONL progress log (existing files are never overwritten).
+    /// Write a new JSONL progress log.
+    #[arg(
+        long_help = "Write a new JSONL progress log. The file must not already exist. Use \
+        --trace-file without --trace to save progress without printing it."
+    )]
     #[arg(long, value_name = "PATH", help_heading = "Progress")]
     pub trace_file: Option<PathBuf>,
 
-    /// Waiting heartbeat interval while tracing; defaults to 5s.
+    /// Waiting heartbeat interval.
+    #[arg(long_help = "Emit waiting heartbeats while tracing. The default interval is 5s.")]
     #[arg(long, value_name = "DURATION", value_parser = parse_timeout, help_heading = "Progress")]
     pub trace_interval: Option<Duration>,
 
-    /// Include supported provider activity detail in progress (may contain content).
+    /// Include provider activity detail.
+    #[arg(
+        long_help = "Include supported activity labels and messages, which may contain content. \
+        This requires a progress sink."
+    )]
     #[arg(long, requires = "progress_sink", help_heading = "Progress")]
     pub trace_detail: bool,
 
-    /// Discard all native_args inherited from a profile.
+    /// Clear inherited native arguments.
+    #[arg(long_help = "Discard all native_args from the request profile.")]
     #[arg(long, conflicts_with = "native_args", help_heading = "Native options")]
     pub clear_native_args: bool,
 
-    /// Provider options replacing profile native_args, forwarded in order without a shell.
+    /// Arguments for the provider.
+    #[arg(
+        long_help = "Put arguments after -- to replace the entire profile native_args list. \
+        Due forwards them in order without a shell. A bare -- inherits the list."
+    )]
     #[arg(
         last = true,
         value_name = "NATIVE_ARGS",

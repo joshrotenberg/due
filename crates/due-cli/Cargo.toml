@@ -41,7 +41,7 @@ due-recall = { workspace = true, optional = true }
 due-session.workspace = true
 tokio-util = { workspace = true, features = ["codec"], optional = true }
 futures-util = { workspace = true, features = ["std", "sink"], optional = true }
-clap = { workspace = true, features = ["derive"] }
+clap = { workspace = true, features = ["derive", "wrap_help"] }
 humantime.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
@@ -51,6 +51,7 @@ tracing-subscriber = { workspace = true, features = ["registry"] }
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
+shlex.workspace = true
 tempfile.workspace = true
 toml.workspace = true
 tower-mcp = { workspace = true, features = ["testing"] }

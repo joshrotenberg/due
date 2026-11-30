@@ -78,6 +78,7 @@
 # Internals and evidence
 
 - [Build and test Due](internals/development.md)
+- [CLI help style](internals/help-style.md)
 - [Delegation design](internals/delegation-interface.md)
 - [Core library spike](internals/core-spike.md)
 - [Due and native subagents](internals/native-comparison.md)

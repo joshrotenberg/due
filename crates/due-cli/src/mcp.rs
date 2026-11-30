@@ -12,12 +12,19 @@ use clap::Args;
 
 #[derive(Debug, Args)]
 pub struct McpArgs {
-    /// Directory for resident workers and session_list with here enabled.
-    /// It is also the default and boundary for run. Defaults to the process's working directory.
+    /// Worker directory.
+    #[arg(
+        long_help = "Use this directory for resident workers and session_list with here enabled. \
+        It is also the default and boundary for run. Defaults to the server process \
+        working directory."
+    )]
     #[arg(long, value_name = "DIR")]
     cwd: Option<PathBuf>,
-    /// Require named workers from this version-1 JSON catalog. Profile mode serves
-    /// neither the session_* nor the recall_* tools.
+    /// Named worker catalog.
+    #[arg(
+        long_help = "Require named workers from this version-1 JSON catalog. Profile mode serves \
+        neither session_* nor recall_* tools."
+    )]
     #[arg(long, value_name = "FILE")]
     profiles: Option<PathBuf>,
 }

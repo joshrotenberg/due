@@ -68,7 +68,9 @@ a provider installation. The canonical instructions live in
 changing them requires rebuilding the binary.
 
 Short `-h` output lists commands and options compactly; `--help` adds examples
-and detail. The `rpc` guide appears only in builds that include `due rpc`.
+and detail. `due help COMMAND` also opens detailed help. The layout follows the
+[CLI help style](internals/help-style.md). The `rpc` guide appears only in builds
+that include `due rpc`.
 Use `due -h` and `due skills` to see what an installed binary offers. Installed
 guides are self-contained, so a source checkout or website is not required.
 

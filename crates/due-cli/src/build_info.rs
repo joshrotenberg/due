@@ -17,12 +17,10 @@ use crate::cli::Output;
 pub const SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Args)]
-#[command(
-    after_help = crate::help::SHORT,
-    after_long_help = crate::help::BUILD_INFO
-)]
+#[command(after_long_help = crate::help::BUILD_INFO)]
 pub struct BuildInfoArgs {
-    /// Human-readable summary or a versioned JSON document.
+    /// Format.
+    #[arg(long_help = "Choose a human-readable summary or one versioned JSON document.")]
     #[arg(long, value_enum, default_value = "text")]
     pub output: Output,
 }
@@ -86,7 +84,7 @@ fn current() -> BuildInfo {
     BuildInfo {
         schema_version: SCHEMA_VERSION,
         package: Package {
-            name: env!("CARGO_BIN_NAME"),
+            name: crate::cli::NAME,
             version: env!("CARGO_PKG_VERSION"),
         },
         source: Source {

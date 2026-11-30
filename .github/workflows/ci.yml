@@ -66,7 +66,7 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
       - run: cargo clippy --offline --locked -p due-cli --all-targets --features pilot -- -D warnings
-      - run: cargo test --offline --locked -p due-cli --features pilot --test pilot --test skills --test build_info
+      - run: cargo test --offline --locked -p due-cli --features pilot --test pilot --test skills --test help --test build_info
       - run: cargo clippy --offline --locked -p due-recall --all-targets --all-features -- -D warnings
       - run: cargo test --offline --locked -p due-recall --all-features
       - run: cargo clippy --locked -p due-cli --all-targets --features rpc -- -D warnings
@@ -135,12 +135,12 @@ jobs:
       - run: cargo clippy --locked -p due-cli --all-targets --no-default-features --features core -- -D warnings
       - run: cargo test --locked -p due-core -p due-core-compare
       - run: cargo clippy --locked -p due-cli --all-targets --no-default-features --features rpc -- -D warnings
-      - run: cargo test --locked -p due-cli --no-default-features --features rpc --test rpc --test skills
+      - run: cargo test --locked -p due-cli --no-default-features --features rpc --test rpc --test skills --test help
       - run: cargo clippy --locked -p due-cli --all-targets -- -D warnings
-      - run: cargo test --locked -p due-cli --test mcp --test skills --test build_info
+      - run: cargo test --locked -p due-cli --test mcp --test skills --test help --test build_info
       - run: cargo clippy --locked -p due-cli --all-targets --no-default-features --features mcp-stdio -- -D warnings
       - run: cargo clippy --locked -p due-cli --all-targets --no-default-features --features recall -- -D warnings
-      - run: cargo test --locked -p due-cli --no-default-features --features mcp-stdio --test mcp --test skills --test build_info
+      - run: cargo test --locked -p due-cli --no-default-features --features mcp-stdio --test mcp --test skills --test help --test build_info
       - name: Smoke-test installed MCP command
         shell: bash
         env:
