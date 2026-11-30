@@ -781,17 +781,7 @@ fn parse_result(value: &Value) -> RunResult {
         let kind = match value.get("subtype").and_then(Value::as_str) {
             Some("error_max_turns") => ErrorKind::MaxTurns,
             Some("error_max_budget_usd") => ErrorKind::MaxBudget,
-            // Match native terminal diagnostics exactly. A tool or model
-            // error can mention login without indicating a credential failure.
-            _ if [
-                "Failed to authenticate: OAuth session expired and could not be refreshed",
-                "Not logged in · Please run /login",
-            ]
-            .iter()
-            .any(|diagnostic| message.trim().eq_ignore_ascii_case(diagnostic)) =>
-            {
-                ErrorKind::Authentication
-            }
+            _ if is_authentication_message(&message) => ErrorKind::Authentication,
             _ => ErrorKind::Provider,
         };
         return result.fail(RunError::new(kind, message));
@@ -806,6 +796,96 @@ fn parse_result(value: &Value) -> RunResult {
         }
     }
     result
+}
+
+fn is_authentication_message(message: &str) -> bool {
+    // A tool or model error can mention login without indicating a credential
+    // failure. Require Claude's login command with the login-expired prefix.
+    let message = message.trim();
+    const LOGIN_EXPIRED: &str = "login expired";
+    let login_expired = message
+        .get(..LOGIN_EXPIRED.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(LOGIN_EXPIRED))
+        && message.contains("/login");
+    login_expired
+        || [
+            "Failed to authenticate: OAuth session expired and could not be refreshed",
+            "Not logged in · Please run /login",
+        ]
+        .iter()
+        .any(|diagnostic| message.eq_ignore_ascii_case(diagnostic))
+}
+
+fn auth_transcript_records(document: &Value) -> Option<&[Value]> {
+    let records = document
+        .as_array()
+        .map_or(std::slice::from_ref(document), Vec::as_slice);
+    (records.is_empty()
+        || records.iter().any(|record| {
+            matches!(
+                record.get("type").and_then(Value::as_str),
+                Some("system" | "assistant" | "user" | "result" | "stream_event")
+            )
+        }))
+    .then_some(records)
+}
+
+fn auth_transcript_message(records: &[Value]) -> Option<String> {
+    let mut root = records
+        .iter()
+        .rev()
+        .filter(|record| record.get("parent_tool_use_id").is_none_or(Value::is_null));
+    let assistant = root
+        .clone()
+        .filter(|record| {
+            record.get("type").and_then(Value::as_str) == Some("assistant")
+                && record.get("is_api_error_message").and_then(Value::as_bool) == Some(true)
+        })
+        .filter_map(|record| match record.pointer("/message/content")? {
+            Value::String(text) => Some(text.clone()),
+            Value::Array(blocks) => Some(
+                blocks
+                    .iter()
+                    .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+                    .filter_map(|block| block.get("text").and_then(Value::as_str))
+                    .collect::<String>(),
+            ),
+            _ => None,
+        })
+        .find(|text| !text.trim().is_empty());
+    assistant.or_else(|| {
+        let terminal =
+            root.find(|record| record.get("type").and_then(Value::as_str) == Some("result"))?;
+        let errors = terminal
+            .get("errors")
+            .and_then(Value::as_array)
+            .map(|errors| {
+                errors
+                    .iter()
+                    .map(|value| {
+                        value
+                            .as_str()
+                            .map_or_else(|| value.to_string(), str::to_owned)
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .filter(|text| !text.trim().is_empty());
+        errors.or_else(|| {
+            if terminal.get("is_error").and_then(Value::as_bool) == Some(true)
+                && terminal.get("subtype").and_then(Value::as_str) == Some("success")
+                && terminal.get("terminal_reason").and_then(Value::as_str) == Some("api_error")
+            {
+                terminal
+                    .get("result")
+                    .and_then(Value::as_str)
+                    .filter(|text| !text.trim().is_empty())
+                    .map(str::to_owned)
+            } else {
+                None
+            }
+        })
+    })
 }
 
 fn failure(error: Error) -> RunResult {
@@ -859,18 +939,37 @@ fn failure(error: Error) -> RunResult {
             let rate_limited = kind == claude_wrapper::auth::AuthErrorKind::RateLimit;
             // The wrapper can classify stdout and retain it only as the auth
             // message. Recover a valid terminal result's text and metadata.
-            let parsed = parse(&message);
-            if parsed.error.as_ref().is_some_and(|error| {
-                error.kind == ErrorKind::Authentication
-                    || (rate_limited && error.kind != ErrorKind::Protocol)
+            let (fallback_kind, fallback_message) = if rate_limited {
+                (
+                    ErrorKind::Provider,
+                    "Claude reported a rate limit or quota failure",
+                )
+            } else {
+                (
+                    ErrorKind::Authentication,
+                    "Claude reported an authentication failure",
+                )
+            };
+            let transcript = serde_json::from_str::<Value>(&message).ok();
+            if let Some((document, records)) = transcript.as_ref().and_then(|document| {
+                auth_transcript_records(document).map(|records| (document, records))
             }) {
-                result = parsed;
-            }
-            match result.error.take() {
-                Some(error) if rate_limited => error,
-                Some(error) => RunError::new(ErrorKind::Authentication, error.message),
-                None if rate_limited => RunError::new(ErrorKind::Provider, message),
-                None => RunError::new(ErrorKind::Authentication, message),
+                let mut parsed = parse_document(document);
+                match parsed.error.take().filter(|error| {
+                    error.kind == ErrorKind::Authentication
+                        || (rate_limited && error.kind != ErrorKind::Protocol)
+                }) {
+                    Some(error) => {
+                        result = parsed;
+                        error
+                    }
+                    None => RunError::new(
+                        fallback_kind,
+                        auth_transcript_message(records).unwrap_or_else(|| fallback_message.into()),
+                    ),
+                }
+            } else {
+                RunError::new(fallback_kind, message)
             }
             .with_exit_code(exit_code)
         }
@@ -931,7 +1030,233 @@ fn failure(error: Error) -> RunResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use claude_wrapper::auth::AuthErrorKind;
     use serde_json::json;
+
+    const LOGIN_EXPIRED_OUTPUT: &str =
+        include_str!("../../tests/fixtures/claude-login-expired.json");
+    const LOGIN_EXPIRED_MESSAGE: &str =
+        "Login expired · Run /login to sign in again, or re-authenticate your Anthropic profile";
+
+    fn wrapper_auth_failure(kind: AuthErrorKind, message: String) -> RunResult {
+        failure(Error::Auth {
+            kind,
+            message,
+            command: "claude".into(),
+            exit_code: 1,
+        })
+    }
+
+    #[test]
+    fn buffered_expired_login_reports_the_provider_sentence() {
+        let native = Error::from_command_failure(
+            "claude".into(),
+            1,
+            LOGIN_EXPIRED_OUTPUT.into(),
+            String::new(),
+            None,
+        );
+        assert!(matches!(
+            native,
+            Error::Auth {
+                kind: AuthErrorKind::Expired,
+                ..
+            }
+        ));
+        let result = failure(native);
+        let error = result.error.unwrap();
+        assert_eq!(error.kind, ErrorKind::Authentication);
+        assert_eq!(error.message, LOGIN_EXPIRED_MESSAGE);
+        assert_eq!(error.provider_exit_code, Some(1));
+        assert!(result.diagnostics.is_empty());
+        assert_eq!(
+            result.session_id.as_deref(),
+            Some("00000000-0000-4000-8000-0000000000aa")
+        );
+        assert_eq!(result.cost_usd, Some(0.0));
+        assert_eq!(result.usage.unwrap().input_tokens, Some(0));
+    }
+
+    #[test]
+    fn buffered_auth_fallthrough_keeps_native_errors_without_metadata() {
+        let mut terminal = terminal();
+        terminal["errors"] = json!(["API Error: 500 Internal server error"]);
+        terminal["structured_output"] = json!({"partial": true});
+        let transcript = json!([
+            {"type":"assistant", "message":{
+                "role":"assistant", "model":"native-model", "content":"Let me check the tests."
+            }},
+            terminal,
+        ]);
+        let result = wrapper_auth_failure(AuthErrorKind::Expired, transcript.to_string());
+        let error = result.error.unwrap();
+        assert_eq!(error.kind, ErrorKind::Authentication);
+        assert_eq!(error.message, "API Error: 500 Internal server error");
+        assert!(result.text.is_empty());
+        assert!(result.session_id.is_none());
+        assert!(result.cost_usd.is_none());
+        assert!(result.usage.is_none());
+        assert!(result.structured_output.is_none());
+        assert!(result.provenance.reported.models.is_empty());
+        assert!(result.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn buffered_auth_fallthrough_prefers_the_last_flagged_root_assistant() {
+        let transcript = json!([
+            {"type":"assistant", "is_api_error_message":true,
+                "message":{"content":"Earlier API error"}},
+            {"type":"assistant", "is_api_error_message":true,
+                "message":{"content":[
+                    {"type":"text", "text":"Sign in to "},
+                    {"type":"text", "text":"continue"}
+                ]}},
+            {"type":"assistant", "is_api_error_message":true, "parent_tool_use_id":"child",
+                "message":{"content":"Child API error"}},
+            {"type":"assistant", "message":{"content":"Ordinary root answer"}},
+            terminal(),
+        ]);
+        let result = wrapper_auth_failure(AuthErrorKind::Expired, transcript.to_string());
+        let error = result.error.unwrap();
+        assert_eq!(error.kind, ErrorKind::Authentication);
+        assert_eq!(error.message, "Sign in to continue");
+    }
+
+    #[test]
+    fn buffered_auth_fallthrough_uses_terminal_text_for_api_errors() {
+        let transcript = json!([
+            {"type":"assistant", "is_api_error_message":true, "parent_tool_use_id":"child",
+                "message":{"content":"Child API error"}},
+            {"type":"result", "subtype":"success", "is_error":true,
+                "terminal_reason":"api_error", "result":"Sign in to continue"},
+        ]);
+        let result = wrapper_auth_failure(AuthErrorKind::Expired, transcript.to_string());
+        let error = result.error.unwrap();
+        assert_eq!(error.kind, ErrorKind::Authentication);
+        assert_eq!(error.message, "Sign in to continue");
+    }
+
+    #[test]
+    fn buffered_auth_fallthrough_prefers_native_errors_to_api_error_result_text() {
+        let transcript = json!([{
+            "type":"result", "subtype":"success", "is_error":true,
+            "terminal_reason":"api_error", "result":"Result error sentence",
+            "errors":["First native error", "Second native error"],
+        }]);
+        let result = wrapper_auth_failure(AuthErrorKind::Expired, transcript.to_string());
+        let error = result.error.unwrap();
+        assert_eq!(error.kind, ErrorKind::Authentication);
+        assert_eq!(error.message, "First native error\nSecond native error");
+    }
+
+    #[test]
+    fn buffered_auth_fallthrough_uses_default_when_transcript_has_no_error_text() {
+        for (subtype, is_error) in [
+            ("success", false),
+            ("success", true),
+            ("error_during_execution", true),
+        ] {
+            let transcript = json!([
+                {"type":"assistant", "message":{"content":"Ordinary root answer"}},
+                {"type":"result", "subtype":subtype, "is_error":is_error,
+                    "result":"Ordinary root answer", "session_id":"answer-session"},
+            ]);
+            let result = wrapper_auth_failure(AuthErrorKind::Expired, transcript.to_string());
+            let error = result.error.unwrap();
+            assert_eq!(error.kind, ErrorKind::Authentication);
+            assert_eq!(error.message, "Claude reported an authentication failure");
+            assert!(result.text.is_empty());
+            assert!(result.session_id.is_none());
+            assert!(result.diagnostics.is_empty());
+        }
+    }
+
+    #[test]
+    fn buffered_rate_limit_fallthrough_uses_marked_text_or_default() {
+        for (record, expected) in [
+            (
+                json!({"type":"assistant","is_api_error_message":true,
+                       "message":{"content":"Usage quota exceeded"}}),
+                "Usage quota exceeded",
+            ),
+            (
+                json!({"type":"assistant","message":{"content":"Ordinary root answer"}}),
+                "Claude reported a rate limit or quota failure",
+            ),
+        ] {
+            let transcript = json!([{"type":"system", "subtype":"init"}, record]);
+            let result = wrapper_auth_failure(AuthErrorKind::RateLimit, transcript.to_string());
+            let error = result.error.unwrap();
+            assert_eq!(error.kind, ErrorKind::Provider);
+            assert_eq!(error.message, expected);
+            assert!(result.diagnostics.is_empty());
+        }
+    }
+
+    #[test]
+    fn buffered_auth_fallthrough_keeps_plain_wrapper_message() {
+        let message = "Not logged in · Please run /login";
+        let result = wrapper_auth_failure(AuthErrorKind::NotAuthenticated, message.into());
+        let error = result.error.unwrap();
+        assert_eq!(error.kind, ErrorKind::Authentication);
+        assert_eq!(error.message, message);
+    }
+
+    #[test]
+    fn buffered_auth_fallthrough_distinguishes_empty_transcript_from_json_scalar() {
+        for (message, expected) in [
+            ("[]", "Claude reported an authentication failure"),
+            (r#""expired""#, r#""expired""#),
+        ] {
+            let result = wrapper_auth_failure(AuthErrorKind::Expired, message.into());
+            let error = result.error.unwrap();
+            assert_eq!(error.kind, ErrorKind::Authentication);
+            assert_eq!(error.message, expected);
+        }
+    }
+
+    #[test]
+    fn login_expired_message_requires_claude_login_command() {
+        assert!(is_authentication_message(LOGIN_EXPIRED_MESSAGE));
+        assert!(is_authentication_message(
+            "Login expired. Run /login to sign in again."
+        ));
+        assert!(is_authentication_message("LOGIN EXPIRED. Run /login."));
+        let partial_answer = "Login expired sessions are handled in src/auth.rs; next I would...";
+        for message in [
+            partial_answer,
+            "Login expired for registry.npmjs.org; run npm login",
+            "Login expiredness",
+            "The readme explains what to do when login expired.",
+        ] {
+            assert!(!is_authentication_message(message), "{message}");
+        }
+        let terminal = json!({
+            "type":"result", "subtype":"error_during_execution", "is_error":true,
+            "result":partial_answer,
+        });
+        let error = parse_result(&terminal).error.unwrap();
+        assert_eq!(error.kind, ErrorKind::Provider);
+        assert_eq!(error.message, partial_answer);
+    }
+
+    #[test]
+    fn streamed_expired_login_keeps_the_provider_sentence() {
+        let records: Vec<Value> = serde_json::from_str(LOGIN_EXPIRED_OUTPUT).unwrap();
+        let mut state = StreamState::default();
+        let progress = Arc::new(()) as Progress;
+        for data in records {
+            state.observe(StreamEvent { data }, &progress);
+        }
+        let native =
+            Error::from_command_failure("claude".into(), 1, String::new(), String::new(), None);
+        assert!(matches!(native, Error::CommandFailed { .. }));
+        let result = state.finish(Err(native));
+        let error = result.error.unwrap();
+        assert_eq!(error.kind, ErrorKind::Authentication);
+        assert_eq!(error.message, LOGIN_EXPIRED_MESSAGE);
+        assert_eq!(error.provider_exit_code, Some(1));
+    }
 
     #[test]
     fn permission_denials_are_bounded_and_omit_empty_evidence() {

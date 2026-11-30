@@ -63,22 +63,22 @@ async fn review_once(
     reviewer: WorkerOptions,
 ) -> Result<[RunSnapshot; 4], Box<dyn Error>> {
     let issue = "Issue: accept zero as a valid retry limit.";
-    let draft = Assignment {
-        worker: author,
-        prompt: format!("{issue} Implement the fix and add a focused test."),
-        timeout: Some(TURN_TIMEOUT),
-    };
+    let mut draft = Assignment::new(
+        author,
+        format!("{issue} Implement the fix and add a focused test."),
+    );
+    draft.timeout = Some(TURN_TIMEOUT);
     let draft = finished(engine, engine.spawn(draft).await?).await?;
 
     // In real work the caller reads the diff from the workspace. These inputs
     // stand in for artifacts and findings because the fixtures only count turns.
-    let review = Assignment {
-        worker: reviewer,
-        prompt: format!(
+    let mut review = Assignment::new(
+        reviewer,
+        format!(
             "{issue} Review this diff independently. Diff summary: zero is accepted, but the test only covers positive limits."
         ),
-        timeout: Some(TURN_TIMEOUT),
-    };
+    );
+    review.timeout = Some(TURN_TIMEOUT);
     let review = finished(engine, engine.spawn(review).await?).await?;
 
     let revision = engine

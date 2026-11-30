@@ -20,6 +20,7 @@ use crate::Provider;
 
 /// The directories each CLI keeps its session files in.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Roots {
     /// Claude Code: a directory for each project, with a file for each
     /// session.
@@ -72,9 +73,13 @@ impl Roots {
 /// One session's file, as its name and place describe it. Nothing in the
 /// file has been read.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SessionFile {
+    /// Provider inferred from the file name.
     pub provider: Provider,
+    /// Native session ID inferred from the file name.
     pub id: String,
+    /// Path to the session record.
     pub path: PathBuf,
     /// The file is zstd-compressed. Codex does that to a session about a
     /// week after its last write.
@@ -209,7 +214,9 @@ fn codex_days(roots: &Roots) -> impl Iterator<Item = PathBuf> {
 /// No single session has this id: none starts with it, or more than one
 /// does.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct NoSession {
+    /// Full ID or prefix supplied to the lookup.
     pub id: String,
     /// The ids that start with it.
     pub matches: Vec<String>,
@@ -232,6 +239,7 @@ impl std::error::Error for NoSession {}
 /// One session can have two files for a moment: Codex writes the compressed
 /// copy before it removes the plain one. The first in the order of [`all`]
 /// is the session's file, which is the plain one.
+/// Returns an error if the ID identifies no session or more than one session.
 pub fn find(roots: &Roots, id: &str) -> Result<SessionFile, NoSession> {
     find_in(all(roots), id)
 }

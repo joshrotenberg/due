@@ -94,11 +94,35 @@ fn millis(time: SystemTime) -> i64 {
         .map_or(0, |since| since.as_millis() as i64)
 }
 
+const UNKNOWN_EVENT_LINE: &str = "[--:--:-- unknown event]";
+
+fn unknown_event_object() -> Value {
+    json!({"event": "unknown", "at": null})
+}
+
+fn unknown_event_exit() -> ExitCode {
+    eprintln!(
+        "due session follow: the session produced an event this version of Due does not know"
+    );
+    ExitCode::from(1)
+}
+
+fn known_event(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::Prompt { .. }
+            | Event::Started { .. }
+            | Event::Tool { .. }
+            | Event::Note { .. }
+            | Event::Ended { .. }
+            | Event::Interrupted { .. }
+    )
+}
+
 /// The line the script prints for an event. A note has none: `follow`
 /// reports turns, and `last` has the notes.
 pub(crate) fn line(event: &Event, offset: i64, now: Option<SystemTime>) -> Option<String> {
     Some(match event {
-        Event::Note { .. } => return None,
         Event::Prompt {
             at, head, during, ..
         } => format!(
@@ -134,6 +158,8 @@ pub(crate) fn line(event: &Event, offset: i64, now: Option<SystemTime>) -> Optio
                 hms(*at, offset)
             )
         }
+        Event::Note { .. } => return None,
+        _ => UNKNOWN_EVENT_LINE.to_owned(),
     })
 }
 
@@ -144,7 +170,6 @@ fn iso(at: Option<i64>) -> Option<String> {
 
 fn object(event: &Event) -> Option<Value> {
     Some(match event {
-        Event::Note { .. } => return None,
         Event::Prompt {
             at, head, during, ..
         } => {
@@ -172,6 +197,8 @@ fn object(event: &Event) -> Option<Value> {
             // An end with no answer has an empty one here.
             "text": text.as_deref().unwrap_or(""),
         }),
+        Event::Note { .. } => return None,
+        _ => unknown_event_object(),
     })
 }
 
@@ -196,6 +223,9 @@ fn replay_all(args: &FollowArgs, roots: &Roots, output: Output) -> Result<(), St
     for name in &args.sessions {
         let file = named(roots, name)?;
         let (events, counts) = replay(&file, args.from).map_err(|error| unread(&file, &error))?;
+        let visible = events
+            .iter()
+            .filter(|event| args.verbose || !known_event(event));
         if output == Output::Json {
             let mut result = json!({
                 "outcome": "ok",
@@ -210,15 +240,14 @@ fn replay_all(args: &FollowArgs, roots: &Roots, output: Output) -> Result<(), St
                 "steers": counts.steers,
                 "pending": counts.pending,
             });
-            if args.verbose {
-                result["events"] = events.iter().filter_map(object).collect();
+            let visible: Vec<_> = visible.filter_map(object).collect();
+            if args.verbose || !visible.is_empty() {
+                result["events"] = Value::Array(visible);
             }
             println!("{result}");
         } else {
-            if args.verbose {
-                for shown in events.iter().filter_map(|event| line(event, offset, None)) {
-                    eprintln!("{shown}");
-                }
+            for shown in visible.filter_map(|event| line(event, offset, None)) {
+                eprintln!("{shown}");
             }
             println!("{}", summary(&file, &counts));
         }
@@ -284,7 +313,6 @@ fn live(args: &FollowArgs, roots: &Roots, output: Output) -> Result<ExitCode, St
             .next(Duration::from_secs(1))
             .map_err(|error| unread(&file, &error))?;
         match item {
-            None => {}
             Some(Item::Quiet { idle, turn }) => {
                 eprintln!(
                     "[quiet for {}s, turn {turn} still open]",
@@ -310,14 +338,26 @@ fn live(args: &FollowArgs, roots: &Roots, output: Output) -> Result<ExitCode, St
                         println!("{text}");
                     }
                 }
-                if args.once && armed {
+                if args.once {
                     match event {
-                        Event::Ended { .. } => return Ok(ExitCode::SUCCESS),
-                        Event::Interrupted { .. } => return Ok(ExitCode::from(1)),
-                        _ => {}
+                        Event::Ended { .. } if armed => return Ok(ExitCode::SUCCESS),
+                        Event::Interrupted { .. } if armed => return Ok(ExitCode::from(1)),
+                        _ if known_event(&event) => {}
+                        _ => return Ok(unknown_event_exit()),
                     }
                 }
             }
+            Some(_) => {
+                if output == Output::Json {
+                    println!("{}", unknown_event_object());
+                } else {
+                    eprintln!("{UNKNOWN_EVENT_LINE}");
+                }
+                if args.once {
+                    return Ok(unknown_event_exit());
+                }
+            }
+            None => {}
         }
     }
 }
@@ -335,6 +375,11 @@ pub fn run(args: &FollowArgs, output: Output) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../due-session/tests/support/follow_events.rs"
+    ));
 
     const AT: Option<i64> = Some(1_795_826_186_631); // 2026-11-28T00:36:26.631Z
 
@@ -409,17 +454,37 @@ mod tests {
     }
 
     #[test]
+    fn every_current_event_has_an_explicit_formatting_policy() {
+        fn check(event: Event) {
+            assert!(known_event(&event), "{event:?}");
+            let text = line(&event, 0, None);
+            let json = object(&event);
+            if matches!(event, Event::Note { .. }) {
+                assert_eq!(text, None);
+                assert_eq!(json, None);
+            } else {
+                assert_ne!(text.as_deref().expect("event line"), UNKNOWN_EVENT_LINE);
+                assert_ne!(json.expect("event object")["event"], "unknown");
+            }
+        }
+
+        macro_rules! check_samples {
+            ($($variant:ident { $($fields:tt)* }),+ $(,)?) => {
+                $(check(Event::$variant { $($fields)* });)+
+            };
+        }
+        follow_event_samples!(check_samples);
+    }
+
+    #[test]
     fn the_summary_is_the_scripts_line() {
         let file = SessionFile::from_path("/c/projects/-w/aaaa.jsonl").expect("a session file");
-        let counts = Counts {
-            turns: 3,
-            ended: 2,
-            interrupted: 1,
-            stray: 0,
-            steers: 4,
-            open: false,
-            pending: true,
-        };
+        let mut counts = Counts::default();
+        counts.turns = 3;
+        counts.ended = 2;
+        counts.interrupted = 1;
+        counts.steers = 4;
+        counts.pending = true;
         assert_eq!(
             summary(&file, &counts),
             "aaaa.jsonl\tclaude\tturns=3 ended=2 interrupted=1 open=0 stray=0 steers=4 pending=1"

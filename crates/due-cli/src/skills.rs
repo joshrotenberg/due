@@ -31,9 +31,15 @@ const SKILLS: &[Skill] = &[
         description: "Drive a Claude Code or Codex TUI in tmux and hand the keyboard to a person.",
         content: include_str!("../embedded-skills/pilot/SKILL.md"),
     },
+    #[cfg(all(unix, feature = "mcp-stdio"))]
+    Skill {
+        name: "repl",
+        description: "Use Due's MCP tools interactively or run a single command with mcp-repl.",
+        content: include_str!("../embedded-skills/repl/SKILL.md"),
+    },
     Skill {
         name: "overview",
-        description: "Choose between Due's one-shot run, MCP and raw RPC interfaces, get started offline, discover installed help and guides, and troubleshoot or report problems.",
+        description: "Choose an interface, including REPL, MCP, and raw RPC in builds that provide them. Get started offline, find installed help and guides, and troubleshoot or report problems.",
         content: include_str!("../embedded-skills/overview/SKILL.md"),
     },
     Skill {

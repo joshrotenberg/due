@@ -11,9 +11,12 @@ use crate::{
 
 /// Whether to check who holds a session before resuming it.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ResumeCheck {
+    /// Inspect local state and refuse a session that appears to be in use.
     #[default]
     Enforce,
+    /// Ask the provider to resume without inspecting local state.
     Skip,
 }
 
@@ -103,7 +106,7 @@ fn check_session(
     };
     let refusal = match status.accepts {
         Ok(Driver::Headless) => return Ok(ResumeCheckResult::Clear),
-        Ok(Driver::Tui) => Refusal::OpenElsewhere,
+        Ok(_) => Refusal::OpenElsewhere,
         Err(Refusal::TurnOpen)
             if status.state != State::Working || status.turn != Some(Turn::Open) =>
         {

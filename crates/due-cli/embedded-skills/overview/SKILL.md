@@ -1,6 +1,6 @@
 ---
 name: overview
-description: Choose between Due's one-shot run, MCP and raw RPC interfaces, get started offline, discover installed help and guides, and troubleshoot or report problems.
+description: Choose an interface, including REPL, MCP, and raw RPC in builds that provide them. Get started offline, find installed help and guides, and troubleshoot or report problems.
 ---
 
 # Due overview
@@ -21,7 +21,7 @@ Builds can be reduced, so confirm before relying on a command:
 ```sh
 due -h                          # Short help: the commands in this build
 due --help                      # Long help: examples and cross-references
-due COMMAND --help              # Options for one command (run, mcp, rpc, plugin, ...)
+due COMMAND --help              # Options for a command available in this build
 due skills                      # Guide names and descriptions
 due skills list --output json   # Same catalog for automated selection
 due skills show NAME            # One complete guide
@@ -31,7 +31,8 @@ due schema request              # Also: result, trace, trace-summary
 
 `-h` is the compact reference; `--help` adds examples and detail. A command or
 guide missing from `due -h` or `due skills` is not available in this build. In
-particular, `mcp` and `rpc` and their guides depend on how Due was built.
+particular, `repl`, `mcp`, and `rpc` and their guides depend on how Due was built.
+`repl` is available on Unix builds.
 Do not guess flags: read `due COMMAND --help`.
 
 Guides in the full catalog:
@@ -46,6 +47,7 @@ Guides in the full catalog:
 | `contracts` | Interpret the result envelope, typed errors and exit codes |
 | `observe` | Watch a `due run` through content-limited traces |
 | `mcp` | Configure a stdio MCP client to manage workers (requires `mcp-stdio`, enabled by default) |
+| `repl` | Use Due's MCP tools in a terminal on Unix (requires `mcp-stdio` and a separate installation of mcp-repl) |
 | `rpc` | Write a raw stdio JSON-RPC client (requires the opt-in `rpc` feature) |
 
 Load only what the task needs.
@@ -56,6 +58,7 @@ Load only what the task needs.
 | --- | --- |
 | One bounded task, one answer | `due run` (`due skills show run`) |
 | Follow-up using saved native context, separate processes | `due run --resume ID` |
+| Run turns and browse sessions interactively in a terminal | `due repl` on Unix if this build includes `mcp-stdio` and mcp-repl is installed (guide `repl`) |
 | An MCP client starts workers, follows up, reads items, or replies to approvals | `due mcp` (guide `mcp`) |
 | Your own program drives a resident session in any language | `due rpc` with the opt-in `rpc` feature (`due skills show rpc`) |
 

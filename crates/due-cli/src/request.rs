@@ -6,7 +6,7 @@ use due_core::oneshot::ResumeCheck;
 use serde::{Deserialize, Deserializer};
 
 use crate::{
-    cli::{Access, Effort, Provider, RunArgs, RunCommand, parse_timeout},
+    cli::{RunArgs, RunCommand, parse_timeout},
     result::RunError,
 };
 
@@ -75,15 +75,16 @@ pub fn resolve(input: RunCommand) -> Result<RunArgs, RunError> {
     let request = read_request(&input)?;
     let provider = match input.provider {
         Some(provider) => provider,
-        None => Provider::from_str(
-            request.provider.as_deref().ok_or_else(|| {
+        None => request
+            .provider
+            .as_deref()
+            .ok_or_else(|| {
                 RunError::invalid(
                     "a provider is required after merging the request and CLI options",
                 )
-            })?,
-            false,
-        )
-        .map_err(|error| RunError::invalid(format!("invalid request provider: {error}")))?,
+            })?
+            .parse()
+            .map_err(|error| RunError::invalid(format!("invalid request provider: {error}")))?,
     };
     let prompt = if input.stdin {
         None
@@ -119,7 +120,7 @@ pub fn resolve(input: RunCommand) -> Result<RunArgs, RunError> {
         None => request
             .effort
             .as_deref()
-            .map(|value| Effort::from_str(value, false))
+            .map(str::parse)
             .transpose()
             .map_err(|error| RunError::invalid(format!("invalid request effort: {error}")))?,
     };
@@ -128,7 +129,7 @@ pub fn resolve(input: RunCommand) -> Result<RunArgs, RunError> {
         None => request
             .access
             .as_deref()
-            .map(|value| Access::from_str(value, false))
+            .map(str::parse)
             .transpose()
             .map_err(|error| RunError::invalid(format!("invalid request access: {error}")))?,
     };

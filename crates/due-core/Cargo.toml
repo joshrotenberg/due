@@ -34,3 +34,7 @@ libc = { workspace = true, optional = true }
 
 [target.'cfg(unix)'.dev-dependencies]
 libc.workspace = true
+
+[[test]]
+name = "oneshot"
+required-features = ["oneshot"]

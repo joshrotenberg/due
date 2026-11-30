@@ -176,16 +176,14 @@ async fn list(app: &App, context: Context, input: List) -> tower_mcp::Result<Cal
                 message: format!("current directory: {error}"),
                 session_id: None,
             })?;
-        let query = Query {
-            count: if input.all {
-                usize::MAX
-            } else {
-                input.n.unwrap_or(20)
-            },
-            within: (!input.all).then_some(within),
-            here,
-            every_file: input.all,
-        };
+        let mut query = Query::new(if input.all {
+            usize::MAX
+        } else {
+            input.n.unwrap_or(20)
+        });
+        query.within = (!input.all).then_some(within);
+        query.here = here;
+        query.every_file = input.all;
         let holders = holders(roots)?;
         if cancelled() {
             return Ok(Value::Null);
@@ -209,15 +207,12 @@ async fn last(app: &App, context: Context, input: Last) -> tower_mcp::Result<Cal
         let types = input
             .types
             .map(|types| types.into_iter().map(Kind::from).collect::<Vec<_>>());
-        let options = session_json::LastOptions {
-            count: input.n,
-            turn: input.turn,
-            steps: input.steps,
-            chars: input.chars.unwrap_or(4000),
-            types: types.as_deref(),
-            no_harness: input.no_harness,
-            redact: true,
-        };
+        let mut options = session_json::LastOptions::new(input.chars.unwrap_or(4000));
+        options.count = input.n;
+        options.turn = input.turn;
+        options.steps = input.steps;
+        options.types = types.as_deref();
+        options.no_harness = input.no_harness;
         Ok(session_json::last(&file, turns, &options))
     })
     .await

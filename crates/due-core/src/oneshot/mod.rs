@@ -1,3 +1,5 @@
+//! Run one native Claude Code or Codex turn in a child process.
+
 mod access;
 mod claude;
 mod codex;
@@ -32,20 +34,33 @@ type Progress = Arc<dyn RunObserver>;
 
 /// Options for a single native provider invocation.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct RunOptions {
+    /// Native CLI to invoke.
     pub provider: Provider,
+    /// Native model name or alias, if overriding provider defaults.
     pub model: Option<String>,
+    /// Requested reasoning effort, if overriding provider defaults.
     pub effort: Option<Effort>,
+    /// Sandbox access to request. None uses the native configuration.
     pub access: Option<Access>,
+    /// Working directory. None uses the caller's current directory.
     pub cwd: Option<PathBuf>,
     /// Optional provider execution budget. It must be positive and fit the monotonic clock.
     pub timeout: Option<Duration>,
+    /// Path to a JSON schema to request for the final answer.
     pub schema: Option<PathBuf>,
+    /// Native conversation ID to resume.
     pub resume: Option<String>,
+    /// Policy for inspecting local ownership before resuming.
     pub resume_check: ResumeCheck,
+    /// Request that the provider avoid persisting session history.
     pub ephemeral: bool,
+    /// Resolve and report the invocation without launching the provider.
     pub dry_run: bool,
+    /// Path to the provider executable, if overriding PATH lookup.
     pub binary: Option<PathBuf>,
+    /// Extra arguments passed through the one-shot argument policy.
     pub native_args: Vec<String>,
 }
 
@@ -69,7 +84,7 @@ impl RunOptions {
         }
     }
 
-    /// Validate native arguments that can conflict with managed execution options.
+    /// Return an error for malformed native arguments or conflicts with managed options.
     pub fn validate_native_args(&self) -> Result<(), RunError> {
         policy::native_args(self)
     }
@@ -167,6 +182,10 @@ fn require_utf8_path(path: &Path, label: &str) -> Result<(), RunError> {
 
 /// Execute or plan one turn. Use `Arc::new(())` for buffered execution, or
 /// supply an observer to receive progress from native streaming output.
+/// Use a Tokio runtime with I/O and time enabled.
+///
+/// The returned result includes input and provider failures. If `cancel`
+/// resolves during execution, the wrapper stops the child and records cancellation.
 pub async fn execute<C>(
     run: &RunOptions,
     prompt: &str,

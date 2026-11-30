@@ -33,6 +33,7 @@ use crate::{Follow, Holders, Host, Item, PastTurn, Roots, SessionFile, status_of
 
 /// What a wait came to.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Waited {
     /// How the turn ended. [`End::Open`] when the wait was given up, and
     /// [`End::Lost`] when no process has the session any more. The turn's

@@ -11,12 +11,15 @@
 //! match turn_at_end(&file)? {
 //!     Some(Turn::Open) => println!("a turn is open"),
 //!     Some(Turn::Closed) => println!("the last turn is over"),
+//!     Some(_) => println!("the last turn is in another state"),
 //!     None => println!("no turn yet"),
 //! }
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
 //! Session file formats are derived from the records written by each provider.
+
+#![warn(missing_docs)]
 
 mod events;
 mod files;

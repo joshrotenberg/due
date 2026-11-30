@@ -35,6 +35,10 @@ pub enum Command {
         after_long_help = "Configure your MCP client to launch `due mcp` with the intended working directory. See `due skills show mcp` for the tool and session lifecycle."
     )]
     Mcp(crate::mcp::McpArgs),
+    /// Open an interactive mcp-repl session with Due.
+    #[cfg(all(unix, feature = "mcp-stdio"))]
+    #[command(after_help = crate::help::SHORT, after_long_help = crate::help::REPL)]
+    Repl(crate::repl::ReplArgs),
     /// Install, remove or inspect the bundled plugin in local agent hosts.
     Plugin(crate::plugin::PluginArgs),
     /// Discover and read the guides embedded in this binary.
@@ -238,37 +242,36 @@ pub struct RunArgs {
 
 impl RunArgs {
     pub fn execution_options(&self) -> due_core::oneshot::RunOptions {
-        due_core::oneshot::RunOptions {
-            provider: self.provider,
-            model: self.model.clone(),
-            effort: self.effort,
-            access: self.access,
-            cwd: self.cwd.clone(),
-            timeout: self.timeout,
-            schema: self.schema.clone(),
-            resume: self.resume.clone(),
-            resume_check: self.resume_check,
-            ephemeral: self.ephemeral,
-            dry_run: self.dry_run,
-            binary: self.binary.clone(),
-            native_args: self.native_args.clone(),
-        }
+        let mut options = due_core::oneshot::RunOptions::new(self.provider);
+        options.model = self.model.clone();
+        options.effort = self.effort;
+        options.access = self.access;
+        options.cwd = self.cwd.clone();
+        options.timeout = self.timeout;
+        options.schema = self.schema.clone();
+        options.resume = self.resume.clone();
+        options.resume_check = self.resume_check;
+        options.ephemeral = self.ephemeral;
+        options.dry_run = self.dry_run;
+        options.binary = self.binary.clone();
+        options.native_args = self.native_args.clone();
+        options
     }
 }
 
 fn provider_parser() -> impl clap::builder::TypedValueParser<Value = Provider> {
     use clap::builder::TypedValueParser;
     clap::builder::PossibleValuesParser::new(["claude", "codex"])
-        .map(|value| Provider::from_str(&value, false).expect("validated provider"))
+        .map(|value| value.parse().expect("validated provider"))
 }
 fn access_parser() -> impl clap::builder::TypedValueParser<Value = Access> {
     use clap::builder::TypedValueParser;
     clap::builder::PossibleValuesParser::new(["read", "edit"])
-        .map(|value| Access::from_str(&value, false).expect("validated access"))
+        .map(|value| value.parse().expect("validated access"))
 }
 
 fn effort_parser() -> impl clap::builder::TypedValueParser<Value = Effort> {
     use clap::builder::TypedValueParser;
     clap::builder::PossibleValuesParser::new(["low", "medium", "high"])
-        .map(|value| Effort::from_str(&value, false).expect("validated effort"))
+        .map(|value| value.parse().expect("validated effort"))
 }

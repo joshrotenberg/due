@@ -21,12 +21,16 @@ use crate::{Provider, SessionFile};
 
 /// Whether the last turn of a session is still going.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Turn {
+    /// The latest turn has no recorded end.
     Open,
+    /// The latest turn completed or was interrupted.
     Closed,
 }
 
 impl Turn {
+    /// Return the label used for the last turn's state.
     pub fn name(self) -> &'static str {
         match self {
             Turn::Open => "open",
@@ -37,6 +41,7 @@ impl Turn {
 
 /// What the end of a session file says.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct End {
     /// `None` when no record in the file decides: the session has no turn.
     pub turn: Option<Turn>,
@@ -61,12 +66,14 @@ const PROMPT_REACH: u64 = 16 * 1024 * 1024;
 
 /// The state of the last turn in a session file. `None` when no record in
 /// the file decides: the session has no turn yet.
+/// Returns an error if the file cannot be read.
 pub fn turn_at_end(file: &SessionFile) -> io::Result<Option<Turn>> {
     Ok(read(file, false)?.turn)
 }
 
 /// The turn and the last prompt of a session file. It reads further back
 /// than [`turn_at_end`], for the prompt.
+/// Returns an error if the file cannot be read.
 pub fn end_of(file: &SessionFile) -> io::Result<End> {
     read(file, true)
 }
