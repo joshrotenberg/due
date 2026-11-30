@@ -5,7 +5,7 @@ use clap::{Arg, ArgAction, Command};
 pub const SHORT: &str = "Use --help for examples and detailed guidance.";
 const SHORT_FLAG: &str = "Print help (use --help for more detail)";
 const LONG_FLAG: &str = "Print detailed help with examples";
-const SITE: &str = "https://joshrotenberg.github.io/due/";
+const SITE: &str = "https://joshrotenberg.com/due/";
 const DOCS: &str = "https://github.com/joshrotenberg/due";
 
 pub fn configure(mut command: Command) -> Command {

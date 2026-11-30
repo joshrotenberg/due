@@ -165,7 +165,7 @@ mod help_layout {
             }
             assert_eq!(last_heading, Some("LEARN MORE"), "{path:?}");
             assert!(appendix.ends_with(
-                "  https://joshrotenberg.github.io/due/\n  https://github.com/joshrotenberg/due"
+                "  https://joshrotenberg.com/due/\n  https://github.com/joshrotenberg/due"
             ));
             for line in short.lines().chain(long.lines()) {
                 assert!(line.trim_end().chars().count() <= 80, "{path:?}: {line}");
@@ -183,7 +183,7 @@ mod help_layout {
                     "  due ",
                     env!("CARGO_PKG_VERSION"),
                     "\n",
-                    "  https://joshrotenberg.github.io/due/\n",
+                    "  https://joshrotenberg.com/due/\n",
                     "  https://github.com/joshrotenberg/due\n",
                 )));
             }
