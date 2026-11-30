@@ -15,6 +15,8 @@ pub fn overview() -> String {
     text.push_str(
         "  session   List, inspect, follow and wait on local Claude Code and Codex sessions.\n",
     );
+    #[cfg(feature = "pilot")]
+    text.push_str("  pilot     Drive a provider TUI that a person can watch or take over.\n");
     #[cfg(feature = "recall")]
     text.push_str("  recall    Search and read past Claude Code and Codex sessions.\n");
     text.push_str(
@@ -26,6 +28,8 @@ pub fn overview() -> String {
     text.push_str(
         "    due skills show mcp                  Configure an MCP client and manage workers\n",
     );
+    #[cfg(feature = "pilot")]
+    text.push_str("    due skills show pilot                Drive or take over a provider TUI\n");
     #[cfg(feature = "recall")]
     text.push_str("    due skills show recall               Search and read past sessions\n");
     #[cfg(all(unix, feature = "mcp-stdio"))]
@@ -79,8 +83,8 @@ pub const SESSION: &str = r#"EXAMPLES
   due session wait --timeout 30s 019ac2f4
 
 FIND A SESSION
-  A pilot session is a provider TUI run inside tmux by the pilot tool from
-  the agent-rungs experiment.
+  A pilot session is a provider TUI run inside tmux by due pilot or by the
+  pilot script from the agent-rungs experiment.
   List pilot sessions first, then up to 20 other sessions written in the last
   24 hours, newest first. The -n limit counts only other sessions.
   Use --here to filter by working directory and --all to include every
@@ -110,6 +114,41 @@ OUTPUT AND EXIT CODES
 
 LEARN MORE
   due skills show session"#;
+
+#[cfg(feature = "pilot")]
+pub const PILOT: &str = r#"EXAMPLES
+  due pilot start claude --edit -m sonnet -e medium
+  due pilot start codex -r ID
+  due pilot say 'Review this diff.'
+  printf '%s\n' 'Explain the result.' | due pilot say
+  due pilot wait --timeout 30s --output json
+  due pilot screen
+  due pilot key Escape
+  due pilot watch
+  due pilot take
+  due pilot stop
+  due pilot list
+
+DRIVING A SESSION
+  Pilot requires tmux 3.7 or newer and runs one provider TUI per working directory.
+  Use due run for a headless turn and pilot for a session a person can
+  watch or take over. Use one driver at a time. Stop the pilot before
+  running due run --resume ID. To move back, use due pilot start PROVIDER -r ID.
+  Say and key yield to any writable client. Watch is read-only. Detach
+  from take with C-b d to give the keyboard back. Say and wait read answers
+  and turn endings from the session file. Both accept --timeout DURATION.
+  Claude gets the due run access policy, read by default. --manual lets
+  Claude ask for permission. --net lets commands reach any host. A Codex
+  TUI loads user configuration and allow rules, which can bypass the sandbox.
+
+OUTPUT AND EXIT CODES
+  Start, say, wait, list and stop accept --output json. 0 means done,
+  1 means failure or a lost or interrupted turn, and 2 means usage error.
+  3 means refused. The refusal gives a reason and describes what to do.
+  127 means tmux or the provider is missing. 124 means the wait timed out.
+
+LEARN MORE
+  due skills show pilot"#;
 
 #[cfg(feature = "recall")]
 pub const RECALL: &str = r#"EXAMPLES

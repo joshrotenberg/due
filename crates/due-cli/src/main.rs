@@ -4,6 +4,8 @@ mod contracts;
 mod help;
 #[cfg(feature = "mcp-stdio")]
 mod mcp;
+#[cfg(feature = "pilot")]
+mod pilot;
 mod plugin;
 #[cfg(feature = "recall")]
 mod recall;
@@ -39,6 +41,8 @@ async fn main() -> ExitCode {
         Command::Rpc => rpc::execute().await,
         Command::Run(run) => run_command(*run).await,
         Command::Session(args) => session::execute(&args),
+        #[cfg(feature = "pilot")]
+        Command::Pilot(args) => pilot::execute(&args),
         #[cfg(feature = "recall")]
         Command::Recall(args) => recall::execute(args),
         #[cfg(feature = "mcp-stdio")]

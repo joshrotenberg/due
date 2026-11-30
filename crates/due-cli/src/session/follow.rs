@@ -121,7 +121,7 @@ fn known_event(event: &Event) -> bool {
 
 /// The line the script prints for an event. A note has none: `follow`
 /// reports turns, and `last` has the notes.
-fn line(event: &Event, offset: i64, now: Option<SystemTime>) -> Option<String> {
+pub(crate) fn line(event: &Event, offset: i64, now: Option<SystemTime>) -> Option<String> {
     Some(match event {
         Event::Prompt {
             at, head, during, ..

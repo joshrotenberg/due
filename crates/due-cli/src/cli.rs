@@ -22,6 +22,9 @@ pub enum Command {
     Run(Box<RunCommand>),
     /// Read local Claude Code and Codex sessions.
     Session(crate::session::SessionArgs),
+    /// Drive a provider TUI in a private tmux server.
+    #[cfg(feature = "pilot")]
+    Pilot(crate::pilot::PilotArgs),
     /// Search and read past Claude Code and Codex sessions.
     #[cfg(feature = "recall")]
     Recall(crate::recall::RecallArgs),

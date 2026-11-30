@@ -358,33 +358,24 @@ fn is_space(c: char) -> bool {
     c.is_whitespace() || c == '\u{a0}'
 }
 
-/// As in `pilot`: the lowest marked line is the composer, at the left edge,
-/// with no numbered option after the mark and no dialog footer on screen.
-pub(crate) fn at_prompt(screen: &str) -> bool {
-    let lines: Vec<&str> = screen
+fn screen_lines(screen: &str) -> Vec<&str> {
+    screen
         .lines()
         .filter(|line| !line.trim().is_empty())
-        .collect();
-    let bottom = &lines[lines.len().saturating_sub(8)..];
-    let Some(marked) = bottom
+        .collect()
+}
+
+fn composer<'a>(lines: &[&'a str]) -> Option<&'a str> {
+    lines
         .iter()
         .rev()
-        .find(|line| line.trim_start_matches(is_space).starts_with(MARKS))
-    else {
-        return false;
-    };
-    let Some(after) = marked.strip_prefix(MARKS) else {
-        // The mark is indented: a choice in a dialog.
-        return false;
-    };
-    // `❯ 1. Yes`: a numbered option.
-    let option = after.trim_start_matches(is_space);
-    let digits = option.trim_start_matches(|c: char| c.is_ascii_digit());
-    let numbered = digits.len() < option.len()
-        && digits
-            .strip_prefix('.')
-            .is_some_and(|rest| rest.starts_with(is_space));
-    let footer = bottom.iter().any(|line| {
+        .find(|line| line.trim_start_matches(is_space).starts_with(MARKS))?
+        .strip_prefix(MARKS)
+        .map(|after| after.trim_start_matches(is_space))
+}
+
+fn dialog_footer(lines: &[&str]) -> bool {
+    lines.iter().any(|line| {
         let line = line.to_lowercase();
         [
             "esc to cancel",
@@ -394,8 +385,38 @@ pub(crate) fn at_prompt(screen: &str) -> bool {
         ]
         .iter()
         .any(|phrase| line.contains(phrase))
-    });
-    !numbered && !footer
+    })
+}
+
+/// As in `pilot`: the lowest marked line is the composer, at the left edge,
+/// with no numbered option after the mark and no dialog footer on screen.
+pub fn at_prompt(screen: &str) -> bool {
+    let lines = screen_lines(screen);
+    let bottom = &lines[lines.len().saturating_sub(8)..];
+    let Some(option) = composer(bottom) else {
+        return false;
+    };
+    let digits = option.trim_start_matches(|c: char| c.is_ascii_digit());
+    let numbered = digits.len() < option.len()
+        && digits
+            .strip_prefix('.')
+            .is_some_and(|rest| rest.starts_with(is_space));
+    !numbered && !dialog_footer(bottom)
+}
+
+/// The lowest visible composer line, including its mark, unless a dialog owns the keys.
+pub fn composer_line(screen: &str) -> Option<&str> {
+    let lines = screen_lines(screen);
+    let bottom = &lines[lines.len().saturating_sub(8)..];
+    if dialog_footer(bottom) {
+        return None;
+    }
+    lines
+        .iter()
+        .rev()
+        .copied()
+        .find(|line| line.trim_start_matches(is_space).starts_with(MARKS))
+        .filter(|line| line.starts_with(MARKS))
 }
 
 fn pilot_value(directory: &Path, name: &str) -> Option<String> {

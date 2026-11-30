@@ -10,6 +10,7 @@ mod resume;
 mod schema;
 
 use crate::provenance;
+pub use access::{interactive_claude_args, interactive_codex_args, interactive_env};
 pub use observer::{ActivityKind, ActivityStatus, RunObserver};
 pub use resume::ResumeCheck;
 
