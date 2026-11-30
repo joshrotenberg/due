@@ -10,6 +10,12 @@ results are one JSON document. Recall keeps its own search index and makes no
 model calls. Exit status 0 means success, 1 means an operation failed, and 2
 means an argument error or refusal to use trovador's index directory.
 
+Use `due recall --help` to check the CLI. Use the CLI by default or use
+`recall_search` and `recall_sessions` when the host offers them. If neither
+interface is available, tell the user and stop.
+`recall_sessions` accepts `action=list`, `show`, `transcript`, or `text`.
+See `due skills show mcp` for tool fields and resource templates.
+
 Recall caches its index at `~/.cache/due/recall/index.db`, or
 `$XDG_CACHE_HOME/due/recall/index.db` when `XDG_CACHE_HOME` is absolute.
 Set `DUE_RECALL_HOME` to override the cache directory. You can safely
@@ -44,7 +50,8 @@ and `--fts` for FTS5 syntax.
 
 If you know this conversation's full session ID, pass it to `--exclude-session`
 with `--include-active` to include other active sessions that match the other
-filters. Search hides sessions active in the last 10 minutes by default. The
+filters. With `recall_search`, use `exclude_session` and `include_active: true`.
+Search hides sessions active in the last 10 minutes by default. The
 `hidden` and `note` fields describe exclusions. Automated sessions
 (`claude -p`, `codex exec`) and subagents are hidden by default in search and
 list. Use `--include-automated` and `--include-subagents` to include them.

@@ -11,8 +11,9 @@ use serde::Serialize;
 
 use super::{
     Action, HOST_TIMEOUT, Host, HostCommand, InstallLock, MARKER, MARKETPLACE, Metadata, PLUGIN_ID,
-    Plan, Result, Selection, Step, acquire_lock, directory, installed, list_plugins, package,
-    read_metadata, registered, resolve_hosts, run_host, unavailable, validate_tree, write_metadata,
+    Plan, Result, Selection, Step, acquire_lock, directory, installed, list_plugins,
+    missing_bundle_files, package, read_metadata, registered, resolve_hosts, run_host, unavailable,
+    validate_tree, write_metadata,
 };
 
 /// Inputs for removing the bundled delegate plugin.
@@ -81,6 +82,8 @@ pub struct UninstallReport {
     pub hosts: Vec<HostRemoval>,
     /// Result for the managed directory, once the plan is ready.
     pub directory: Option<DirectoryOutcome>,
+    /// Whether the package being removed predates files in the current bundle.
+    pub update_available: bool,
     files_removed: Vec<PathBuf>,
     completed_steps: Vec<Step>,
     skipped_steps: Vec<HostCommand>,
@@ -100,6 +103,7 @@ impl UninstallReport {
             plan: None,
             hosts: Vec::new(),
             directory: None,
+            update_available: false,
             files_removed: Vec::new(),
             completed_steps: Vec::new(),
             skipped_steps: Vec::new(),
@@ -281,6 +285,7 @@ where
         }
     };
     let root = plan.install_dir.clone();
+    report.update_available = found.metadata.is_some() && missing_bundle_files(&root);
     let ready = plan.ready;
     let commands = plan.commands.clone();
     report.plan = Some(plan);

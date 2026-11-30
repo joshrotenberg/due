@@ -7,7 +7,8 @@ use serde_json::Value;
 
 use super::{
     Action, HOST_TIMEOUT, Host, MANIFEST, MARKER, ResolvedHost, Selection, Step, directory,
-    installed, list_plugins, read_metadata, registration, resolve_hosts, run_host, validate_tree,
+    installed, list_plugins, missing_bundle_files, read_metadata, registration, resolve_hosts,
+    run_host, validate_tree,
 };
 
 /// Inputs for inspecting the bundled delegate plugin.
@@ -57,6 +58,8 @@ pub struct PackageStatus {
     pub version: Option<String>,
     /// Version of the Due executable that wrote the package.
     pub cli_version: Option<String>,
+    /// Whether the installed package predates files in the current bundle.
+    pub update_available: bool,
     /// Why the directory is not a valid Due package.
     pub error: Option<String>,
 }
@@ -101,6 +104,7 @@ fn package_status(install_dir: PathBuf) -> PackageStatus {
         state: "absent",
         version: None,
         cli_version: None,
+        update_available: false,
         error: None,
     };
     let root = &status.install_dir;
@@ -111,6 +115,7 @@ fn package_status(install_dir: PathBuf) -> PackageStatus {
         match read_metadata(root) {
             Ok(metadata) => {
                 status.state = "present";
+                status.update_available = missing_bundle_files(root);
                 status.cli_version = Some(metadata.cli_version);
                 status.version = fs::read(root.join("plugin/due/plugin.json"))
                     .ok()

@@ -15,6 +15,7 @@
 //! ```
 
 pub mod archive;
+mod cancel;
 mod codex;
 pub mod doctor;
 mod env;

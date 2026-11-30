@@ -6,9 +6,9 @@ use std::process::Command;
 use crate::common::*;
 use due_recall::sessions::{self, Ctx};
 use serde_json::Value;
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 use serde_json::json;
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 use tower_mcp::TestClient;
 
 const MAX: usize = 8;
@@ -24,6 +24,7 @@ fn cli(f: &Fixture, args: &[&str]) -> Value {
         .arg("recall")
         .args(args)
         .env_clear()
+        .env("HOME", f.dir.path())
         .env("TROVADOR_CLAUDE_ARCHIVE", &f.paths.claude_archive)
         .env("TROVADOR_CODEX_ARCHIVE", &f.paths.codex_archive)
         .env("TROVADOR_CODEX_ARCHIVED", &f.paths.codex_archived)
@@ -40,7 +41,7 @@ fn cli(f: &Fixture, args: &[&str]) -> Value {
     serde_json::from_slice(&out.stdout).unwrap()
 }
 
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 async fn mcp(f: &Fixture, args: Value) -> Value {
     let mut c = TestClient::from_router(due_recall::mcp::router(small(f)));
     c.initialize().await;
@@ -81,7 +82,7 @@ async fn a_long_session_text_is_paged_identically_through_every_door() {
 
     let lib = serde_json::to_value(sessions::text(&ctx, ID_A, None, MAX).unwrap()).unwrap();
     assert_eq!(cli(&f, &["text", ID_A, "--offset", &MAX.to_string()]), lib);
-    #[cfg(feature = "recall-mcp-tests")]
+    #[cfg(feature = "mcp-stdio")]
     {
         let mut expected = lib;
         let truncated = &mut expected["truncated"];

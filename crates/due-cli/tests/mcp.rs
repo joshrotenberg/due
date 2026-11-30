@@ -1,5 +1,11 @@
 #![cfg(all(unix, feature = "mcp-stdio"))]
 
+#[path = "mcp/recall.rs"]
+mod recall;
+#[cfg(feature = "recall")]
+#[path = "../../due-recall/tests/recall/common/mod.rs"]
+mod recall_fixtures;
+
 use std::{
     env, fs,
     os::unix::fs::{PermissionsExt, symlink},
@@ -201,6 +207,11 @@ const RESIDENT_TOOLS: [&str; 9] = [
     "wait",
 ];
 
+#[cfg(feature = "recall")]
+const RECALL_TOOLS: &[&str] = &["recall_search", "recall_sessions"];
+#[cfg(not(feature = "recall"))]
+const RECALL_TOOLS: &[&str] = &[];
+
 fn tool_names(listed: &Value) -> Vec<&str> {
     let mut names: Vec<_> = listed["tools"]
         .as_array()
@@ -233,6 +244,15 @@ exec /bin/bash "$DUE_SESSION_FIXTURE_DIR/native" "$@"
 }
 
 fn oneshot_peer(root: &Path, provider: &str, mode: &str) -> Peer {
+    oneshot_peer_with(root, provider, mode, |_| {})
+}
+
+fn oneshot_peer_with(
+    root: &Path,
+    provider: &str,
+    mode: &str,
+    configure: impl FnOnce(&mut Command),
+) -> Peer {
     let fixture = root.join("oneshot");
     fs::create_dir(&fixture).unwrap();
     fs::write(
@@ -261,6 +281,7 @@ exec /bin/sh "$DUE_MCP_FIXTURE_DIR/native" "$@"
             .env("DUE_MCP_FIXTURE_DIR", fixture)
             .env("DUE_TEST_PROVIDER", provider)
             .env("DUE_TEST_MODE", mode);
+        configure(command);
     })
 }
 
@@ -1286,6 +1307,7 @@ async fn stdio_drives_two_resident_sessions_and_settles_on_eof() {
         "session_show",
         "session_wait",
     ]);
+    expected.extend_from_slice(RECALL_TOOLS);
     expected.sort_unstable();
     assert_eq!(tool_names(&listed), expected);
 
@@ -2014,10 +2036,9 @@ async fn profile_selection_freezes_native_options_across_follow_up() {
     fs::write(&catalog, profiles.to_string()).unwrap();
     let mut peer = Peer::start(root, Some(&catalog));
     let initialized = peer.initialize().await;
-    assert_eq!(
-        initialized["instructions"],
-        "Spawn a worker, then use its run and session references to inspect, wait, follow up, or read items. Release completed runs to free their slots while keeping the session. Use inspect to find pending interactions and respond with an explicit provider-native decision. Release idle sessions after collecting their results and items."
-    );
+    let instructions = initialized["instructions"].as_str().unwrap();
+    let resident_instructions = "Spawn a worker, then use its run and session references to inspect, wait, follow up, or read items. Release completed runs to free their slots while keeping the session. Use inspect to find pending interactions and respond with an explicit provider-native decision. Release idle sessions after collecting their results and items.";
+    assert_eq!(instructions, resident_instructions);
     let listed = peer.call("tools/list", json!({})).await;
     let spawn = listed["tools"]
         .as_array()
@@ -2033,6 +2054,9 @@ async fn profile_selection_freezes_native_options_across_follow_up() {
     );
     assert!(schema["properties"].get("provider").is_none());
     assert_eq!(tool_names(&listed), RESIDENT_TOOLS);
+    let templates = peer.call("resources/templates/list", json!({})).await;
+    assert_eq!(templates["resourceTemplates"], json!([]));
+    assert!(initialized["capabilities"].get("resources").is_none());
 
     for (name, arguments) in [
         (
