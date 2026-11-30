@@ -39,6 +39,8 @@ const TEXT_EXCLUDED_ORIGINS: &[&str] = &["guardian"];
 
 #[derive(Debug, thiserror::Error)]
 pub enum IndexError {
+    #[error("recall query cancelled")]
+    Cancelled,
     #[error(transparent)]
     HomeConflict(#[from] HomeConflict),
     #[error("invalid query: {0}")]
@@ -158,10 +160,27 @@ pub(crate) fn region_hashes(path: &std::path::Path, offset: u64) -> Option<(i64,
 }
 
 /// The build key an existing file was made with.
-fn stored_versions(path: &std::path::Path) -> Option<(i64, i64, i64)> {
-    let conn =
-        Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
-    connection_versions(&conn).ok().flatten()
+fn stored_versions(path: &std::path::Path) -> Result<Option<(i64, i64, i64)>> {
+    let cancellable = crate::cancel::current().is_some();
+    let result = (|| {
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        if cancellable {
+            crate::cancel::configure_sqlite(&conn)?;
+        }
+        connection_versions(&conn)
+    })();
+    crate::cancel::check()?;
+    if cancellable
+        && let Err(IndexError::Sql(error)) = &result
+        && matches!(
+            error.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+        )
+    {
+        // A locked version probe cannot establish that the database needs replacement.
+        return result;
+    }
+    Ok(result.ok().flatten())
 }
 
 fn connection_versions(conn: &Connection) -> Result<Option<(i64, i64, i64)>> {
@@ -312,6 +331,7 @@ fn key(provider: Provider, id: &str) -> (Provider, String) {
 impl Index {
     /// Opens the index, creating it and its directory if needed.
     pub fn open(paths: &Paths, limits: &Limits) -> Result<Self> {
+        crate::cancel::check()?;
         let path = checked_db_path(paths)?;
         require_writable(&paths.home)?;
         for suffix in ["", "-wal", "-shm"] {
@@ -326,7 +346,8 @@ impl Index {
         // Everything in the index is derived, so a version change starts a fresh file.
         // Reindexing row by row after a projection change left a 456 MB file and took
         // 20.4 s, against 415 MB and 9.8 s fresh (2026-10-07).
-        if path.is_file() && stored_versions(&path) != Some(built_with(limits)) {
+        if path.is_file() && stored_versions(&path)? != Some(built_with(limits)) {
+            crate::cancel::check()?;
             tracing::info!(
                 target: crate::PROGRESS,
                 "the index was built by another version or with other settings; building it again"
@@ -373,10 +394,11 @@ impl Index {
 
     /// Opens the index only if it already exists. Reading a list must not create state.
     pub fn open_existing(paths: &Paths, limits: &Limits) -> Result<Option<Self>> {
+        crate::cancel::check()?;
         let path = checked_db_path(paths)?;
         // An index from another version is about to be replaced; its rows describe a
         // projection this build would not produce, so it is treated as absent.
-        if !path.is_file() || stored_versions(&path) != Some(built_with(limits)) {
+        if !path.is_file() || stored_versions(&path)? != Some(built_with(limits)) {
             return Ok(None);
         }
         let Ok(conn) = Connection::open(&path) else {
@@ -393,7 +415,7 @@ impl Index {
     fn configure(&self) -> Result<()> {
         // WAL lets the CLI read while a running server writes, and the timeout makes two
         // writers wait for each other instead of failing.
-        self.conn.busy_timeout(Duration::from_secs(5))?;
+        crate::cancel::configure_sqlite(&self.conn)?;
         self.conn
             .execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")?;
         self.configure_reader()
@@ -436,6 +458,7 @@ impl Index {
     /// Opens read-only without migrating index files. Call `verify_snapshot` after
     /// all reads and before returning results, since an immutable reader takes no locks.
     pub fn open_read_only(paths: &Paths, limits: &Limits) -> Result<Self> {
+        crate::cancel::check()?;
         let path = checked_db_path(paths)?;
         match std::fs::metadata(&path) {
             Ok(_) => {}
@@ -449,7 +472,7 @@ impl Index {
         let index = if nonempty_sidecar(&path, "-wal")? || nonempty_sidecar(&path, "-journal")? {
             let conn =
                 Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-            conn.busy_timeout(Duration::from_secs(5))?;
+            crate::cancel::configure_sqlite(&conn)?;
             // Keep versions, counts, and excerpts in the same SQLite WAL snapshot.
             // SQLite's locks allow concurrent commits without mixing their rows.
             conn.execute_batch("BEGIN")?;
@@ -503,6 +526,7 @@ impl Index {
             uri,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
         )?;
+        crate::cancel::configure_sqlite(&conn)?;
         Ok(Self {
             conn,
             path,
@@ -534,11 +558,14 @@ impl Index {
     }
 
     fn migrate(&self, limits: &Limits) -> Result<()> {
-        self.conn.execute_batch(
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);",
         )?;
-        let version: Option<i64> = self
-            .conn
+        let version: Option<i64> = tx
             .query_row("SELECT value FROM meta WHERE key = 'schema'", [], |r| {
                 r.get(0)
             })
@@ -546,10 +573,6 @@ impl Index {
         if version == Some(SCHEMA_VERSION) {
             // Issue #36: an additive migration preserves FTS records during title backfill.
             // Serialize the column check with the upgrade because CLI and MCP can open together.
-            let tx = rusqlite::Transaction::new_unchecked(
-                &self.conn,
-                rusqlite::TransactionBehavior::Immediate,
-            )?;
             if tx
                 .prepare("SELECT title_metadata_version FROM sessions")
                 .is_err()
@@ -594,7 +617,7 @@ impl Index {
         }
         // Everything here is derived from the archives, so an unknown schema is rebuilt
         // rather than migrated.
-        self.conn.execute_batch(&format!(
+        tx.execute_batch(&format!(
             "DROP TABLE IF EXISTS records;
              DROP TABLE IF EXISTS sessions;
              CREATE TABLE sessions (
@@ -639,12 +662,13 @@ impl Index {
             ("projection", projection),
             ("settings", settings),
         ] {
-            self.conn.execute(
+            tx.execute(
                 "INSERT INTO meta (key, value) VALUES (?1, ?2)
                  ON CONFLICT (key) DO UPDATE SET value = excluded.value",
                 params![key, value],
             )?;
         }
+        tx.commit()?;
         Ok(())
     }
 
@@ -1055,9 +1079,12 @@ impl Index {
         limits: &Limits,
         opts: &RefreshOpts,
     ) -> Result<RefreshReport> {
+        crate::cancel::check()?;
         let started = Instant::now();
         // One file per session, the newest; scan_all chooses.
         let entries: Vec<ArchiveEntry> = archive::scan_all(paths);
+        // A partial archive scan must never be used to prune index rows.
+        crate::cancel::check()?;
         let stored = self.stored_rows()?;
         tracing::debug!(target: "trovador::index",
             files = entries.len(),
@@ -1073,6 +1100,7 @@ impl Index {
 
         let mut jobs = Vec::new();
         for e in &entries {
+            crate::cancel::check()?;
             let file = e.file.display().to_string();
             let work = match stored.get(&key(e.provider, &e.session_id)) {
                 Some(s)
@@ -1192,6 +1220,7 @@ impl Index {
             .filter(|(_, s)| can_remove(&s.file))
             .map(|(_, s)| (s.id, s.file.as_str()))
             .collect();
+        crate::cancel::check()?;
         if !gone.is_empty() {
             tracing::debug!(target: "trovador::index",
                 rows = gone.len(),
@@ -1201,6 +1230,7 @@ impl Index {
                 .conn
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             for (id, file) in &gone {
+                crate::cancel::check()?;
                 // Issue #29: the scan's snapshot can precede another process relocating
                 // this row. Delete its records only if its file still matches that snapshot.
                 let removed = tx.execute(
@@ -1212,6 +1242,7 @@ impl Index {
                     report.removed += removed;
                 }
             }
+            crate::cancel::check()?;
             tx.commit()?;
         }
 
@@ -1261,27 +1292,33 @@ impl Index {
         let mut write_error = None;
         let mut announced = false;
         let progress_after = Duration::from_millis(limits.progress_after_ms as u64);
+        let stop = crate::cancel::current();
         std::thread::scope(|scope| {
             for _ in 0..workers {
                 let tx = tx.clone();
                 let queue = &queue;
                 let started_jobs = &started_jobs;
+                let stop = stop.clone();
                 scope.spawn(move || {
-                    loop {
-                        if deadline.is_some_and(|d| Instant::now() >= d) {
-                            break;
+                    crate::cancel::with_stop(stop, || {
+                        loop {
+                            if crate::cancel::stopped()
+                                || deadline.is_some_and(|d| Instant::now() >= d)
+                            {
+                                break;
+                            }
+                            let Some(job) = queue.lock().expect("queue").next() else {
+                                break;
+                            };
+                            started_jobs.fetch_add(1, Ordering::Relaxed);
+                            let file = job.entry.file.clone();
+                            let t = Instant::now();
+                            let done = project(job, limits);
+                            if tx.send((file, t.elapsed(), done)).is_err() {
+                                break;
+                            }
                         }
-                        let Some(job) = queue.lock().expect("queue").next() else {
-                            break;
-                        };
-                        started_jobs.fetch_add(1, Ordering::Relaxed);
-                        let file = job.entry.file.clone();
-                        let t = Instant::now();
-                        let done = project(job, limits);
-                        if tx.send((file, t.elapsed(), done)).is_err() {
-                            break;
-                        }
-                    }
+                    })
                 });
             }
             drop(tx);
@@ -1301,7 +1338,7 @@ impl Index {
                         finished * 100 / total
                     );
                 }
-                if write_error.is_some() {
+                if crate::cancel::stopped() || write_error.is_some() {
                     continue;
                 }
                 match done {
@@ -1331,6 +1368,7 @@ impl Index {
                 }
             }
         });
+        crate::cancel::check()?;
         if let Some(e) = write_error {
             return Err(e);
         }
@@ -1370,6 +1408,7 @@ impl Index {
     /// One file in one transaction. Returns false when another process indexed the same
     /// file first, in which case this pass's work is discarded.
     fn write(&mut self, d: Done) -> Result<bool> {
+        crate::cancel::check()?;
         let tx = self
             .conn
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -1456,6 +1495,7 @@ impl Index {
                 "INSERT INTO records (rowid, text, kind, name) VALUES (?1, ?2, ?3, ?4)",
             )?;
             for (idx, kind, name, text) in &d.records {
+                crate::cancel::check()?;
                 insert.execute(params![
                     (id << 32) | (*idx as i64),
                     text,
@@ -1464,6 +1504,7 @@ impl Index {
                 ])?;
             }
         }
+        crate::cancel::check()?;
         tx.commit()?;
         Ok(true)
     }
@@ -1775,6 +1816,7 @@ impl Index {
         per_session: usize,
         redact: bool,
     ) -> Result<RawSearch> {
+        crate::cancel::check()?;
         let expression = if opts.regex || opts.fts {
             opts.query.clone()
         } else {
@@ -1895,6 +1937,7 @@ impl Index {
         )?;
         let mut hidden = Hidden::default();
         for (name, pred, arg) in &defaults {
+            crate::cancel::check()?;
             let mut a = base_args.clone();
             a.push(arg.clone());
             let n: i64 = self.conn.query_row(
@@ -1943,6 +1986,7 @@ impl Index {
         let mut hits = Vec::new();
         let row_count = rows.len();
         for (row, (id, provider, session_id, meta, n)) in rows.into_iter().enumerate() {
+            crate::cancel::check()?;
             let Ok(provider) = provider.parse::<Provider>() else {
                 hidden.unrecognized += 1;
                 continue;
@@ -2195,5 +2239,56 @@ mod tests {
             .map(|m| m.as_str())
             .collect();
         assert_eq!(hits, vec!["Exact  Phrase", "deploying", "skip"]);
+    }
+
+    #[cfg(feature = "mcp")]
+    #[test]
+    fn cancelling_a_file_write_rolls_back_the_index_transaction() {
+        use std::sync::{Arc, atomic::AtomicBool};
+
+        let scratch = tempfile::tempdir().unwrap();
+        let paths = Paths::under(scratch.path());
+        let project = paths.claude_archive.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        let file = project.join("session.jsonl");
+        let write = |text: &str| {
+            let record = serde_json::json!({
+                "type": "user", "entrypoint": "cli", "cwd": "/fixture",
+                "message": {"role": "user", "content": text}
+            });
+            std::fs::write(&file, format!("{record}\n")).unwrap();
+        };
+        let limits = Limits::default();
+        let opts = RefreshOpts::default();
+        write("original");
+        let mut index = Index::open(&paths, &limits).unwrap();
+        index.refresh(&paths, &limits, &opts).unwrap();
+        let original = index.session_records(Provider::Claude, "session").unwrap();
+        assert_eq!(original.len(), 1);
+
+        write("replacement content");
+        let stopped = Arc::new(AtomicBool::new(false));
+        let updated = stopped.clone();
+        index
+            .conn
+            .update_hook(Some(move |_, _: &str, table: &str, _| {
+                if table == "sessions" {
+                    updated.store(true, Ordering::Relaxed);
+                }
+            }))
+            .unwrap();
+        let result = crate::cancel::with_stop(
+            Some(Arc::new(move || stopped.load(Ordering::Relaxed))),
+            || index.refresh(&paths, &limits, &opts),
+        );
+        assert!(matches!(result, Err(IndexError::Cancelled)), "{result:?}");
+        assert_eq!(
+            index.session_records(Provider::Claude, "session").unwrap(),
+            original
+        );
+
+        index.refresh(&paths, &limits, &opts).unwrap();
+        let replacement = index.session_records(Provider::Claude, "session").unwrap();
+        assert_eq!(replacement[0].2, "replacement content");
     }
 }

@@ -35,7 +35,7 @@ pub enum Command {
     /// Host Due workers for an MCP client over stdio.
     #[cfg(feature = "mcp-stdio")]
     #[command(
-        after_long_help = "Configure your MCP client to launch `due mcp` with the intended working directory. See `due skills show mcp` for the tool and session lifecycle."
+        after_long_help = crate::help::MCP
     )]
     Mcp(crate::mcp::McpArgs),
     /// Open an interactive mcp-repl session with Due.
@@ -99,7 +99,7 @@ pub enum TraceFormat {
 
 #[derive(Debug, Args)]
 #[command(
-    group(ArgGroup::new("prompt_source").args(["prompt", "stdin"])),
+    group(ArgGroup::new("prompt_source").args(["prompt", "stdin", "editor"])),
     group(ArgGroup::new("progress_sink").multiple(true).args(["trace", "trace_file"])),
     after_help = crate::help::SHORT,
     after_long_help = crate::help::RUN
@@ -124,12 +124,16 @@ pub struct RunCommand {
     pub provider: Option<Provider>,
 
     /// Prompt text (always sent to the provider through stdin).
-    #[arg(short = 'p', long, value_name = "TEXT", allow_hyphen_values = true, required_unless_present_any = ["request", "stdin"], help_heading = "Request and prompt")]
+    #[arg(short = 'p', long, value_name = "TEXT", allow_hyphen_values = true, required_unless_present_any = ["request", "stdin", "editor"], help_heading = "Request and prompt")]
     pub prompt: Option<String>,
 
     /// Read the complete prompt from stdin, replacing any profile prompt.
     #[arg(long, help_heading = "Request and prompt")]
     pub stdin: bool,
+
+    /// Edit the prompt on a controlling terminal (VISUAL, then EDITOR, then vi).
+    #[arg(long, help_heading = "Request and prompt")]
+    pub editor: bool,
 
     /// Native model name or alias; omitted means inherit, then provider default.
     #[arg(long, value_name = "ID", value_parser = clap::builder::NonEmptyStringValueParser::new(), help_heading = "Execution")]
@@ -223,11 +227,18 @@ pub struct RunCommand {
     pub native_args: Vec<String>,
 }
 
-/// Fully resolved execution options, shared by both input forms.
+#[derive(Debug)]
+pub enum PromptSource {
+    Text(String),
+    Stdin,
+    Editor(Option<String>),
+}
+
+/// Fully resolved execution options.
 #[derive(Debug)]
 pub struct RunArgs {
     pub provider: Provider,
-    pub prompt: Option<String>,
+    pub prompt: PromptSource,
     pub model: Option<String>,
     pub effort: Option<Effort>,
     pub access: Option<Access>,

@@ -1,6 +1,7 @@
 mod build_info;
 mod cli;
 mod contracts;
+mod editor;
 mod help;
 #[cfg(feature = "mcp-stdio")]
 mod mcp;
@@ -31,7 +32,7 @@ use std::{
 use clap::Parser;
 use due_core::oneshot::{self, RunObserver, RunOptions};
 
-use cli::{Cli, Command, Output, RunArgs, RunCommand};
+use cli::{Cli, Command, Output, PromptSource, RunArgs, RunCommand, TraceFormat};
 use result::{RunError, RunResult};
 
 #[tokio::main]
@@ -58,9 +59,10 @@ async fn main() -> ExitCode {
 }
 
 async fn run_command(input: RunCommand) -> ExitCode {
-    let start = Instant::now();
+    let mut start = Instant::now();
     let output = input.output;
     let explicit_schema = input.schema.is_some();
+    let editor_json = input.editor && input.trace == Some(TraceFormat::Json);
     let env_source = if input.env.is_empty() {
         "request field env"
     } else {
@@ -80,7 +82,7 @@ async fn run_command(input: RunCommand) -> ExitCode {
                 result = result.with_schema_requested(true);
             }
             result.duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-            return finish_output(output, &result, true);
+            return finish_intake(output, &result, editor_json);
         }
     };
     let (progress, guard) = match telemetry::start(&run) {
@@ -91,11 +93,37 @@ async fn run_command(input: RunCommand) -> ExitCode {
                 .with_schema_requested(run.schema.is_some())
                 .fail(error);
             result.duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-            return finish_output(run.output, &result, true);
+            return finish_intake(run.output, &result, editor_json);
         }
     };
+    let mut edited: Option<editor::PromptFile> = None;
+    let mut editor_cancel = None;
+    let editor_prompt = if let PromptSource::Editor(initial) = &run.prompt {
+        let prompt = async {
+            editor::preflight(&options).await?;
+            let cancel = shutdown_signal().map_err(|error| {
+                Box::new(
+                    RunResult::new(run.provider)
+                        .fail(RunError::io("register shutdown signals", error)),
+                )
+            })?;
+            let cancel = editor_cancel.insert(Box::pin(cancel));
+            editor::read(initial.as_deref(), cancel.as_mut(), &mut edited)
+                .await
+                .map_err(|error| Box::new(RunResult::new(run.provider).fail(error)))
+        }
+        .await;
+        start = Instant::now();
+        Some(prompt)
+    } else {
+        None
+    };
     progress.started(&run);
-    let mut result = match prepare_prompt(&run, &options) {
+    let editor_failed = editor_prompt.as_ref().is_some_and(Result::is_err);
+    let mut result = match editor_prompt.unwrap_or_else(|| {
+        prepare_prompt(&run, &options)
+            .map_err(|error| Box::new(RunResult::new(run.provider).fail(error)))
+    }) {
         Ok(prompt) => {
             progress.prompt_ready(prompt.len());
             let period = run.trace_interval.unwrap_or(Duration::from_secs(5));
@@ -105,10 +133,25 @@ async fn run_command(input: RunCommand) -> ExitCode {
                 None => RunResult::new(run.provider).fail(RunError::invalid(
                     "trace interval exceeds this platform's scheduling range",
                 )),
-                Some(heartbeat_start) => match shutdown_signal() {
+                Some(heartbeat_start) => match editor_cancel
+                    .map_or_else(|| shutdown_signal().map(Box::pin), Ok)
+                {
                     Err(error) => RunResult::new(run.provider)
                         .fail(RunError::io("register shutdown signals", error)),
-                    Ok(cancel) => {
+                    Ok(mut cancel) => 'execution: {
+                        if edited.is_some()
+                            && tokio::select! {
+                                biased;
+                                _ = &mut cancel => true,
+                                _ = std::future::ready(()) => false,
+                            }
+                        {
+                            progress.phase("cancel_requested");
+                            break 'execution RunResult::new(run.provider).fail(RunError::new(
+                                result::ErrorKind::Cancelled,
+                                "run cancelled before provider startup",
+                            ));
+                        }
                         let execution = oneshot::execute(
                             &options,
                             &prompt,
@@ -132,7 +175,7 @@ async fn run_command(input: RunCommand) -> ExitCode {
                 },
             }
         }
-        Err(error) => RunResult::new(run.provider).fail(error),
+        Err(result) => *result,
     };
     result = result
         .with_requested(run.model.as_deref(), run.effort)
@@ -143,11 +186,21 @@ async fn run_command(input: RunCommand) -> ExitCode {
     if let Some(guard) = guard {
         result.trace = Some(guard.finish());
     }
-    finish_output(
-        run.output,
-        &result,
-        run.trace.is_none() || !progress.enabled(),
-    )
+    let exit = if editor_failed {
+        finish_intake(run.output, &result, editor_json)
+    } else {
+        finish_output(
+            run.output,
+            &result,
+            run.trace.is_none() || !progress.enabled(),
+        )
+    };
+    if exit != ExitCode::SUCCESS
+        && let Some(file) = edited
+    {
+        file.save(editor_json);
+    }
+    exit
 }
 
 #[cfg(unix)]
@@ -190,13 +243,25 @@ fn finish_output(output: Output, result: &RunResult, diagnostics: bool) -> ExitC
     ExitCode::from(result.exit_code())
 }
 
+fn finish_intake(output: Output, result: &RunResult, editor_json: bool) -> ExitCode {
+    let exit = finish_output(output, result, !editor_json);
+    if editor_json && let Some(error) = &result.error {
+        editor::write_notice(serde_json::json!({
+            "event": "editor_run_error",
+            "message": error.message,
+        }));
+    }
+    exit
+}
+
 fn prepare_prompt(run: &RunArgs, options: &RunOptions) -> Result<String, RunError> {
     // Reject conflicting provider flags before reading a prompt from stdin.
     options.validate_native_args()?;
     let prompt = match &run.prompt {
-        Some(prompt) => prompt.clone(),
-        None => io::read_to_string(io::stdin())
+        PromptSource::Text(prompt) => prompt.clone(),
+        PromptSource::Stdin => io::read_to_string(io::stdin())
             .map_err(|e| RunError::io("read prompt from stdin", e))?,
+        PromptSource::Editor(_) => unreachable!("the editor prompt is prepared before execution"),
     };
     if prompt.trim().is_empty() {
         return Err(RunError::invalid("prompt must not be empty"));

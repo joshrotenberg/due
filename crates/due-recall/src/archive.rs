@@ -20,17 +20,28 @@ pub(crate) fn is_compressed(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ext == "zst")
 }
 
+struct ArchiveReader<R>(R);
+
+impl<R: Read> Read for ArchiveReader<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if crate::cancel::stopped() {
+            return Err(std::io::Error::other("recall query cancelled"));
+        }
+        self.0.read(buffer)
+    }
+}
+
 /// Offsets address decompressed JSONL so checkpoints survive either storage format.
 pub(crate) fn open_archive(path: &Path, offset: u64) -> std::io::Result<Box<dyn BufRead + Send>> {
     let mut file = File::open(path)?;
     if is_compressed(path) {
-        let mut reader = BufReader::new(zstd::stream::read::Decoder::new(file)?);
+        let mut reader = BufReader::new(ArchiveReader(zstd::stream::read::Decoder::new(file)?));
         // A zstd stream has no random access; discard decoded bytes to reach a checkpoint.
         std::io::copy(&mut reader.by_ref().take(offset), &mut std::io::sink())?;
         Ok(Box::new(reader))
     } else {
         file.seek(SeekFrom::Start(offset))?;
-        Ok(Box::new(BufReader::new(file)))
+        Ok(Box::new(BufReader::new(ArchiveReader(file))))
     }
 }
 
@@ -86,6 +97,9 @@ fn scan_root(
     let mut out = Vec::new();
     let mut stack = vec![(root.to_path_buf(), 0)];
     while let Some((dir, depth)) = stack.pop() {
+        if crate::cancel::stopped() {
+            break;
+        }
         let items = match fs::read_dir(&dir) {
             Ok(items) => items,
             Err(error) => {
@@ -97,6 +111,9 @@ fn scan_root(
             }
         };
         for item in items {
+            if crate::cancel::stopped() {
+                return out;
+            }
             let item = match item {
                 Ok(item) => item,
                 Err(error) => {
@@ -216,6 +233,9 @@ pub(crate) fn scan_all_with_failures(paths: &Paths) -> (Vec<ArchiveEntry>, Vec<S
         let t = std::time::Instant::now();
         let before = failures.len();
         let found = scan_root(root, provider, archived, &mut failures);
+        if crate::cancel::stopped() {
+            return (Vec::new(), failures);
+        }
         tracing::debug!(target: "trovador::archive",
             root = %root.display(),
             files = found.len(),

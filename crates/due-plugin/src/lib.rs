@@ -1,4 +1,4 @@
-//! Package, install, inspect and remove the local Due delegate plugin.
+//! Package, install, inspect and remove the local Due plugin.
 
 mod inspect;
 mod remove;
@@ -251,6 +251,10 @@ fn package() -> Vec<(&'static str, Vec<u8>)> {
             "plugin/due/skills/work-loop/SKILL.md",
             WORK_LOOP_SKILL.to_vec(),
         ),
+        (
+            "plugin/due/skills/recall/SKILL.md",
+            include_bytes!("../../../plugin/due/skills/recall/SKILL.md").to_vec(),
+        ),
         ("plugin/due/.claude-plugin/plugin.json", json_bytes(&native)),
         ("plugin/due/.codex-plugin/plugin.json", json_bytes(&codex)),
         (
@@ -266,7 +270,7 @@ fn package() -> Vec<(&'static str, Vec<u8>)> {
             ".claude-plugin/marketplace.json",
             json_bytes(&json!({
                 "name":MARKETPLACE,"owner":{"name":"Josh Rotenberg"},
-            "description":"The delegate plugin embedded in the local Due executable",
+            "description":"The Due plugin embedded in the local Due executable",
                 "plugins":[{"name":"due","source":"./plugin/due","version":portable["version"],
                     "description":portable["description"]}]
             })),
@@ -358,6 +362,10 @@ fn validate_tree(root: &Path, locked: bool) -> Result<()> {
         .collect();
     allowed.extend([marker, root.join(LOCK)]);
     validate_entries(root, &allowed)
+}
+
+fn missing_bundle_files(root: &Path) -> bool {
+    package().iter().any(|(name, _)| !root.join(name).is_file())
 }
 
 /// Reads the marker of a nonempty managed directory, refusing anything else.

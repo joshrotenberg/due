@@ -14,6 +14,7 @@ fn command(f: &Fixture) -> Command {
     command
         .arg("recall")
         .env_clear()
+        .env("HOME", f.dir.path())
         .env("DUE_RECALL_HOME", &f.paths.home)
         .env("TROVADOR_CLAUDE_ARCHIVE", &f.paths.claude_archive)
         .env("TROVADOR_CODEX_ARCHIVE", &f.paths.codex_archive)
@@ -302,7 +303,7 @@ fn recall_redacts_structured_tool_calls_and_results_in_transcript_and_text() {
     }
 }
 
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 #[tokio::test]
 async fn the_router_redacts_structured_tools_in_session_reads() {
     let f = structured_tools();

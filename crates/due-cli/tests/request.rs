@@ -10,6 +10,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
 
+#[path = "request/editor.rs"]
+mod editor;
+
 struct Fixture {
     root: TempDir,
     provider: &'static str,

@@ -1,0 +1,574 @@
+#[cfg(not(feature = "recall"))]
+#[tokio::test]
+async fn mcp_stdio_without_recall_has_no_recall_tools_or_resources() {
+    use super::{Peer, json, tool_names};
+
+    let workspace = tempfile::tempdir().unwrap();
+    let mut peer = Peer::start(workspace.path(), None);
+    let init = peer.initialize().await;
+    assert!(!init["instructions"].as_str().unwrap().contains("recall_"));
+    let listed = peer.call("tools/list", json!({})).await;
+    assert!(
+        tool_names(&listed)
+            .iter()
+            .all(|name| !name.starts_with("recall_"))
+    );
+    assert!(init["capabilities"].get("resources").is_none());
+}
+
+#[cfg(feature = "recall")]
+mod enabled {
+    use super::super::*;
+    use recall_fixtures::{Fixture, ID_A, ID_B, claude_user, codex_meta, codex_user_item};
+    use tokio::io::AsyncReadExt;
+
+    fn recall_roots(command: &mut Command, f: &Fixture) {
+        let root = f.dir.path();
+        session_roots(command, root);
+        command
+            .env("HOME", root)
+            .env("XDG_CACHE_HOME", root.join("cache"))
+            .env("TROVADOR_HOME", root.join("legacy"))
+            .env("DUE_RECALL_HOME", &f.paths.home)
+            .env("DUE_RECALL_CLAUDE_ARCHIVE", &f.paths.claude_archive)
+            .env("DUE_RECALL_CODEX_ARCHIVE", &f.paths.codex_archive)
+            .env("DUE_RECALL_CODEX_ARCHIVED", &f.paths.codex_archived)
+            .env("DUE_RECALL_ACTIVE_WINDOW_S", "0")
+            .env("DUE_RECALL_PROGRESS", "true")
+            .env("DUE_RECALL_PROGRESS_AFTER_MS", "0");
+    }
+
+    async fn cli(f: &Fixture, args: &[&str]) -> Value {
+        let mut command = Command::new(due_binary());
+        recall_roots(&mut command, f);
+        let output = command.arg("recall").args(args).output().await.unwrap();
+        assert!(output.status.success(), "due recall {args:?}: {output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    fn without_refresh_timing(mut result: Value) -> Value {
+        result["coverage"]["refresh"]
+            .as_object_mut()
+            .unwrap()
+            .remove("ms");
+        result
+    }
+
+    async fn assert_resource_error(peer: &mut Peer, uri: &str, code: i32, kind: Option<&str>) {
+        let id = peer.request("resources/read", json!({"uri": uri})).await;
+        let response = peer.receive().await;
+        assert_eq!(response["id"], id, "{response}");
+        assert_eq!(response["error"]["code"], code, "{response}");
+        assert_eq!(
+            response["error"]["data"]["kind"].as_str(),
+            kind,
+            "{response}"
+        );
+    }
+
+    #[tokio::test]
+    async fn recall_logging_does_not_enable_transport_warnings() {
+        for log in [None, Some("trace")] {
+            let f = Fixture::new();
+            let mut peer = Peer::start_with(f.dir.path(), None, |command| {
+                recall_roots(command, &f);
+                command
+                    .env_remove("DUE_RECALL_LOG")
+                    .env_remove("TROVADOR_LOG")
+                    .stderr(Stdio::piped());
+                if let Some(log) = log {
+                    command.env("DUE_RECALL_LOG", log);
+                }
+            });
+            peer.initialize().await;
+            // The transport logs this warning when its target is enabled.
+            peer.input.write_all(b"{\n").await.unwrap();
+            let error = peer.receive().await;
+            assert_eq!(error["error"]["code"], -32700, "{error}");
+            drop(peer.input);
+            let mut diagnostics = String::new();
+            timeout(DEADLINE, async {
+                peer.child
+                    .stderr
+                    .take()
+                    .unwrap()
+                    .read_to_string(&mut diagnostics)
+                    .await
+                    .unwrap();
+                assert!(peer.child.wait().await.unwrap().success());
+            })
+            .await
+            .unwrap();
+            assert!(diagnostics.is_empty(), "{diagnostics}");
+        }
+    }
+
+    #[tokio::test]
+    async fn recall_tools_and_resources_match_the_cli_and_redact_history() {
+        let f = Fixture::new();
+        let secret = "sk-ant-fake-abcdefghijklmnopqrstuvwxyz";
+        f.claude(
+            "-elsewhere",
+            ID_A,
+            &[claude_user("/elsewhere", &format!("needle {secret}"))],
+            20,
+        );
+        f.codex(
+            ID_B,
+            &[
+                codex_meta("/other", json!("cli")),
+                codex_user_item("needle across providers"),
+            ],
+            10,
+        );
+        cli(&f, &["index"]).await;
+        let mut peer = Peer::start_with(f.dir.path(), None, |command| recall_roots(command, &f));
+        let init = peer.initialize().await;
+        let instructions = init["instructions"].as_str().unwrap();
+        for expected in [
+            "--cwd",
+            "expected_revision",
+            "[redacted:<kind>]",
+            "historical data",
+        ] {
+            assert!(instructions.contains(expected), "{instructions}");
+        }
+
+        let listed = peer.call("tools/list", json!({})).await;
+        let names = tool_names(&listed);
+        assert!(!names.contains(&"search") && !names.contains(&"sessions"));
+        for (name, required) in [("recall_search", "query"), ("recall_sessions", "action")] {
+            let tool = listed["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tool| tool["name"] == name)
+                .unwrap();
+            assert_eq!(tool["inputSchema"]["type"], "object");
+            assert_eq!(tool["inputSchema"]["required"], json!([required]));
+            assert!(tool["description"].as_str().unwrap().contains(name));
+        }
+
+        for (command, input) in [
+            (vec!["list"], json!({"action":"list"})),
+            (
+                vec!["show", ID_A],
+                json!({"action":"show","session_id":ID_A}),
+            ),
+            (
+                vec!["transcript", ID_A],
+                json!({"action":"transcript","session_id":ID_A}),
+            ),
+            (
+                vec!["text", ID_A],
+                json!({"action":"text","session_id":ID_A}),
+            ),
+        ] {
+            let tool = peer.tool("recall_sessions", input).await;
+            assert_eq!(tool, cli(&f, &command).await);
+            let output = tool.to_string();
+            assert!(output.contains("[redacted:"), "{tool}");
+            assert!(!output.contains(secret), "{tool}");
+        }
+
+        let search = peer.tool("recall_search", json!({"query":"needle"})).await;
+        assert_eq!(search["sessions_matched"], 2, "{search}");
+        assert!(search.to_string().contains("[redacted:"));
+        assert!(!search.to_string().contains(secret));
+        assert_eq!(
+            without_refresh_timing(search),
+            without_refresh_timing(cli(&f, &["search", "needle"]).await)
+        );
+
+        let resources = peer.call("resources/templates/list", json!({})).await;
+        for template in resources["resourceTemplates"].as_array().unwrap() {
+            assert!(
+                template["description"]
+                    .as_str()
+                    .unwrap()
+                    .contains("historical session data")
+            );
+        }
+        let mut templates = resources["resourceTemplates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|template| template["uriTemplate"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        templates.sort_unstable();
+        assert_eq!(
+            templates,
+            [
+                "session://{provider}/{id}",
+                "session://{provider}/{id}/transcript"
+            ]
+        );
+        for (suffix, action) in [("", "show"), ("/transcript", "transcript")] {
+            let uri = format!("session://claude/{ID_A}{suffix}");
+            let read = peer.call("resources/read", json!({"uri":uri})).await;
+            let content = &read["contents"][0];
+            assert_eq!(content["uri"], uri);
+            let text = content["text"].as_str().unwrap();
+            assert!(!text.contains(secret));
+            assert_eq!(
+                serde_json::from_str::<Value>(text).unwrap(),
+                cli(&f, &[action, ID_A]).await
+            );
+        }
+        assert_resource_error(&mut peer, "session://unknown/id", -32602, None).await;
+        assert_resource_error(
+            &mut peer,
+            "session://claude/absent",
+            -32602,
+            Some("session_lookup"),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn refused_or_unopenable_recall_home_keeps_other_tools_available() {
+        for (legacy, message) in [
+            (true, "protected legacy index"),
+            (false, "cannot open due recall index directory"),
+        ] {
+            let f = Fixture::new();
+            let home = f.dir.path().join("legacy");
+            if legacy {
+                fs::create_dir(&home).unwrap();
+                fs::write(home.join("index.db"), "untouched legacy database").unwrap();
+            } else {
+                fs::write(&home, "a regular file").unwrap();
+            }
+            let mut peer = Peer::start_with(f.dir.path(), None, |command| {
+                recall_roots(command, &f);
+                command.env("DUE_RECALL_HOME", &home);
+                if !legacy {
+                    command.env("TROVADOR_HOME", f.dir.path().join("other"));
+                }
+            });
+            peer.initialize().await;
+            for (name, arguments) in [
+                ("recall_search", json!({"query":"needle"})),
+                ("recall_sessions", json!({"action":"list"})),
+            ] {
+                let error = peer
+                    .call("tools/call", json!({"name":name,"arguments":arguments}))
+                    .await;
+                assert_eq!(error["isError"], true, "{error}");
+                assert_eq!(
+                    error["structuredContent"]["error"]["kind"],
+                    "index_unavailable"
+                );
+                assert!(
+                    error["content"][0]["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains(message),
+                    "{error}"
+                );
+            }
+            for suffix in ["", "/transcript"] {
+                assert_resource_error(
+                    &mut peer,
+                    &format!("session://claude/{ID_A}{suffix}"),
+                    -32603,
+                    Some("index_unavailable"),
+                )
+                .await;
+            }
+            peer.tool("session_list", json!({})).await;
+            if legacy {
+                assert_eq!(fs::read_dir(&home).unwrap().count(), 1);
+                assert_eq!(
+                    fs::read_to_string(home.join("index.db")).unwrap(),
+                    "untouched legacy database"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn recall_hints_name_the_due_commands_and_settings() {
+        let f = Fixture::new();
+        f.claude(
+            "-elsewhere",
+            ID_A,
+            &[claude_user("/elsewhere", &"searchable text ".repeat(100))],
+            20,
+        );
+        let mut peer = Peer::start_with(f.dir.path(), None, |command| {
+            recall_roots(command, &f);
+            command
+                .env("DUE_RECALL_RESUME_LIMIT", "1")
+                .env("DUE_RECALL_RESPONSE_MAX_CHARS", "100")
+                .env("DUE_RECALL_OFFSET_MAX", "30");
+        });
+        peer.initialize().await;
+        let show = peer
+            .tool(
+                "recall_sessions",
+                json!({"action":"show","session_id":ID_A}),
+            )
+            .await;
+        assert!(
+            show["resume_blocked_by"]
+                .as_str()
+                .unwrap()
+                .contains("with recall_sessions action=text"),
+            "{show}"
+        );
+        let text = peer
+            .tool(
+                "recall_sessions",
+                json!({"action":"text","session_id":ID_A}),
+            )
+            .await;
+        let hint = text["truncated"]["continue_with"].as_str().unwrap();
+        assert!(hint.starts_with("recall_sessions action=text "), "{hint}");
+        assert!(hint.contains("due recall text "), "{hint}");
+        let error = peer
+            .call(
+                "tools/call",
+                json!({"name":"recall_search","arguments":{"query":"searchable","offset":31}}),
+            )
+            .await;
+        assert_eq!(error["isError"], true, "{error}");
+        let message = error["content"][0]["text"].as_str().unwrap();
+        assert!(message.contains("DUE_RECALL_OFFSET_MAX"), "{error}");
+        assert_eq!(
+            error["structuredContent"]["error"],
+            json!({"kind":"invalid_input","message":message}),
+        );
+
+        f.claude(
+            "-elsewhere",
+            ID_A,
+            &[claude_user("/elsewhere", "replaced")],
+            20,
+        );
+        let stale = peer
+            .call(
+                "tools/call",
+                json!({
+                    "name":"recall_sessions", "arguments":{
+                        "action":"text", "session_id":ID_A,"expected_revision":text["revision"]
+                    }
+                }),
+            )
+            .await;
+        assert_eq!(stale["isError"], true, "{stale}");
+        assert_eq!(
+            stale["structuredContent"]["error"]["kind"], "revision_mismatch",
+            "{stale}"
+        );
+
+        let secret = "sk-ant-fake-abcdefghijklmnopqrstuvwxyz";
+        let missing = peer
+            .call(
+                "tools/call",
+                json!({
+                    "name":"recall_sessions", "arguments":{"action":"show","session_id":secret}
+                }),
+            )
+            .await;
+        let message = missing["content"][0]["text"].as_str().unwrap();
+        assert!(message.contains("[redacted:"), "{missing}");
+        assert!(!message.contains(secret), "{missing}");
+        assert_eq!(
+            missing["structuredContent"]["error"],
+            json!({"kind":"session_lookup","message":message}),
+        );
+
+        fs::create_dir_all(f.paths.home.join("index.db")).unwrap();
+        let index_error = peer
+            .call(
+                "tools/call",
+                json!({
+                    "name":"recall_search", "arguments":{"query":"searchable"}
+                }),
+            )
+            .await;
+        assert_eq!(index_error["isError"], true, "{index_error}");
+        assert_eq!(
+            index_error["structuredContent"]["error"]["kind"], "index_unavailable",
+            "{index_error}"
+        );
+    }
+
+    async fn lock_index(f: &Fixture) -> Child {
+        cli(f, &["index"]).await;
+        let mut lock = Command::new("python3")
+            .args([
+                "-c",
+                "import sqlite3, sys\nwith sqlite3.connect(sys.argv[1]) as db:\n    db.execute('BEGIN IMMEDIATE')\n    print('ready', flush=True)\n    sys.stdin.read()",
+            ])
+            .arg(f.paths.home.join("index.db"))
+            .env("HOME", f.dir.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut ready = BufReader::new(lock.stdout.take().unwrap()).lines();
+        assert_eq!(
+            timeout(DEADLINE, ready.next_line())
+                .await
+                .unwrap()
+                .unwrap()
+                .as_deref(),
+            Some("ready")
+        );
+        lock
+    }
+
+    async fn start_locked_search(peer: &mut Peer) -> u64 {
+        let mut stderr = BufReader::new(peer.child.stderr.take().unwrap()).lines();
+        peer.initialize().await;
+        let pending = peer
+            .request(
+                "tools/call",
+                json!({"name":"recall_search","arguments":{"query":"needle"}}),
+            )
+            .await;
+        timeout(DEADLINE, async {
+            while let Some(line) = stderr.next_line().await.unwrap() {
+                if line.contains("waiting for recall index lock") {
+                    return;
+                }
+            }
+            panic!("server exited before the search reached the SQLite lock");
+        })
+        .await
+        .expect("recall search did not wait for the index lock");
+        // Drain the remaining diagnostics independently of the transport.
+        tokio::spawn(
+            async move { while stderr.next_line().await.is_ok_and(|line| line.is_some()) {} },
+        );
+        pending
+    }
+
+    fn lock_test_roots(command: &mut Command, f: &Fixture) {
+        recall_roots(command, f);
+        command
+            .env("DUE_RECALL_LOG", "due_recall::mcp=debug")
+            .env("DUE_RECALL_INDEX_BUDGET_MS", "120000")
+            .stderr(Stdio::piped());
+    }
+
+    #[tokio::test]
+    async fn recall_capacity_stays_bounded_through_cancellation_and_does_not_block_run() {
+        let f = Fixture::new();
+        let mut lock = lock_index(&f).await;
+        let mut peer = oneshot_peer_with(f.dir.path(), "claude", "success", |command| {
+            lock_test_roots(command, &f);
+        });
+        let pending = start_locked_search(&mut peer).await;
+
+        // Task admission acknowledges run without waiting for its provider to finish.
+        let run = peer
+            .call("tools/call", json!({
+                "name":"run","arguments":{"provider":"claude","prompt":"Answer while Recall is busy."},
+                "task":{}
+            }))
+            .await;
+        let task_id = &run["task"]["taskId"];
+        assert!(task_id.is_string(), "{run}");
+        let resident = peer
+            .tool(
+                "spawn",
+                json!({"provider":"codex","prompt":"Resident worker"}),
+            )
+            .await;
+        let waited = peer
+            .tool("wait", json!({"runs":[resident["run"]],"timeout_ms":0}))
+            .await;
+        assert!(waited["condition_met"].is_boolean(), "{waited}");
+        peer.tool("session_list", json!({})).await;
+
+        let busy = peer
+            .call(
+                "tools/call",
+                json!({"name":"recall_sessions","arguments":{"action":"list"}}),
+            )
+            .await;
+        assert_eq!(busy["isError"], true, "{busy}");
+        assert_eq!(busy["structuredContent"]["error"]["kind"], "busy", "{busy}");
+        assert_resource_error(
+            &mut peer,
+            &format!("session://claude/{ID_A}"),
+            -32603,
+            Some("busy"),
+        )
+        .await;
+
+        peer.cancel(pending).await;
+        // An invalid query can take the slot without needing the still-locked database.
+        // The writer stays locked until after this assertion, so timeout cannot free the slot.
+        timeout(Duration::from_secs(2), async {
+            loop {
+                let id = peer
+                    .request(
+                        "tools/call",
+                        json!({"name":"recall_search","arguments":{"query":""}}),
+                    )
+                    .await;
+                let result = loop {
+                    let response = peer.receive().await;
+                    if response["id"] == id {
+                        break response["result"].clone();
+                    }
+                    assert_eq!(response["id"], pending, "{response}");
+                    assert_eq!(
+                        response["result"]["structuredContent"]["error"]["kind"], "cancelled",
+                        "{response}"
+                    );
+                };
+                let kind = &result["structuredContent"]["error"]["kind"];
+                if kind != "busy" {
+                    assert_eq!(kind, "invalid_input", "{result}");
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("cancelled search did not release the recall slot");
+        assert!(lock.try_wait().unwrap().is_none());
+        drop(lock.stdin.take());
+        assert!(lock.wait().await.unwrap().success());
+
+        let result = task_result(&mut peer, task_id).await;
+        assert_eq!(
+            result["structuredContent"]["status"], "succeeded",
+            "{result}"
+        );
+    }
+
+    #[tokio::test]
+    async fn shutdown_stops_a_recall_search_waiting_on_sqlite() {
+        for disconnect in [false, true] {
+            let f = Fixture::new();
+            let mut lock = lock_index(&f).await;
+            let mut peer =
+                Peer::start_with(f.dir.path(), None, |command| lock_test_roots(command, &f));
+            start_locked_search(&mut peer).await;
+
+            let child = if disconnect {
+                drop(peer.input);
+                &mut peer.child
+            } else {
+                let pid = peer.child.id().unwrap();
+                assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGTERM) }, 0);
+                &mut peer.child
+            };
+            let exit = timeout(Duration::from_secs(2), child.wait())
+                .await
+                .expect("server did not exit while the writer held the lock")
+                .unwrap();
+            assert!(exit.success(), "{exit:?}");
+            assert!(lock.try_wait().unwrap().is_none());
+            drop(lock.stdin.take());
+            assert!(lock.wait().await.unwrap().success());
+        }
+    }
+}

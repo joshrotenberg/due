@@ -248,7 +248,15 @@ fn relocated_dry_run_is_write_free_and_starts_no_host() {
     let value = report(&f.run(&["--dry-run"]), 0, "planned");
     assert_eq!(value["plan"]["ready"], true);
     assert_eq!(value["plan"]["commands"].as_array().unwrap().len(), 8);
-    assert_eq!(value["plan"]["files"].as_array().unwrap().len(), 9);
+    assert_eq!(value["plan"]["files"].as_array().unwrap().len(), 10);
+    assert!(
+        value["plan"]["files"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(
+                f.install.join("plugin/due/skills/recall/SKILL.md")
+            ))
+    );
     assert!(!f.install.exists());
     assert!(!f.calls.exists());
     assert_eq!(fs::read_dir(f.temp.path().join("tmp")).unwrap().count(), 0);
@@ -261,7 +269,7 @@ fn standalone_apply_materializes_both_formats_and_only_native_plugin_commands() 
     let f = Fixture::new();
     let value = report(&f.run(&[]), 0, "installed");
     assert_eq!(value["completed_steps"].as_array().unwrap().len(), 7);
-    assert_eq!(value["files_written"].as_array().unwrap().len(), 9);
+    assert_eq!(value["files_written"].as_array().unwrap().len(), 10);
     let plugin = f.install.join("plugin/due");
     assert_eq!(
         fs::read(plugin.join("plugin.json")).unwrap(),
@@ -274,6 +282,10 @@ fn standalone_apply_materializes_both_formats_and_only_native_plugin_commands() 
     assert_eq!(
         fs::read(plugin.join("skills/work-loop/SKILL.md")).unwrap(),
         include_bytes!("../../../plugin/due/skills/work-loop/SKILL.md")
+    );
+    assert_eq!(
+        fs::read(plugin.join("skills/recall/SKILL.md")).unwrap(),
+        include_bytes!("../../../plugin/due/skills/recall/SKILL.md")
     );
     for file in [
         "plugin.json",
@@ -395,7 +407,7 @@ fn failed_native_step_preserves_local_package_and_stops_before_later_hosts() {
             .unwrap()
             .contains("synthetic setup failure")
     );
-    assert_eq!(value["files_written"].as_array().unwrap().len(), 9);
+    assert_eq!(value["files_written"].as_array().unwrap().len(), 10);
     // The host whose registration failed is not recorded as using the directory.
     assert_eq!(f.recorded_hosts(), serde_json::json!([]));
     assert!(
@@ -710,7 +722,7 @@ fn cancellation_reports_partial_setup_and_settles_its_native_processes() {
         value["failed_step"]["stderr"],
         "native setup awaiting completion"
     );
-    assert_eq!(value["files_written"].as_array().unwrap().len(), 9);
+    assert_eq!(value["files_written"].as_array().unwrap().len(), 10);
     assert!(!f.install.join(".due-init.lock").exists());
 }
 
@@ -850,7 +862,15 @@ fn uninstall_dry_run_changes_nothing_and_starts_no_host() {
         commands[7]["args"],
         serde_json::json!(["plugin", "marketplace", "remove", "due-local", "--json"])
     );
-    assert_eq!(value["plan"]["files"].as_array().unwrap().len(), 9);
+    assert_eq!(value["plan"]["files"].as_array().unwrap().len(), 10);
+    assert!(
+        value["plan"]["files"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(
+                f.install.join("plugin/due/skills/recall/SKILL.md")
+            ))
+    );
     for name in ["claude", "codex"] {
         assert_eq!(host(&value, name)["plugin"], "planned");
         assert_eq!(host(&value, name)["marketplace"], "planned");
@@ -880,6 +900,68 @@ fn uninstall_dry_run_changes_nothing_and_starts_no_host() {
 }
 
 #[cfg(unix)]
+fn previous_two_skill_package() -> Fixture {
+    let f = Fixture::new();
+    report(&f.run(&[]), 0, "installed");
+    let skill_dir = f.install.join("plugin/due/skills/recall");
+    fs::remove_file(skill_dir.join("SKILL.md")).unwrap();
+    fs::remove_dir(skill_dir).unwrap();
+    f
+}
+
+#[cfg(unix)]
+#[test]
+fn previous_two_skill_package_is_reported_as_an_update_and_can_be_removed() {
+    let f = previous_two_skill_package();
+    let status = report(&f.status(&[]), 0, "reported");
+    assert_eq!(status["package"]["state"], "present");
+    assert_eq!(status["package"]["update_available"], true);
+    assert!(status["package"]["error"].is_null());
+    let text = f
+        .plugin_command("status", "text", &f.host, &f.codex_host)
+        .capture()
+        .unwrap();
+    assert!(text.status.success());
+    assert!(String::from_utf8(text.stdout).unwrap().lines().any(|line| {
+        line.starts_with("Package: present at ") && line.ends_with(", update available")
+    }));
+    let preview = report(&f.uninstall(&["--dry-run"]), 0, "planned");
+    assert_eq!(preview["update_available"], true);
+    assert_eq!(preview["plan"]["files"].as_array().unwrap().len(), 9);
+    let text = f
+        .plugin_command("uninstall", "text", &f.host, &f.codex_host)
+        .arg("--dry-run")
+        .capture()
+        .unwrap();
+    assert!(text.status.success());
+    assert!(
+        String::from_utf8(text.stdout)
+            .unwrap()
+            .lines()
+            .any(|line| line == "This package predates some of the bundled files.")
+    );
+    let removed = report(&f.uninstall(&[]), 0, "uninstalled");
+    assert_eq!(removed["update_available"], true);
+    assert_eq!(removed["files_removed"].as_array().unwrap().len(), 9);
+    assert_eq!(removed["directory"]["status"], "removed");
+    assert!(!f.install.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn install_upgrades_a_two_skill_package_to_all_three_skills() {
+    let f = previous_two_skill_package();
+    report(&f.run(&[]), 0, "installed");
+    let skills = f.install.join("plugin/due/skills");
+    for name in ["delegate", "work-loop", "recall"] {
+        assert!(skills.join(name).join("SKILL.md").is_file(), "{name}");
+    }
+    assert_eq!(fs::read_dir(skills).unwrap().count(), 3);
+    let status = report(&f.status(&[]), 0, "reported");
+    assert_eq!(status["package"]["update_available"], false);
+}
+
+#[cfg(unix)]
 #[test]
 fn uninstall_removes_both_hosts_and_the_managed_directory_and_is_repeatable() {
     let f = Fixture::new();
@@ -895,7 +977,15 @@ fn uninstall_removes_both_hosts_and_the_managed_directory_and_is_repeatable() {
     assert!(value["skipped_steps"].as_array().unwrap().is_empty());
     assert!(value["failed_steps"].as_array().unwrap().is_empty());
     assert_eq!(value["directory"]["status"], "removed");
-    assert_eq!(value["files_removed"].as_array().unwrap().len(), 9);
+    assert_eq!(value["files_removed"].as_array().unwrap().len(), 10);
+    assert!(
+        value["files_removed"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(
+                f.install.join("plugin/due/skills/recall/SKILL.md")
+            ))
+    );
     assert!(!f.install.exists());
     for state in [
         "installed-claude",
@@ -1187,6 +1277,7 @@ fn status_reports_each_host_and_the_package_without_changes() {
     assert_eq!(codex["enabled"], false);
     assert_eq!(codex["marketplace"], "registered");
     assert_eq!(value["package"]["state"], "present");
+    assert_eq!(value["package"]["update_available"], false);
     assert_eq!(value["package"]["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(value["package"]["cli_version"], env!("CARGO_PKG_VERSION"));
     // Status starts only the hosts' listing commands.

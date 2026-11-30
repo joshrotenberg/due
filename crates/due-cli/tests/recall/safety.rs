@@ -3,12 +3,12 @@
 use std::process::Command;
 
 use crate::common::*;
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 use due_recall::mcp::{ServeOpts, router_with};
 use serde_json::Value;
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 use serde_json::json;
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 use tower_mcp::TestClient;
 
 const KEY: &str = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789";
@@ -32,6 +32,7 @@ fn cli(f: &Fixture, args: &[&str]) -> Value {
         .arg("recall")
         .args(args)
         .env_clear()
+        .env("HOME", f.dir.path())
         .env("TROVADOR_CLAUDE_ARCHIVE", &f.paths.claude_archive)
         .env("TROVADOR_CODEX_ARCHIVE", &f.paths.codex_archive)
         .env("TROVADOR_CODEX_ARCHIVED", &f.paths.codex_archived)
@@ -47,14 +48,14 @@ fn cli(f: &Fixture, args: &[&str]) -> Value {
     serde_json::from_slice(&out.stdout).unwrap()
 }
 
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 async fn client(f: &Fixture, opts: ServeOpts) -> TestClient {
     let mut c = TestClient::from_router(router_with(f.ctx(), opts));
     c.initialize().await;
     c
 }
 
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 #[tokio::test]
 async fn a_secret_in_a_transcript_is_redacted_the_same_way_through_both_doors() {
     let f = fixture();
@@ -89,7 +90,7 @@ async fn search_finds_a_session_by_its_secret_but_returns_it_redacted() {
     assert!(!from_cli.to_string().contains(KEY));
 }
 
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 #[tokio::test]
 async fn a_search_matching_inside_a_key_returns_it_redacted_through_both_doors() {
     // #22: the excerpt bracketed the match before redaction, which split the key.
@@ -116,7 +117,7 @@ async fn a_search_matching_inside_a_key_returns_it_redacted_through_both_doors()
     assert!(raw.to_string().contains("sk-ant-[api03]-abcdefghij"));
 }
 
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 #[tokio::test]
 async fn generic_secrets_in_json_tool_arguments_are_redacted() {
     // #23: quoted JSON names passed through the assignment rule.

@@ -41,6 +41,7 @@ async fn cli_and_mcp_report_the_same_hidden_subagent_and_include_option() {
         }
         let out = command
             .env_clear()
+            .env("HOME", f.dir.path())
             .env("TROVADOR_CLAUDE_ARCHIVE", &f.paths.claude_archive)
             .env("TROVADOR_CODEX_ARCHIVE", &f.paths.codex_archive)
             .env("TROVADOR_CODEX_ARCHIVED", &f.paths.codex_archived)

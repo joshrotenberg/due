@@ -253,7 +253,7 @@ async fn mcp_text_content_is_compact_json_equal_to_the_structured_content() {
 
 #[cfg(feature = "mcp")]
 #[tokio::test]
-async fn mcp_truncation_names_the_original_limits() {
+async fn mcp_truncation_names_the_due_recall_limits() {
     let f = fixture(2, 2);
     let ctx = ctx(&f, |limits| {
         limits.list_max = 1;
@@ -268,7 +268,7 @@ async fn mcp_truncation_names_the_original_limits() {
         .await;
     assert_eq!(
         list["truncated_by"],
-        "limit 10 is above TROVADOR_LIST_MAX (1)"
+        "limit 10 is above DUE_RECALL_LIST_MAX (1)"
     );
     let search = client
         .call_tool_json(
@@ -278,7 +278,7 @@ async fn mcp_truncation_names_the_original_limits() {
         .await;
     assert_eq!(
         search["truncated_by"],
-        "limit 10 is above TROVADOR_SEARCH_MAX (1); per_session 10 is above TROVADOR_PER_SESSION_MAX (1)"
+        "limit 10 is above DUE_RECALL_SEARCH_MAX (1); per_session 10 is above DUE_RECALL_PER_SESSION_MAX (1)"
     );
     let page = client
         .call_tool_json(
@@ -288,6 +288,6 @@ async fn mcp_truncation_names_the_original_limits() {
         .await;
     assert_eq!(
         page["truncated_by"],
-        "TROVADOR_RESPONSE_MAX_CHARS (100); continue from next_offset"
+        "DUE_RECALL_RESPONSE_MAX_CHARS (100); continue from next_offset"
     );
 }

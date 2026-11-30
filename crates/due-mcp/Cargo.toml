@@ -7,8 +7,12 @@ description = "Stdio MCP adapter for due-core"
 license.workspace = true
 publish.workspace = true
 
+[features]
+recall = ["dep:due-recall"]
+
 [dependencies]
 due-core = { workspace = true, features = ["default", "oneshot"] }
+due-recall = { workspace = true, features = ["mcp"], optional = true }
 due-session.workspace = true
 schemars.workspace = true
 serde = { workspace = true, features = ["derive"] }

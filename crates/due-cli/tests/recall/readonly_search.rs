@@ -7,10 +7,10 @@ use crate::common::*;
 use due_recall::index::{Index, RefreshOpts, db_path};
 use due_recall::sessions;
 use serde_json::Value;
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 use serde_json::json;
 use std::fs;
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 use tower_mcp::TestClient;
 
 fn cli(f: &Fixture, query: &str) -> Value {
@@ -18,6 +18,7 @@ fn cli(f: &Fixture, query: &str) -> Value {
         .arg("recall")
         .args(["search", query])
         .env_clear()
+        .env("HOME", f.dir.path())
         .env("TROVADOR_CLAUDE_ARCHIVE", &f.paths.claude_archive)
         .env("TROVADOR_CODEX_ARCHIVE", &f.paths.codex_archive)
         .env("TROVADOR_CODEX_ARCHIVED", &f.paths.codex_archived)
@@ -33,7 +34,7 @@ fn cli(f: &Fixture, query: &str) -> Value {
     serde_json::from_slice(&out.stdout).unwrap()
 }
 
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 #[tokio::test]
 async fn readonly_search_json_agrees_between_library_cli_and_mcp() {
     let f = fixture();

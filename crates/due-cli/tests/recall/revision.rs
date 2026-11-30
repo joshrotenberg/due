@@ -59,6 +59,7 @@ fn cli_output(f: &Fixture, args: &[&str]) -> std::process::Output {
         .arg("recall")
         .args(args)
         .env_clear()
+        .env("HOME", f.dir.path())
         .env("TROVADOR_CLAUDE_ARCHIVE", &f.paths.claude_archive)
         .env("TROVADOR_CODEX_ARCHIVE", &f.paths.codex_archive)
         .env("TROVADOR_CODEX_ARCHIVED", &f.paths.codex_archived)

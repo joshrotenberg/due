@@ -130,8 +130,10 @@ the symlink and restore the saved executable or use the regular Cargo install.
 
 ## Install the bundled plugin
 
-The binary embeds the portable manifest, host compatibility manifests, and
-delegate skill through the [`due-plugin` library](../crates/due-plugin/README.md). Once `due` is on PATH, run from any directory:
+The binary embeds the portable manifest, host compatibility manifests, and the
+delegate, work-loop and recall skills through the
+[`due-plugin` library](../crates/due-plugin/README.md). Once `due` is on PATH,
+run from any directory:
 
 ```sh
 due plugin install --dry-run
@@ -164,7 +166,7 @@ Dry-run reads local filesystem metadata and resolves executables, but writes no
 files and starts no host process. It reports missing selected hosts as not ready
 with exit 1. It does not prove authentication, native plugin-command support or
 host policy. Apply inspects native marketplace/plugin listings, registers the
-local marketplace when absent, and installs the delegate skill through the host
+local marketplace when absent, and installs the bundled skills through the host
 CLI. Existing matching marketplace registrations are retained. An existing
 Claude user installation is updated; Codex uses its native `plugin add` command.
 Conflicting marketplace roots are reported instead of overwritten.
@@ -183,7 +185,9 @@ guides (`overview`, `run`, `profiles`, `contracts`, `observe`, and `rpc` where
 built) cover one-shot work, profiles and raw RPC clients without a source
 checkout or website. The package also installs `due:work-loop`, a short skill
 for an order larger than one assignment that routes to the `work-loop` guide
-in the binary.
+in the binary, and `due:recall`, which searches and reads past sessions. The
+recall skill uses `due recall` or a configured Due MCP server. It requires a Due
+build with the `recall` feature.
 Native host registration succeeding is distinct from verifying skill discovery in
 a fresh session. Codex uses the [official local-plugin workflow](https://developers.openai.com/plugins/build/plugins).
 
@@ -191,7 +195,9 @@ a fresh session. Codex uses the [official local-plugin workflow](https://develop
 
 Rebuild/install Due, then repeat `due plugin install` with the same host and directory
 options. Package files come from that exact binary, with no runtime checkout reads
-or downloads by Due. Verify the delegate skill in a fresh host session. On a
+or downloads by Due. A package missing newly bundled files shows an update
+available in `due plugin status` and can still be uninstalled. Verify the
+bundled skills in a fresh host session. On a
 same-version rebuild, Claude Code 2.1.317 reported the plugin was already up
 to date and kept its old cache copy, while a fresh session advertised the
 updated skill from the local marketplace. Codex CLI 0.165.0 refreshed its
@@ -201,7 +207,7 @@ host configurations on macOS.
 
 If a fresh session still shows stale content, use the host's plugin manager
 to inspect and refresh the installation. Binary-only guide changes do not
-require a plugin refresh when the delegate skill is unchanged.
+require a plugin refresh when the packaged skills are unchanged.
 
 The managed directory is identified by `.due-install.json`. Setup refuses a
 nonempty unmanaged directory, symlinked package entries or unexpected files,
@@ -305,8 +311,12 @@ using the same host and directory options.
 
 ### Roll back the binary and plugin
 
-Keep a copy of the working executable before updating. To roll back, restore
-that executable or repoint your checkout symlink to the saved build. Check
+Keep a copy of the working executable before updating. Before going back to a
+version without the `recall` skill, run `due plugin uninstall` with the newer
+binary and the same host and directory options used at install time. The
+older binary refuses the newer skill file during both install and uninstall.
+
+Then restore the saved executable or repoint your checkout symlink to the saved build. Check
 `command -v due` and `due build-info --output json` from the environment where
 your host launches Due.
 

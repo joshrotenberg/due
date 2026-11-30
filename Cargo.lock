@@ -313,6 +313,7 @@ name = "due-mcp"
 version = "0.2.1"
 dependencies = [
  "due-core",
+ "due-recall",
  "due-session",
  "schemars",
  "serde",

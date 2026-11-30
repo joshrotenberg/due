@@ -16,12 +16,17 @@ pub struct McpArgs {
     /// It is also the default and boundary for run. Defaults to the process's working directory.
     #[arg(long, value_name = "DIR")]
     cwd: Option<PathBuf>,
-    /// Require named workers from this version-1 JSON catalog.
+    /// Require named workers from this version-1 JSON catalog. Profile mode serves
+    /// neither the session_* nor the recall_* tools.
     #[arg(long, value_name = "FILE")]
     profiles: Option<PathBuf>,
 }
 
 pub async fn execute(args: McpArgs) -> ExitCode {
+    #[cfg(feature = "recall")]
+    if args.profiles.is_none() {
+        crate::recall::init_tracing(true);
+    }
     match run(args).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

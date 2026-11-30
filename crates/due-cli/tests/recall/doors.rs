@@ -4,12 +4,12 @@
 use std::process::{Command, Output};
 
 use crate::common::*;
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 use due_recall::sessions::{self, ListOpts};
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 use serde_json::Value;
 use serde_json::json;
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 use tower_mcp::TestClient;
 
 fn fixture() -> Fixture {
@@ -41,6 +41,7 @@ fn cli_output(f: &Fixture, args: &[&str]) -> Output {
         .arg("recall")
         .args(args)
         .env_clear()
+        .env("HOME", f.dir.path())
         .env("TROVADOR_CLAUDE_ARCHIVE", &f.paths.claude_archive)
         .env("TROVADOR_CODEX_ARCHIVE", &f.paths.codex_archive)
         .env("TROVADOR_CODEX_ARCHIVED", &f.paths.codex_archived)
@@ -50,7 +51,7 @@ fn cli_output(f: &Fixture, args: &[&str]) -> Output {
         .expect("run due recall")
 }
 
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 fn cli(f: &Fixture, args: &[&str]) -> Value {
     let out = cli_output(f, args);
     assert!(
@@ -61,19 +62,19 @@ fn cli(f: &Fixture, args: &[&str]) -> Value {
     serde_json::from_slice(&out.stdout).expect("stdout is one JSON document")
 }
 
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 async fn mcp_tool(f: &Fixture, tool: &str, args: Value) -> Value {
     let mut client = TestClient::from_router(due_recall::mcp::router(f.ctx()));
     client.initialize().await;
     client.call_tool_json(tool, args).await
 }
 
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 async fn mcp(f: &Fixture, args: Value) -> Value {
     mcp_tool(f, "sessions", args).await
 }
 
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 #[tokio::test]
 async fn list_is_identical_from_the_library_the_cli_and_the_mcp_tool() {
     let f = fixture();
@@ -84,7 +85,7 @@ async fn list_is_identical_from_the_library_the_cli_and_the_mcp_tool() {
     assert_eq!(mcp(&f, json!({"action": "list"})).await, lib);
 }
 
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 #[tokio::test]
 async fn show_and_transcript_are_identical_through_both_doors() {
     let f = fixture();
@@ -113,7 +114,7 @@ async fn show_and_transcript_are_identical_through_both_doors() {
     );
 }
 
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 fn without_timing(mut v: Value) -> Value {
     if let Some(r) = v.pointer_mut("/coverage/refresh") {
         r.as_object_mut().unwrap().remove("ms");
@@ -121,7 +122,7 @@ fn without_timing(mut v: Value) -> Value {
     v
 }
 
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 #[tokio::test]
 async fn project_filter_is_ascii_case_insensitive_in_list_and_search_through_both_doors() {
     let f = Fixture::new();
@@ -163,7 +164,7 @@ async fn project_filter_is_ascii_case_insensitive_in_list_and_search_through_bot
     }
 }
 
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 #[tokio::test]
 async fn search_is_identical_from_the_library_the_cli_and_the_mcp_tool() {
     let f = fixture();
@@ -184,7 +185,7 @@ async fn search_is_identical_from_the_library_the_cli_and_the_mcp_tool() {
     );
 }
 
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 #[tokio::test]
 async fn the_provider_filter_is_identical_through_both_doors() {
     let f = fixture();
@@ -222,7 +223,7 @@ async fn the_provider_filter_is_identical_through_both_doors() {
     );
 }
 
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 #[tokio::test]
 async fn session_text_is_identical_through_both_doors() {
     let f = fixture();
@@ -235,7 +236,7 @@ async fn session_text_is_identical_through_both_doors() {
     );
 }
 
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 async fn assert_unmatchable_query_is_rejected_through_both_doors(query: &str, fts: bool) {
     let f = fixture();
     let mut client = TestClient::from_router(due_recall::mcp::router(f.ctx()));
@@ -268,7 +269,7 @@ async fn assert_unmatchable_query_is_rejected_through_both_doors(query: &str, ft
     assert!(!due_recall::index::db_path(&f.paths).exists());
 }
 
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 #[tokio::test]
 async fn tokenless_terms_cannot_claim_absence_through_cli_or_mcp() {
     for query in ["->", "-", "...", "\"\"", "question ->", "\u{0345}"] {
@@ -276,7 +277,7 @@ async fn tokenless_terms_cannot_claim_absence_through_cli_or_mcp() {
     }
 }
 
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 #[tokio::test]
 async fn ambiguous_empty_fts_results_have_a_note_and_never_claim_absence_through_both_doors() {
     let f = fixture();
@@ -303,7 +304,7 @@ async fn ambiguous_empty_fts_results_have_a_note_and_never_claim_absence_through
     }
 }
 
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 #[tokio::test]
 async fn searchable_fts_filters_and_quoted_column_like_text_still_work_through_both_doors() {
     let f = fixture();
@@ -326,7 +327,7 @@ async fn searchable_fts_filters_and_quoted_column_like_text_still_work_through_b
     }
 }
 
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 #[tokio::test]
 async fn pua_tokens_and_ignored_empty_quotes_remain_searchable_through_both_doors() {
     let f = Fixture::new();
@@ -360,7 +361,7 @@ async fn pua_tokens_and_ignored_empty_quotes_remain_searchable_through_both_door
     }
 }
 
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 #[tokio::test]
 async fn fts_syntax_errors_preserve_sqlites_message_without_a_column_hint() {
     use due_recall::index::{Index, IndexError, SearchOpts, Visibility};
@@ -403,7 +404,7 @@ async fn fts_syntax_errors_preserve_sqlites_message_without_a_column_hint() {
     }
 }
 
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 #[tokio::test]
 async fn unquoted_tokenless_fts_words_cannot_prove_absence_through_cli_or_mcp() {
     let f = fixture();
@@ -430,7 +431,7 @@ async fn unquoted_tokenless_fts_words_cannot_prove_absence_through_cli_or_mcp() 
     }
 }
 
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 #[tokio::test]
 async fn ordinary_unquoted_fts_words_operators_and_prefixes_do_not_add_a_query_note() {
     let f = fixture();
@@ -477,7 +478,7 @@ fn invalid_since_is_an_invalid_query_before_index_refresh_through_cli() {
     assert!(!f.paths.home.join("index.db").exists());
 }
 
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 fn paging_fixture() -> Fixture {
     let f = Fixture::new();
     for n in 1..=4u32 {
@@ -499,7 +500,7 @@ fn paging_fixture() -> Fixture {
     f
 }
 
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 #[tokio::test]
 async fn a_later_list_page_is_identical_from_the_library_the_cli_and_the_mcp_tool() {
     let f = paging_fixture();
@@ -524,7 +525,7 @@ async fn a_later_list_page_is_identical_from_the_library_the_cli_and_the_mcp_too
     );
 }
 
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 #[tokio::test]
 async fn a_later_search_page_is_identical_from_the_library_the_cli_and_the_mcp_tool() {
     let f = paging_fixture();
@@ -560,7 +561,7 @@ async fn a_later_search_page_is_identical_from_the_library_the_cli_and_the_mcp_t
     );
 }
 
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 #[tokio::test]
 async fn the_archived_filter_is_identical_through_both_doors_for_list_and_search() {
     let f = paging_fixture();
@@ -615,7 +616,7 @@ async fn the_archived_filter_is_identical_through_both_doors_for_list_and_search
     }
 }
 
-#[cfg(feature = "recall-mcp-tests")]
+#[cfg(feature = "mcp-stdio")]
 #[tokio::test]
 async fn an_invalid_offset_is_refused_by_both_doors_with_a_readable_error() {
     let f = paging_fixture();

@@ -30,7 +30,26 @@ PROMPT
 
 `--provider codex` uses the same shared options. Omit model/effort to use native
 defaults. `-p TEXT` also reaches the provider through stdin, but exposes the text
-in Due's own argv. `--stdin` and `--prompt` cannot be combined.
+in Due's own argv. Use one of `--stdin`, `--prompt`, or `--editor`.
+
+On Unix, `--editor` uses `VISUAL`, then `EDITOR`, then `vi`, skipping empty
+or whitespace-only values. Shell arguments are supported. The editor uses
+the controlling terminal and runs in Due's working directory. `--cwd`
+applies to the provider. The request prompt supplies the initial text.
+Saving empty or whitespace-only text or exiting the editor with an error
+ends the run with exit 2. The editor handles terminal Ctrl-C.
+
+Due ignores SIGINT and SIGQUIT during editing. SIGTERM or SIGHUP sent to
+Due stops the editor, keeps its directory, and exits 130. After a nonempty
+edit, any unsuccessful run keeps `due-prompt.md` in its temporary directory
+and reports the path on stderr. The system may remove that directory.
+With `--trace=json`, the notice is a `prompt_saved` JSON line on stderr.
+Time spent in the editor is excluded from the provider timeout, result
+duration, and trace timing.
+
+```sh
+due run --provider codex --editor --output json > result.json
+```
 
 After completion, inspect the exit status, `result.status`, `result.error`, and
 the actual artifacts or diff. A successful worker report does not prove changes
@@ -72,7 +91,8 @@ JSON
 then prepares a plan without starting a provider. It does not verify login,
 model availability, native option support, effective permissions or the native
 schema subset. Plans omit prompts but can include native option values and
-schema content. Trace preparation and schema snapshots can still create files.
+schema content. With `--editor`, the editor opens before the plan reports the
+prompt byte count. Trace preparation and schema snapshots can still create files.
 
 ## Observe and choose a deadline
 

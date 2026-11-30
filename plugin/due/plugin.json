@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "due",
   "version": "0.2.1",
-  "description": "Delegate bounded coding assignments through Due, with one-shot runs or supervised resident Claude Code and Codex sessions.",
+  "description": "Delegate coding assignments, coordinate several workers, and recall past Claude Code and Codex sessions through Due.",
   "author": {
     "name": "Josh Rotenberg"
   },
@@ -11,7 +11,7 @@
       "interface": {
         "displayName": "Due",
         "shortDescription": "Delegate with Claude or Codex",
-        "longDescription": "Delegate bounded Claude Code or Codex assignments through the local Due CLI. Discover commands, examples and task-specific guides from the installed binary; choose one-shot or supervised workflows and independently verify the outcome.",
+        "longDescription": "Delegate bounded Claude Code or Codex assignments through the local Due CLI, coordinate larger orders, and search past sessions. Discover commands, examples and task-specific guides from the installed binary.",
         "developerName": "Josh Rotenberg",
         "category": "Developer Tools",
         "defaultPrompt": "Use Due to delegate a bounded task and verify the resulting changes."
