@@ -1,6 +1,14 @@
 #![cfg(all(feature = "resident", unix))]
 
-use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    ffi::CString,
+    fs,
+    io::Write,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 
 use due_core::{
     result::{ErrorKind as RunErrorKind, Status},
@@ -199,17 +207,19 @@ async fn exists(path: PathBuf) {
     .await
     .unwrap();
 }
+fn is_reaped(pid: i32) -> bool {
+    if unsafe { libc::kill(pid, 0) } == 0 {
+        return false;
+    }
+    assert_eq!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::ESRCH)
+    );
+    true
+}
 async fn reaped(pid: i32) {
     tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let gone = unsafe { libc::kill(pid, 0) } == -1;
-            if gone {
-                assert_eq!(
-                    std::io::Error::last_os_error().raw_os_error(),
-                    Some(libc::ESRCH)
-                );
-                break;
-            }
+        while !is_reaped(pid) {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
@@ -1189,33 +1199,39 @@ async fn native_exit_between_turns_rejects_followup_without_rewriting_a_complete
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cleanup_failure_remains_sticky_and_does_not_rewrite_a_successful_assignment() {
     let fixture = Fixture::new(Provider::Codex);
-    let path = fixture.directory.path().join("native");
-    let source = fs::read_to_string(&path).unwrap().replace(
-        "trap 'touch \"$DUE_SESSION_FIXTURE_DIR/exited\"' EXIT",
-        "trap 'touch \"$DUE_SESSION_FIXTURE_DIR/exited\"; exit 17' EXIT",
+    let path = fixture.directory.path().join("exit-after-turn");
+    let fifo_path = CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+    assert_eq!(
+        unsafe { libc::mkfifo(fifo_path.as_ptr(), 0o600) },
+        0,
+        "{}",
+        std::io::Error::last_os_error()
     );
-    fs::write(path, source).unwrap();
+    // Keep a read handle open so opening the writer never waits for the fixture.
+    let _reader = fs::File::options()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&path)
+        .unwrap();
+    let mut release_exit = fs::File::options().write(true).open(&path).unwrap();
     let engine = engine();
     let run = engine.spawn(fixture.assignment("first")).await.unwrap();
     let completed = finished(&engine, &run).await;
+    let result = completed.result.as_ref().unwrap();
+    assert!(matches!(result.status, Status::Succeeded));
+
+    // Let the provider exit on its own after the engine has recorded success.
+    writeln!(release_exit, "exit").unwrap();
+    reaped(fixture.pid()).await;
+
     let error = engine.shutdown().await.unwrap_err();
     assert_eq!(error.kind, ErrorKind::Settlement);
+    assert!(error.message.contains("exit code 17"), "{error:?}");
     assert_eq!(engine.shutdown().await.unwrap_err(), error);
-    assert!(matches!(
-        completed.result.as_ref().unwrap().status,
-        Status::Succeeded
-    ));
-    assert!(matches!(
-        engine
-            .inspect(&run)
-            .unwrap()
-            .result
-            .as_ref()
-            .unwrap()
-            .status,
-        Status::Succeeded
-    ));
-    reaped(fixture.pid()).await;
+    assert_eq!(
+        serde_json::to_value(engine.inspect(&run).unwrap()).unwrap(),
+        serde_json::to_value(completed).unwrap()
+    );
 }
 
 #[tokio::test]
@@ -1377,7 +1393,7 @@ async fn shutdown_closes_idle_siblings_when_startup_is_stuck() {
     exists(fixture.directory.path().join("open-waiting")).await;
     let pending = engine.shutdown().await;
     let snapshot = engine.inspect(&run).unwrap();
-    let idle_exited = idle.directory.path().join("exited").is_file();
+    let idle_reaped = is_reaped(idle.pid());
     let mut reader = engine.subscribe(&idle_snapshot.session, 0).unwrap();
     let idle_closed = reader.read_available(256).unwrap().closed;
     // Always release the fixture before assertions so even a failure can settle.
@@ -1393,7 +1409,7 @@ async fn shutdown_closes_idle_siblings_when_startup_is_stuck() {
     reaped(fixture.pid()).await;
     reaped(idle.pid()).await;
     assert!(
-        idle_exited,
+        idle_reaped,
         "stalled startup prevented idle sibling cleanup"
     );
     assert!(idle_closed, "idle sibling's journal did not close");
