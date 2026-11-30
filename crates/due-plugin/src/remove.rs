@@ -12,7 +12,7 @@ use serde::Serialize;
 use super::{
     Action, HOST_TIMEOUT, HookPlan, Host, HostCommand, InstallLock, MARKER, MARKETPLACE, Metadata,
     PLUGIN_ID, Plan, ResolvedHost, Result, Selection, Step, acquire_lock, directory, installed,
-    list_plugins, missing_bundle_files, package_paths, registered, resolve_hosts, run_host,
+    list_plugins, managed_paths, missing_bundle_files, registered, resolve_hosts, run_host,
     unavailable, validate_tree, write_metadata,
 };
 
@@ -147,7 +147,7 @@ fn plan(args: &UninstallOptions) -> Result<(Plan, Package, Vec<ResolvedHost>)> {
     match validate_tree(&root, false) {
         Err(error) => plan.issues.push(error),
         Ok(Some(metadata)) => {
-            plan.files = package_paths(&root, metadata.bundle)
+            plan.files = managed_paths(&root, metadata.bundle)
                 .filter(|path| path.exists())
                 .collect();
             if args.host != Host::Claude {
@@ -257,7 +257,7 @@ fn remove_package(
     let metadata = validate_tree(root, lock.is_some())?
         .ok_or_else(|| "managed package disappeared during removal".to_owned())?;
     let marker = root.join(MARKER);
-    let files: Vec<PathBuf> = package_paths(root, metadata.bundle)
+    let files: Vec<PathBuf> = managed_paths(root, metadata.bundle)
         .filter(|path| path != &marker)
         .collect();
     for path in &files {

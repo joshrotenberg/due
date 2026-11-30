@@ -9,7 +9,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Result, absolute, json_bytes, resolved};
+use super::{Result, codex_file, json_bytes, resolved};
 
 const EVENT: &str = "SessionStart";
 
@@ -75,18 +75,6 @@ pub(super) enum HookStatus {
     Absent,
     Managed,
     Unmanaged,
-}
-
-fn path() -> Result<PathBuf> {
-    let home = std::env::var_os("CODEX_HOME")
-        .filter(|home| !home.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::home_dir().map(|home| home.join(".codex")))
-        .ok_or_else(|| "cannot resolve Codex home; set CODEX_HOME".to_owned())?;
-    // Resolve directory aliases but leave hooks.json itself subject to the
-    // regular-file check, including when it is a dangling symlink.
-    let file = absolute(&home.join("hooks.json"))?;
-    Ok(resolved(file.parent().expect("validated absolute path")).join("hooks.json"))
 }
 
 fn read(path: &Path) -> Result<Option<HookFile>> {
@@ -226,7 +214,7 @@ impl HookRecord {
 }
 
 pub(super) fn inspect(record: Option<&HookRecord>, binary: Option<&Path>) -> Result<HookStatus> {
-    let path = path()?;
+    let path = codex_file("hooks.json")?;
     if let Some(record) = record {
         record.check_path(&path)?;
     }
@@ -260,7 +248,7 @@ impl HookPlan {
                 after: None,
             });
         }
-        Self::prepare_at(root, previous, desired, path()?)
+        Self::prepare_at(root, previous, desired, codex_file("hooks.json")?)
     }
 
     pub(super) fn prepare_at(

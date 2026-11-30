@@ -6,7 +6,7 @@ mod remove;
 
 pub use hooks::HookChange;
 use hooks::{HookPlan, HookRecord, session_start};
-pub use inspect::{HostStatus, PackageStatus, StatusOptions, StatusReport, status};
+pub use inspect::{CodexMcpConfig, HostStatus, PackageStatus, StatusOptions, StatusReport, status};
 pub use remove::{DirectoryOutcome, HostRemoval, UninstallOptions, UninstallReport, uninstall};
 
 use std::{
@@ -27,6 +27,8 @@ const LOCK: &str = ".due-init.lock";
 const MARKETPLACE: &str = "due-local";
 const PLUGIN_ID: &str = "due@due-local";
 const MANIFEST: &str = include_str!("../../../plugin/due/plugin.json");
+const LEGACY_MANIFEST: &str = "plugin/due/plugin.json";
+const CODEX_MANIFEST: &str = "plugin/due/.codex-plugin/plugin.json";
 const MCP_CONFIG: &str = "plugin/due/.mcp.json";
 const CLAUDE_HOOKS: &str = "plugin/due/hooks/hooks.json";
 const SKILL: &[u8] = include_bytes!("../../../plugin/due/skills/delegate/SKILL.md");
@@ -111,7 +113,7 @@ pub struct Plan {
     binary: Option<PathBuf>,
     /// Files the plan writes, or removes for an uninstall.
     pub files: Vec<PathBuf>,
-    /// Optional package files dropped by an install.
+    /// Obsolete package files removed by an install.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub files_removed: Vec<PathBuf>,
     /// Managed package marker rewritten when an uninstall keeps the package.
@@ -340,7 +342,6 @@ fn package(options: BundleOptions, binary: &Path) -> Vec<(&'static str, Vec<u8>)
     codex["skills"] = json!("./skills/");
     codex["interface"] = portable["extensions"]["com.openai"]["interface"].clone();
     let mut files = vec![
-        ("plugin/due/plugin.json", MANIFEST.as_bytes().to_vec()),
         (
             "plugin/due/README.md",
             include_bytes!("../../../plugin/due/README.md").to_vec(),
@@ -355,7 +356,7 @@ fn package(options: BundleOptions, binary: &Path) -> Vec<(&'static str, Vec<u8>)
             include_bytes!("../../../plugin/due/skills/recall/SKILL.md").to_vec(),
         ),
         ("plugin/due/.claude-plugin/plugin.json", json_bytes(&native)),
-        ("plugin/due/.codex-plugin/plugin.json", json_bytes(&codex)),
+        (CODEX_MANIFEST, json_bytes(&codex)),
         (
             ".agents/plugins/marketplace.json",
             json_bytes(&json!({
@@ -398,6 +399,11 @@ fn package_paths(root: &Path, options: BundleOptions) -> impl Iterator<Item = Pa
         .chain([root.join(MARKER)])
 }
 
+// Earlier installations also owned the portable manifest at the plugin root.
+fn managed_paths(root: &Path, options: BundleOptions) -> impl Iterator<Item = PathBuf> + '_ {
+    package_paths(root, options).chain([root.join(LEGACY_MANIFEST)])
+}
+
 fn absolute(path: &Path) -> Result<PathBuf> {
     let joined = if path.is_absolute() {
         path.to_owned()
@@ -422,6 +428,17 @@ fn absolute(path: &Path) -> Result<PathBuf> {
         return Err("install directory must be a non-root UTF-8 path".into());
     }
     Ok(normalized)
+}
+
+fn codex_file(name: &str) -> Result<PathBuf> {
+    let home = std::env::var_os("CODEX_HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::home_dir().map(|home| home.join(".codex")))
+        .ok_or_else(|| "cannot resolve Codex home; set CODEX_HOME".to_owned())?;
+    // Resolve directory aliases while preserving the final component for hook ownership checks.
+    let file = absolute(&home.join(name))?;
+    Ok(resolved(file.parent().expect("validated absolute path")).join(name))
 }
 
 fn directory(install_dir: Option<&Path>) -> Result<PathBuf> {
@@ -476,7 +493,7 @@ fn validate_tree(root: &Path, locked: bool) -> Result<Option<Metadata>> {
         return Ok(None);
     }
     let metadata = read_metadata(root)?;
-    let allowed: Vec<_> = package_paths(root, metadata.bundle)
+    let allowed: Vec<_> = managed_paths(root, metadata.bundle)
         .chain([root.join(LOCK)])
         .collect();
     validate_entries(root, &allowed)?;
@@ -526,6 +543,7 @@ fn write_metadata(root: &Path, metadata: &mut Metadata) -> Result<()> {
 fn obsolete_files(root: &Path, old: BundleOptions, new: BundleOptions) -> Vec<PathBuf> {
     old.files()
         .filter(|name| !new.files().any(|keep| keep == *name))
+        .chain([LEGACY_MANIFEST])
         .map(|name| root.join(name))
         .filter(|path| path.exists())
         .collect()
@@ -1213,10 +1231,9 @@ mod tests {
         );
     }
 
-    /// Every file under `plugin/due` must be in the package list, with the
-    /// same bytes, so a new asset cannot be left out of the managed install.
+    /// Source assets other than the input manifest ship byte for byte.
     #[test]
-    fn package_lists_every_source_plugin_file() {
+    fn package_copies_source_assets_and_replaces_the_portable_manifest() {
         fn walk(dir: &Path, root: &Path, found: &mut Vec<(String, Vec<u8>)>) {
             for entry in fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();
@@ -1236,6 +1253,7 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin/due");
         let mut source = Vec::new();
         walk(&root, &root, &mut source);
+        source.retain(|(path, _)| path != LEGACY_MANIFEST);
         source.sort();
         // The native manifests are generated from `plugin.json` at install time.
         let generated = [

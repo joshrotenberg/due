@@ -8,7 +8,8 @@ use std::{
 
 use clap::{Args, Subcommand, ValueEnum};
 use due_plugin::{
-    InstallOptions, Plan, Report, StatusOptions, StatusReport, UninstallOptions, UninstallReport,
+    CodexMcpConfig, InstallOptions, Plan, Report, StatusOptions, StatusReport, UninstallOptions,
+    UninstallReport,
 };
 use serde::Serialize;
 
@@ -280,6 +281,21 @@ async fn install(args: InstallArgs) -> ExitCode {
                 step.command.host, step.error, step.stdout, step.stderr
             )?;
         }
+        if matches!(report.status, "installed" | "planned") && !matches!(target.host, Host::Claude)
+        {
+            if args.mcp {
+                writeln!(
+                    out,
+                    "A [mcp_servers.due] entry in Codex config.toml takes precedence over the plugin server."
+                )?;
+            }
+            if args.hook {
+                writeln!(
+                    out,
+                    "Trust the new or changed hook with /hooks in Codex before it runs."
+                )?;
+            }
+        }
         writeln!(
             out,
             "Matching marketplace registrations are kept; existing Claude user plugins are updated.\nKeep due on PATH. Reload plugins or start a fresh host session after applying setup."
@@ -391,6 +407,26 @@ async fn status(args: StatusArgs) -> ExitCode {
                     (None, _) => "unknown",
                 }
             )?;
+            if let Some(config) = host.mcp_config {
+                let detail = match config {
+                    CodexMcpConfig::OverridesPlugin => {
+                        "[mcp_servers.due] in Codex config.toml takes precedence over the plugin server."
+                    }
+                    CodexMcpConfig::Invalid => {
+                        "Could not parse Codex config.toml to check for an MCP override."
+                    }
+                    CodexMcpConfig::Unreadable => {
+                        "Could not read Codex config.toml to check for an MCP override."
+                    }
+                };
+                writeln!(out, "  {detail}")?;
+            }
+            if host.hook_trust.is_some() {
+                writeln!(
+                    out,
+                    "  Codex runs this hook only after you trust it with /hooks. Due does not read hook trust."
+                )?;
+            }
             if let Some(error) = &host.hook_error {
                 writeln!(out, "  {error}")?;
             }

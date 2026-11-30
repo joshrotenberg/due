@@ -28,6 +28,9 @@ the `run` tool. With Recall built in, the Recall tools can read every available
 session on the machine. Add `--hook` to give Recall the current session ID.
 That writes `hooks/hooks.json` to the Claude plugin and adds a SessionStart
 group under `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`) for Codex.
+A `[mcp_servers.due]` table in Codex's `config.toml` takes precedence over
+the plugin server. Trust a new or changed hook with `/hooks` in Codex before
+it runs. Due does not read hook trust.
 The options require `mcp-stdio` and `recall`, respectively. Repeat setup with
 only the options you want to keep, or run `due plugin uninstall` to remove
 the plugin and its integrations.

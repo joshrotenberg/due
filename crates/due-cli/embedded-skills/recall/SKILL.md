@@ -24,6 +24,9 @@ that gives Recall the current session ID. Claude loads the plugin's
 absolute Due executable with `mcp` in its starting directory. That directory
 bounds the `run` tool. The Recall tools can read every available session on
 the machine. `--hook` requires `recall` and `--mcp` requires `mcp-stdio`.
+A `[mcp_servers.due]` table in Codex's `config.toml` takes precedence over
+the plugin server. Trust a new or changed hook with `/hooks` in Codex before
+it runs. Due does not read hook trust.
 Repeat setup with only the options you want to keep, or use
 `due plugin uninstall` to remove the plugin and its integrations.
 

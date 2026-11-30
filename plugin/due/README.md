@@ -11,7 +11,8 @@ in the package and reference it from both host manifests. It launches the
 absolute Due executable with `mcp`, using the directory where the host starts
 it. That directory bounds the `run` tool. With Recall built in, the Recall
 tools can read every available Claude Code and Codex session on the machine.
-See `due skills show mcp` for tool details and named profiles.
+A `[mcp_servers.due]` table in Codex's `config.toml` takes precedence over
+the plugin server. See `due skills show mcp` for tool details and named profiles.
 
 CLI delegation needs `due` on PATH. The machine running the worker needs an
 installed and authenticated provider CLI. Installation starts no model work.
@@ -32,7 +33,8 @@ Use `due plugin install --dry-run`, then `due plugin install` to install for
 both hosts, or select `--host claude` or `--host codex`. Reload plugins or start
 a fresh host session after installation. Add `--hook` to install the five-second
 Recall SessionStart hook in the Claude package's `hooks/hooks.json` and in
-Codex's `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`). `--mcp`
+Codex's `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`). Trust a new
+or changed hook with `/hooks` in Codex before it runs. `--mcp`
 requires `mcp-stdio` and `--hook` requires `recall`. Repeat setup with the
 options you want to keep, or run `due plugin uninstall` to remove the plugin
 and its integrations. `due plugin status` reports both options per host.

@@ -1,4 +1,4 @@
-//! Offline checks for the source distribution and its skills-only plugin.
+//! Offline checks for the source distribution and its skills-only source plugin.
 use serde_json::Value;
 use std::{
     fs,
@@ -111,7 +111,7 @@ fn plugin_identity_version_and_entry_skill_match_the_source_package() {
 }
 
 #[test]
-fn local_marketplace_resolves_the_real_contained_plugin() {
+fn development_marketplace_resolves_the_source_plugin_manifest() {
     let root = root();
     let marketplace = json(&root, ".agents/plugins/marketplace.json");
     assert_eq!(marketplace["name"], "due-dev");
@@ -196,6 +196,7 @@ fn source_distribution_has_its_docs_contracts_and_no_plugin_services() {
         "docs/book.toml",
         "docs/src/SUMMARY.md",
         "docs/src/install.md",
+        "docs/src/plugin.md",
         "docs/src/run/index.md",
         "docs/src/dogfooding.md",
         "docs/src/mcp/rpc.md",

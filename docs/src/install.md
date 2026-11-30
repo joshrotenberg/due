@@ -130,8 +130,8 @@ the symlink and restore the saved executable or use the regular Cargo install.
 
 ## Install the bundled plugin
 
-The binary embeds the portable manifest, host compatibility manifests, and the
-delegate, work-loop and recall skills through the
+The binary embeds shared manifest fields and the delegate, work-loop and
+recall skills. It generates the native plugin manifests through the
 [`due-plugin` library](https://github.com/joshrotenberg/due/blob/main/crates/due-plugin/README.md). Once `due` is on PATH,
 run from any directory:
 
@@ -211,8 +211,10 @@ Codex removal matches the exact recorded group. Due deletes an empty
 configuration it already contained.
 
 Setup registers the package. With `--mcp`, the host starts the server when it
-loads the plugin. With `--hook`, each selected host runs
-`due recall hook session-start` at each session start.
+loads the plugin. In Codex, a `[mcp_servers.due]` table in
+`$CODEX_HOME/config.toml` takes precedence over the plugin server. With
+`--hook`, Codex asks you to trust a new or changed hook with `/hooks` before
+it runs. Due reports whether the hook is installed and does not read trust.
 Native registration commands have a 30-second deadline and a
 64-KiB limit per output stream. Argument vectors are passed directly, without a
 shell. Native output received before cancellation or timeout is retained in the failed
