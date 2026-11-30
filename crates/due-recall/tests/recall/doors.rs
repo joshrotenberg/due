@@ -33,6 +33,40 @@ fn fixture() -> Fixture {
     f
 }
 
+#[test]
+fn find_reads_older_codex_index_rows_without_a_saved_fork_boundary() {
+    let f = Fixture::new();
+    f.codex(
+        ID_B,
+        &[
+            codex_meta("/w", json!("cli")),
+            json!({"type": "event_msg", "timestamp": "2026-10-07T12:00:00Z",
+                "payload": {"type": "task_started"}}),
+            json!({"type": "response_item", "timestamp": "2026-10-07T12:00:01Z",
+                "payload": {"type": "message", "role": "user",
+                "content": [{"type": "input_text", "text": "oldrowneedle"}]}}),
+        ],
+        10,
+    );
+    let ctx = f.ctx();
+    sessions::reindex(&ctx, false).unwrap();
+    rusqlite::Connection::open(due_recall::index::db_path(&f.paths))
+        .unwrap()
+        .execute("UPDATE sessions SET codex_inherited_end = NULL", [])
+        .unwrap();
+
+    let result = sessions::find(
+        &ctx,
+        &due_recall::index::SearchOpts {
+            query: "oldrowneedle".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(result.hits[0].turns_total, Some(1));
+    assert_eq!(result.hits[0].matches[0].turn, Some(1));
+}
+
 #[cfg(feature = "mcp")]
 #[tokio::test]
 async fn an_unknown_session_is_a_readable_tool_error_not_a_protocol_failure() {
@@ -102,7 +136,7 @@ async fn the_server_offers_only_tools_that_read() {
         .map(|t| t["name"].as_str().unwrap().to_string())
         .collect();
     names.sort();
-    assert_eq!(names, vec!["search", "sessions"]);
+    assert_eq!(names, vec!["find", "search", "sessions"]);
 }
 
 #[test]

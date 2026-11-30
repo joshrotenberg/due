@@ -1,6 +1,7 @@
 #[path = "../../../due-recall/tests/recall/common/mod.rs"]
 mod common;
 mod doors;
+mod find;
 mod hook;
 #[cfg(feature = "mcp-stdio")]
 mod live;

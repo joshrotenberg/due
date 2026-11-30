@@ -107,12 +107,9 @@ mod enabled {
     async fn recall_tools_and_resources_match_the_cli_and_redact_history() {
         let f = Fixture::new();
         let secret = "sk-ant-fake-abcdefghijklmnopqrstuvwxyz";
-        f.claude(
-            "-elsewhere",
-            ID_A,
-            &[claude_user("/elsewhere", &format!("needle {secret}"))],
-            20,
-        );
+        let mut prompt = claude_user("/elsewhere", &format!("needle {secret}"));
+        prompt["timestamp"] = json!("2026-10-07T12:00:00.000Z");
+        f.claude("-elsewhere", ID_A, &[prompt], 20);
         f.codex(
             ID_B,
             &[
@@ -130,14 +127,23 @@ mod enabled {
             "expected_revision",
             "[redacted:<kind>]",
             "historical data",
+            "session_last",
+            "as id",
+            "as turn",
         ] {
             assert!(instructions.contains(expected), "{instructions}");
         }
 
+        assert!(!instructions.contains("due session last"));
+
         let listed = peer.call("tools/list", json!({})).await;
         let names = tool_names(&listed);
         assert!(!names.contains(&"search") && !names.contains(&"sessions"));
-        for (name, required) in [("recall_search", "query"), ("recall_sessions", "action")] {
+        for (name, required) in [
+            ("recall_search", "query"),
+            ("recall_find", "query"),
+            ("recall_sessions", "action"),
+        ] {
             let tool = listed["tools"]
                 .as_array()
                 .unwrap()
@@ -146,7 +152,19 @@ mod enabled {
                 .unwrap();
             assert_eq!(tool["inputSchema"]["type"], "object");
             assert_eq!(tool["inputSchema"]["required"], json!([required]));
-            assert!(tool["description"].as_str().unwrap().contains(name));
+            let description = tool["description"].as_str().unwrap();
+            assert!(description.contains(name));
+            if name == "recall_find" {
+                for phrase in [
+                    "session_last",
+                    "id and turn",
+                    "within a time budget",
+                    "returned session file",
+                ] {
+                    assert!(description.contains(phrase), "{description}");
+                }
+                assert!(!description.contains("due session last"));
+            }
         }
 
         for (command, input) in [
@@ -179,6 +197,25 @@ mod enabled {
             without_refresh_timing(search),
             without_refresh_timing(cli(&f, &["search", "needle"]).await)
         );
+
+        let find = peer.tool("recall_find", json!({"query":"needle"})).await;
+        assert_eq!(find["sessions_matched"], 2, "{find}");
+        let hit = find["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|hit| hit["session_id"] == ID_A)
+            .unwrap();
+        assert_eq!(hit["turns_total"], 1);
+        assert_eq!(hit["matches"][0]["turn"], 1);
+        assert!(find.to_string().contains("[redacted:"));
+        assert!(!find.to_string().contains(secret));
+        assert_eq!(
+            without_refresh_timing(find),
+            without_refresh_timing(cli(&f, &["find", "needle"]).await)
+        );
+        let raw = cli(&f, &["find", "needle", "--no-redact"]).await;
+        assert!(raw.to_string().contains(secret));
 
         let resources = peer.call("resources/templates/list", json!({})).await;
         for template in resources["resourceTemplates"].as_array().unwrap() {
@@ -249,6 +286,7 @@ mod enabled {
             peer.initialize().await;
             for (name, arguments) in [
                 ("recall_search", json!({"query":"needle"})),
+                ("recall_find", json!({"query":"needle"})),
                 ("recall_sessions", json!({"action":"list"})),
             ] {
                 let error = peer
@@ -421,25 +459,25 @@ mod enabled {
         lock
     }
 
-    async fn start_locked_search(peer: &mut Peer) -> u64 {
+    async fn start_recall_query(peer: &mut Peer, name: &str, marker: &str) -> u64 {
         let mut stderr = BufReader::new(peer.child.stderr.take().unwrap()).lines();
         peer.initialize().await;
         let pending = peer
             .request(
                 "tools/call",
-                json!({"name":"recall_search","arguments":{"query":"needle"}}),
+                json!({"name":name,"arguments":{"query":"needle"}}),
             )
             .await;
         timeout(DEADLINE, async {
             while let Some(line) = stderr.next_line().await.unwrap() {
-                if line.contains("waiting for recall index lock") {
+                if line.contains(marker) {
                     return;
                 }
             }
-            panic!("server exited before the search reached the SQLite lock");
+            panic!("server exited before {name} logged {marker}");
         })
         .await
-        .expect("recall search did not wait for the index lock");
+        .unwrap_or_else(|_| panic!("{name} never logged {marker}"));
         // Drain the remaining diagnostics independently of the transport.
         tokio::spawn(
             async move { while stderr.next_line().await.is_ok_and(|line| line.is_some()) {} },
@@ -455,14 +493,24 @@ mod enabled {
             .stderr(Stdio::piped());
     }
 
+    const RECALL_QUERIES: [&str; 2] = ["recall_search", "recall_find"];
+    const LOCK_MARKER: &str = "waiting for recall index lock";
+    const PLACEMENT_MARKER: &str = "reading turn starts for find";
+
     #[tokio::test]
     async fn recall_capacity_stays_bounded_through_cancellation_and_does_not_block_run() {
+        for name in RECALL_QUERIES {
+            assert_capacity_while_recall_is_locked(name).await;
+        }
+    }
+
+    async fn assert_capacity_while_recall_is_locked(name: &str) {
         let f = Fixture::new();
         let mut lock = lock_index(&f).await;
         let mut peer = oneshot_peer_with(f.dir.path(), "claude", "success", |command| {
             lock_test_roots(command, &f);
         });
-        let pending = start_locked_search(&mut peer).await;
+        let pending = start_recall_query(&mut peer, name, LOCK_MARKER).await;
 
         // Task admission acknowledges run without waiting for its provider to finish.
         let run = peer
@@ -504,13 +552,23 @@ mod enabled {
         peer.cancel(pending).await;
         // An invalid query can take the slot without needing the still-locked database.
         // The writer stays locked until after this assertion, so timeout cannot free the slot.
+        assert_recall_slot_released(&mut peer, pending, name).await;
+        assert!(lock.try_wait().unwrap().is_none());
+        drop(lock.stdin.take());
+        assert!(lock.wait().await.unwrap().success());
+
+        let result = task_result(&mut peer, task_id).await;
+        assert_eq!(
+            result["structuredContent"]["status"], "succeeded",
+            "{result}"
+        );
+    }
+
+    async fn assert_recall_slot_released(peer: &mut Peer, pending: u64, name: &str) {
         timeout(Duration::from_secs(2), async {
             loop {
                 let id = peer
-                    .request(
-                        "tools/call",
-                        json!({"name":"recall_search","arguments":{"query":""}}),
-                    )
+                    .request("tools/call", json!({"name":name,"arguments":{"query":""}}))
                     .await;
                 let result = loop {
                     let response = peer.receive().await;
@@ -532,43 +590,82 @@ mod enabled {
             }
         })
         .await
-        .expect("cancelled search did not release the recall slot");
-        assert!(lock.try_wait().unwrap().is_none());
-        drop(lock.stdin.take());
-        assert!(lock.wait().await.unwrap().success());
+        .expect("cancelled query did not release the recall slot");
+    }
 
-        let result = task_result(&mut peer, task_id).await;
-        assert_eq!(
-            result["structuredContent"]["status"], "succeeded",
-            "{result}"
-        );
+    async fn stop_peer(mut peer: Peer, disconnect: bool) {
+        let child = if disconnect {
+            drop(peer.input);
+            &mut peer.child
+        } else {
+            let pid = peer.child.id().unwrap();
+            assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGTERM) }, 0);
+            &mut peer.child
+        };
+        let exit = timeout(Duration::from_secs(2), child.wait())
+            .await
+            .expect("server did not exit while recall was busy")
+            .unwrap();
+        assert!(exit.success(), "{exit:?}");
     }
 
     #[tokio::test]
-    async fn shutdown_stops_a_recall_search_waiting_on_sqlite() {
-        for disconnect in [false, true] {
-            let f = Fixture::new();
-            let mut lock = lock_index(&f).await;
-            let mut peer =
-                Peer::start_with(f.dir.path(), None, |command| lock_test_roots(command, &f));
-            start_locked_search(&mut peer).await;
+    async fn shutdown_stops_a_recall_query_waiting_on_sqlite() {
+        for name in RECALL_QUERIES {
+            for disconnect in [false, true] {
+                let f = Fixture::new();
+                let mut lock = lock_index(&f).await;
+                let mut peer =
+                    Peer::start_with(f.dir.path(), None, |command| lock_test_roots(command, &f));
+                start_recall_query(&mut peer, name, LOCK_MARKER).await;
+                stop_peer(peer, disconnect).await;
+                assert!(lock.try_wait().unwrap().is_none());
+                drop(lock.stdin.take());
+                assert!(lock.wait().await.unwrap().success());
+            }
+        }
+    }
 
-            let child = if disconnect {
-                drop(peer.input);
-                &mut peer.child
-            } else {
-                let pid = peer.child.id().unwrap();
-                assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGTERM) }, 0);
-                &mut peer.child
-            };
-            let exit = timeout(Duration::from_secs(2), child.wait())
-                .await
-                .expect("server did not exit while the writer held the lock")
-                .unwrap();
-            assert!(exit.success(), "{exit:?}");
-            assert!(lock.try_wait().unwrap().is_none());
-            drop(lock.stdin.take());
-            assert!(lock.wait().await.unwrap().success());
+    async fn placement_fixture() -> Fixture {
+        use std::io::Write;
+        let f = Fixture::new();
+        let path = f.claude("-work", ID_A, &[claude_user("/work", "needle")], 20);
+        let mut tail = fs::OpenOptions::new().append(true).open(path).unwrap();
+        // The projection has to consume this omitted run before returning another record.
+        let lines = b"{\"type\":\"progress\"}\n".repeat(400_000);
+        tail.write_all(&lines).unwrap();
+        cli(&f, &["index"]).await;
+        f
+    }
+
+    fn placement_peer(f: &Fixture, work: &Path) -> Peer {
+        Peer::start_with(work, None, |command| {
+            recall_roots(command, f);
+            command
+                .env("DUE_RECALL_LOG", "due_recall::find=debug")
+                .env("DUE_RECALL_FIND_BUDGET_MS", "120000")
+                .stderr(Stdio::piped());
+        })
+    }
+
+    #[tokio::test]
+    async fn cancelling_find_during_placement_releases_the_recall_slot() {
+        let f = placement_fixture().await;
+        let work = tempfile::tempdir().unwrap();
+        let mut peer = placement_peer(&f, work.path());
+        let pending = start_recall_query(&mut peer, "recall_find", PLACEMENT_MARKER).await;
+        peer.cancel(pending).await;
+        assert_recall_slot_released(&mut peer, pending, "recall_search").await;
+    }
+
+    #[tokio::test]
+    async fn shutdown_stops_find_during_placement() {
+        let f = placement_fixture().await;
+        for disconnect in [false, true] {
+            let work = tempfile::tempdir().unwrap();
+            let mut peer = placement_peer(&f, work.path());
+            start_recall_query(&mut peer, "recall_find", PLACEMENT_MARKER).await;
+            stop_peer(peer, disconnect).await;
         }
     }
 }
