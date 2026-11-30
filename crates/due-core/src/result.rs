@@ -71,6 +71,8 @@ pub struct RunResult {
     pub net_note: Option<&'static str>,
     /// Environment changes recorded for the provider launch.
     pub env: Option<InvocationEnv>,
+    /// Claude settings files considered for deny rule carryover.
+    pub deny_files: Vec<DenyFile>,
     /// Bounded execution diagnostics.
     pub diagnostics: String,
 }
@@ -191,7 +193,8 @@ impl Serialize for RunResult {
             + usize::from(self.invocation.is_some())
             + 2 * usize::from(self.access.is_some())
             + usize::from(self.net_note.is_some())
-            + usize::from(self.env.is_some());
+            + usize::from(self.env.is_some())
+            + usize::from(!self.deny_files.is_empty());
         let mut fields = serializer.serialize_struct("RunResult", count)?;
         fields.serialize_field("schema_version", &self.schema_version)?;
         if let Some(run_id) = &self.run_id {
@@ -235,6 +238,9 @@ impl Serialize for RunResult {
         }
         if let Some(env) = &self.env {
             fields.serialize_field("env", env)?;
+        }
+        if !self.deny_files.is_empty() {
+            fields.serialize_field("deny_files", &self.deny_files)?;
         }
         fields.end()
     }
@@ -304,6 +310,61 @@ pub struct Usage {
     pub reasoning_output_tokens: Option<u64>,
     /// Only the provider's explicit total; do not guess overlapping bucket totals.
     pub total_tokens: Option<u64>,
+}
+
+/// A settings file inspected for a Claude access policy.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum DenyFile {
+    /// A checked settings file contributed this many deny entries.
+    Applied {
+        /// Source of the rules.
+        path: PathBuf,
+        /// Number of deny entries in the file.
+        count: usize,
+    },
+    /// Due skipped the file before reading it.
+    Skipped {
+        /// Settings file that was skipped.
+        path: PathBuf,
+        /// Reason the guard rejected the file.
+        reason: DenySkipReason,
+    },
+}
+
+impl fmt::Display for DenyFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Applied { path, count } => write!(f, "deny rules from {path:?}: {count}"),
+            Self::Skipped { path, reason } => {
+                write!(f, "skipped deny rules from {path:?}: {reason}")
+            }
+        }
+    }
+}
+
+/// Why Due skipped a Claude settings source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum DenySkipReason {
+    /// The file or settings directory is a symbolic link.
+    Symlink,
+    /// The owner is outside the trusted identities for this source.
+    ForeignOwner,
+    /// Group or other users can write administrator policy.
+    GroupOrWorldWritable,
+}
+
+impl fmt::Display for DenySkipReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Symlink => "symlink",
+            Self::ForeignOwner => "foreign_owner",
+            Self::GroupOrWorldWritable => "group_or_world_writable",
+        })
+    }
 }
 
 /// Environment changes for a provider launch.
@@ -505,6 +566,7 @@ impl RunResult {
             net: false,
             net_note: None,
             env: None,
+            deny_files: Vec::new(),
             diagnostics: String::new(),
         }
     }

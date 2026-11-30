@@ -1,5 +1,6 @@
 [package]
 name = "due-cli"
+default-run = "due"
 version = "0.2.1"
 edition.workspace = true
 rust-version.workspace = true
@@ -15,6 +16,16 @@ dist = true
 [[bin]]
 name = "due"
 path = "src/main.rs"
+
+# Integration tests launch the same CLI with an injected policy path. The
+# production executable always takes its managed settings from the platform.
+[[bin]]
+name = "due-test-cli"
+path = "tests/fixtures/test_cli.rs"
+required-features = ["due-core/cli-test-fixture"]
+test = false
+bench = false
+doc = false
 
 [lib]
 name = "due"
@@ -51,6 +62,7 @@ tracing-subscriber = { workspace = true, features = ["registry"] }
 uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
+due-core = { workspace = true, features = ["cli-test-fixture"] }
 shlex.workspace = true
 tempfile.workspace = true
 toml.workspace = true

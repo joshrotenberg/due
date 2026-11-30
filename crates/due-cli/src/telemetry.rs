@@ -498,7 +498,7 @@ fn human_record(record: &str) -> String {
     };
     if matches!(
         value["event"].as_str(),
-        Some("network_enabled" | "env_warning")
+        Some("network_enabled" | "env_warning" | "settings_warning")
     ) {
         // The launch path writes the plain notice directly.
         return String::new();
@@ -581,6 +581,20 @@ impl RunObserver for Progress {
 
     fn environment(&self, env: &InvocationEnv) {
         self.environment_warnings(env, true);
+    }
+
+    fn deny_files(&self, files: &[due_core::result::DenyFile]) {
+        for file in files {
+            if matches!(file, due_core::result::DenyFile::Skipped { .. }) {
+                let message = format!("due: warning: {file}");
+                self.emit("settings_warning", false, |_, fields| {
+                    fields.insert("message".into(), json!(message));
+                });
+                if self.text_warnings {
+                    let _ = writeln!(io::stderr().lock(), "{message}");
+                }
+            }
+        }
     }
 
     fn network_enabled(&self) {

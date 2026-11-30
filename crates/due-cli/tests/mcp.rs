@@ -50,13 +50,24 @@ impl Peer {
         catalog: Option<&Path>,
         configure: impl FnOnce(&mut Command),
     ) -> Self {
+        Self::start_binary(due_binary(), root, catalog, configure)
+    }
+
+    fn start_binary(
+        binary: PathBuf,
+        root: &Path,
+        catalog: Option<&Path>,
+        configure: impl FnOnce(&mut Command),
+    ) -> Self {
         let cwd = root.join("worker-cwd");
         fs::create_dir(&cwd).unwrap();
-        let mut command = Command::new(due_binary());
+        let mut command = Command::new(binary);
         command
             .args(["mcp", "--cwd"])
             .arg(&cwd)
             .current_dir(root)
+            .env("HOME", root)
+            .env_remove("CLAUDE_CONFIG_DIR")
             .env("DUE_MCP_CLAUDE_BINARY", fake_provider(&root.join("claude")))
             .env("DUE_MCP_CODEX_BINARY", fake_provider(&root.join("codex")))
             .stdin(Stdio::piped())
@@ -66,6 +77,10 @@ impl Peer {
             command.arg("--profiles").arg(path);
         }
         configure(&mut command);
+        command.env(
+            "DUE_TEST_MANAGED_SETTINGS",
+            root.join("managed-settings.json"),
+        );
         let mut child = command.spawn().unwrap();
         Self {
             input: child.stdin.take().unwrap(),
@@ -275,7 +290,12 @@ exec /bin/sh "$DUE_MCP_FIXTURE_DIR/native" "$@"
     )
     .unwrap();
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
-    Peer::start_with(root, None, |command| {
+    let binary = if provider == "claude" {
+        env!("CARGO_BIN_EXE_due-test-cli").into()
+    } else {
+        due_binary()
+    };
+    Peer::start_binary(binary, root, None, |command| {
         command
             .env(
                 format!("DUE_MCP_{}_BINARY", provider.to_uppercase()),
@@ -535,25 +555,30 @@ async fn run_reports_removed_names_for_read_and_inherit_access() {
     let binary = root.join("fixture-provider");
     fs::write(&binary, include_bytes!("fixtures/fake-agent.sh")).unwrap();
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut peer = Peer::start_with(root, None, |command| {
-        command
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("TMPDIR", root)
-            .env("HOME", root)
-            .env("CODEX_SESSION_ID", "fixture-session")
-            .env("DUE_MCP_CLAUDE_BINARY", &binary)
-            .env("DUE_TEST_DIR", root)
-            .env("DUE_TEST_PROVIDER", "claude")
-            .env("DUE_TEST_MODE", "capture_environment")
-            .env(
-                "DATABASE_URL",
-                "postgresql://test:fixture-password@db.invalid",
-            )
-            .env("AWS_BEARER_TOKEN_BEDROCK", "fixture-cloud-token")
-            .env("CLAUDE_CODE_USE_BEDROCK", "1")
-            .env("MAX_THINKING_TOKENS", "1024");
-    });
+    let mut peer = Peer::start_binary(
+        env!("CARGO_BIN_EXE_due-test-cli").into(),
+        root,
+        None,
+        |command| {
+            command
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("TMPDIR", root)
+                .env("HOME", root)
+                .env("CODEX_SESSION_ID", "fixture-session")
+                .env("DUE_MCP_CLAUDE_BINARY", &binary)
+                .env("DUE_TEST_DIR", root)
+                .env("DUE_TEST_PROVIDER", "claude")
+                .env("DUE_TEST_MODE", "capture_environment")
+                .env(
+                    "DATABASE_URL",
+                    "postgresql://test:fixture-password@db.invalid",
+                )
+                .env("AWS_BEARER_TOKEN_BEDROCK", "fixture-cloud-token")
+                .env("CLAUDE_CODE_USE_BEDROCK", "1")
+                .env("MAX_THINKING_TOKENS", "1024");
+        },
+    );
     peer.initialize().await;
     let response = peer.call("tools/call", json!({
         "name":"run", "arguments":{"provider":"claude","prompt":"Do one turn.","access":"read"}

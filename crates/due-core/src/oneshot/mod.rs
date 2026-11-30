@@ -3,6 +3,7 @@
 mod access;
 mod claude;
 mod codex;
+mod deny;
 mod observer;
 mod output;
 mod policy;
@@ -11,9 +12,10 @@ mod schema;
 
 use crate::provenance;
 pub use access::{
-    interactive_claude_args, interactive_codex_args, interactive_env, interactive_env_with,
-    validate_env_names,
+    interactive_claude_args, interactive_claude_args_with_settings, interactive_codex_args,
+    interactive_env, interactive_env_with, validate_env_names,
 };
+pub use deny::managed_settings_path;
 pub use observer::{ActivityKind, ActivityStatus, RunObserver};
 pub use resume::ResumeCheck;
 
@@ -51,6 +53,8 @@ pub struct RunOptions {
     pub access: Option<Access>,
     /// Allow network access under the provider's sandbox. Requires an access policy.
     pub net: bool,
+    /// Host-selected Claude managed settings file and location of its sibling drop-ins.
+    pub managed_settings: Option<PathBuf>,
     /// Caller environment variable names to pass through when using an access policy.
     pub env: Vec<String>,
     /// Working directory. None uses the caller's current directory.
@@ -82,6 +86,7 @@ impl RunOptions {
             effort: None,
             access: None,
             net: false,
+            managed_settings: managed_settings_path(),
             env: Vec::new(),
             cwd: None,
             timeout: None,
@@ -131,6 +136,7 @@ struct Context {
     pub schema: Option<Schema>,
     pub filtered_vars: Option<BTreeMap<String, String>>,
     pub env_changes: Option<InvocationEnv>,
+    pub denies: deny::DenyRules,
 }
 
 impl Context {
@@ -189,23 +195,39 @@ impl Context {
                 format!("executable {} was not found", binary.display()),
             ));
         }
-        let (filtered_vars, env_changes) = if run.access.is_some() {
+        let (filtered_vars, env_changes, denies) = if run.access.is_some() {
+            let parent = parent_env().into_iter().collect::<Vec<_>>();
+            #[cfg(unix)]
+            let denies = if run.provider == Provider::Claude {
+                let config = deny::config_dir(&parent)?;
+                deny::DenyRules::load(
+                    &cwd,
+                    &config,
+                    run.managed_settings.as_deref(),
+                    access::user_id()?,
+                )?
+            } else {
+                deny::DenyRules::default()
+            };
+            #[cfg(not(unix))]
+            let denies = deny::DenyRules::default();
             let mode = if run.net {
                 access::EnvMode::RunWithNet
             } else {
                 access::EnvMode::Run
             };
-            let child = access::child_env(run.provider, parent_env(), &run.env, mode);
-            (Some(child.vars), Some(child.changes))
+            let child = access::child_env(run.provider, parent, &run.env, mode);
+            (Some(child.vars), Some(child.changes), denies)
         } else {
             let removed = crate::environment::session_markers(parent_env());
             let changes = (!removed.is_empty()).then_some(InvocationEnv {
                 removed,
                 ..Default::default()
             });
-            (None, changes)
+            (None, changes, deny::DenyRules::default())
         };
         Ok(Self {
+            denies,
             filtered_vars,
             env_changes,
             binary,
@@ -293,8 +315,12 @@ where
         Ok(context) => context,
         Err(error) => return RunResult::new(run.provider).fail(error),
     };
+    if !run.dry_run && !context.denies.files.is_empty() {
+        progress.deny_files(&context.denies.files);
+    }
     let mut result = execute_resolved(run, &context, prompt, progress, cancel).await;
     result.env = context.env_changes;
+    result.deny_files = context.denies.files;
     result.access = run.access;
     result.net = run.net;
     if run.net {

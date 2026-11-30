@@ -96,6 +96,7 @@
         "prompt_ready",
         "network_enabled",
         "env_warning",
+        "settings_warning",
         "process_started",
         "session_started",
         "turn_started",
@@ -298,7 +299,7 @@
     },
     {
       "required": ["message"],
-      "properties": { "event": { "enum": ["network_enabled", "env_warning"] } },
+      "properties": { "event": { "enum": ["network_enabled", "env_warning", "settings_warning"] } },
       "propertyNames": {
         "enum": [
           "schema_version", "event", "provider", "run_id", "seq", "timestamp_ms", "elapsed_ms", "idle_ms",

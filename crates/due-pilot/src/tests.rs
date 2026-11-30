@@ -238,7 +238,9 @@ impl Setup {
     }
 
     fn driver(&self) -> Driver<'_> {
-        Driver::new(self.roots.clone(), &self.host, self.root.path()).unwrap()
+        let mut driver = Driver::new(self.roots.clone(), &self.host, self.root.path()).unwrap();
+        driver.managed_settings = Some(self.root.path().join("managed-settings.json"));
+        driver
     }
 
     fn path(&self) -> PathBuf {

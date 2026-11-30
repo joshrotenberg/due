@@ -57,8 +57,17 @@ where
         command = command.json_schema(schema.json());
     }
     if let Some(mode) = run.access {
-        match access::claude_args(mode, &context.cwd, run.net) {
-            Ok(args) => command = command.extra_args(args),
+        match access::claude_args(mode, &context.cwd, run.net, &context.denies.rules) {
+            Ok(mut args) => {
+                if run.dry_run && !context.denies.rules.is_empty() {
+                    let i = args
+                        .iter()
+                        .position(|a| a == "--settings")
+                        .expect("access settings");
+                    args[i + 1] = "<settings with inherited deny rules>".into();
+                }
+                command = command.extra_args(args);
+            }
             Err(error) => return RunResult::new(Provider::Claude).fail(error),
         }
     }

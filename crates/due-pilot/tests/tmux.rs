@@ -94,7 +94,9 @@ impl Tmux {
     }
 
     fn driver(&self) -> Driver<'_> {
-        Driver::new(self.roots.clone(), self, self.temp.path()).unwrap()
+        let mut driver = Driver::new(self.roots.clone(), self, self.temp.path()).unwrap();
+        driver.managed_settings = Some(self.temp.path().join("managed-settings.json"));
+        driver
     }
 
     fn socket_path(&self) -> PathBuf {

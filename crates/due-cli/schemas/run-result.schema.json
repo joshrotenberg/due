@@ -45,6 +45,34 @@
         }
       }
     },
+    "deny_files": {
+      "type": "array",
+      "description": "Claude access-mode settings files inspected for deny rules.",
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "status", "count"],
+            "properties": {
+              "path": { "type": "string" },
+              "status": { "const": "applied" },
+              "count": { "type": "integer", "minimum": 0 }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "status", "reason"],
+            "properties": {
+              "path": { "type": "string" },
+              "status": { "const": "skipped" },
+              "reason": { "enum": ["symlink", "foreign_owner", "group_or_world_writable"] }
+            }
+          }
+        ]
+      }
+    },
     "permission_denials": {
       "type": "object",
       "description": "Optional bounded metadata from Claude one-shot terminal results. Absence does not establish that an action was permitted.",

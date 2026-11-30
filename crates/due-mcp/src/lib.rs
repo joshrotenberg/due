@@ -35,6 +35,8 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct Config {
     /// Working directory for workers and the default and boundary for one-shot runs.
     pub cwd: PathBuf,
+    /// Host-selected Claude managed settings for one-shot turns.
+    pub managed_settings: Option<PathBuf>,
     /// Claude executable override. The core otherwise resolves it from PATH.
     pub claude_binary: Option<PathBuf>,
     /// Codex executable override. The core otherwise resolves it from PATH.
@@ -50,6 +52,7 @@ impl Config {
     pub fn new(cwd: impl Into<PathBuf>) -> Self {
         Self {
             cwd: cwd.into(),
+            managed_settings: due_core::oneshot::managed_settings_path(),
             claude_binary: None,
             codex_binary: None,
             limits: Limits::default(),

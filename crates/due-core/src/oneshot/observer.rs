@@ -52,6 +52,8 @@ pub trait RunObserver: Send + Sync + 'static {
     }
     /// Reports environment changes ahead of launch, including during buffered execution.
     fn environment(&self, _env: &InvocationEnv) {}
+    /// Reports Claude settings files after resolving the policy for a real run.
+    fn deny_files(&self, _files: &[crate::result::DenyFile]) {}
     /// Reports the network opt-in ahead of launch, including during buffered execution.
     fn network_enabled(&self) {}
     /// Reports the child PID and its process group, when available.

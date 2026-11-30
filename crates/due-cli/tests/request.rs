@@ -35,10 +35,15 @@ impl Fixture {
     }
 
     fn command(&self, mode: &str) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_due"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_due-test-cli"));
         command
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
+            .env(
+                "DUE_TEST_MANAGED_SETTINGS",
+                self.root.path().join("managed-settings.json"),
+            )
+            .env("HOME", self.root.path().join("home"))
             .env("TMPDIR", self.root.path())
             .args(["run", "--binary", "bin/fake-provider"])
             .current_dir(self.root.path())
@@ -1682,4 +1687,116 @@ fn invalid_environment_requests_stop_before_launch_or_tracing() {
     assert!(message.starts_with("request field env"));
     assert!(message.contains("--access") && message.contains("request's access field"));
     assert!(!fixture.was_spawned());
+}
+
+#[test]
+fn claude_inherits_deny_rules_in_execution_and_reports_only_sources_in_plans() {
+    let fixture = Fixture::new("claude");
+    let home = fixture.root.path().canonicalize().unwrap().join("home");
+    let project = fixture.root.path().canonicalize().unwrap().join("project");
+    let config = home.join(".claude");
+    fs::create_dir_all(&config).unwrap();
+    let source = config.join("settings.json");
+    let rule = r#"Bash(echo "private fixture":*)"#;
+    fs::write(&source, json!({"permissions":{"deny":[rule]}}).to_string()).unwrap();
+    let command = |preview: bool| {
+        let mut cmd = fixture.command("success");
+        cmd.env("HOME", &home)
+            .args(["--provider", "claude", "--access", "read", "--cwd"])
+            .arg(&project)
+            .args(["--prompt", "fixture", "--output", "json"]);
+        if preview {
+            cmd.arg("--dry-run");
+        }
+        run(&mut cmd)
+    };
+    for preview in [true, false] {
+        let output = command(preview);
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("private fixture"));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("private fixture"));
+        let value = result(&output, 0, if preview { "planned" } else { "succeeded" });
+        assert_eq!(
+            value["deny_files"],
+            json!([{"path":source, "count":1, "status":"applied"}])
+        );
+        assert_eq!(fixture.was_spawned(), !preview);
+    }
+    let text = run(fixture.command("success").env("HOME", &home).args([
+        "--provider",
+        "claude",
+        "--access",
+        "edit",
+        "--prompt",
+        "fixture",
+        "--dry-run",
+    ]));
+    assert!(text.status.success());
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(text.contains(&format!("deny rules from {source:?}: 1")));
+    assert!(!text.contains("private fixture"));
+    let args = fixture.argv();
+    let pair = args.windows(2).find(|a| a[0] == "--settings").unwrap();
+    let settings: Value = serde_json::from_str(&pair[1]).unwrap();
+    assert_eq!(settings["permissions"], json!({"deny":[rule]}));
+    fs::remove_file(fixture.root.path().join("capture/argv")).unwrap();
+    for invalid in [
+        r#"{"permissions":{"deny":["private fixture"]"#.to_owned(),
+        r#"{"permissions":{"deny":"private fixture"}}"#.to_owned(),
+        json!({"permissions":{"deny":[{"private fixture":1}]}}).to_string(),
+        // JSON escaping alone takes this otherwise small argument over the limit.
+        json!({"permissions":{"deny":["private fixture".to_owned() + &"\\".repeat(66_000)]}})
+            .to_string(),
+    ] {
+        fs::write(&source, invalid).unwrap();
+        for preview in [true, false] {
+            let output = command(preview);
+            assert!(!output.status.success());
+            let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(value["status"], "failed");
+            assert!(!value.to_string().contains("private fixture"));
+            assert!(!String::from_utf8_lossy(&output.stderr).contains("private fixture"));
+            assert!(!fixture.was_spawned());
+        }
+    }
+}
+
+#[test]
+fn real_text_runs_warn_once_for_each_skipped_settings_file() {
+    let fixture = Fixture::new("claude");
+    let root = fixture.root.path().canonicalize().unwrap();
+    let managed = root.join("managed-settings.json");
+    fs::write(&managed, "private invalid content").unwrap();
+    fs::set_permissions(&managed, fs::Permissions::from_mode(0o666)).unwrap();
+    let project = root.join("project/.claude");
+    fs::create_dir(&project).unwrap();
+    let local = project.join("settings.local.json");
+    std::os::unix::fs::symlink(&managed, &local).unwrap();
+    let output = run(fixture
+        .command("success")
+        .env("DUE_TEST_MANAGED_SETTINGS", &managed)
+        .args([
+            "--provider",
+            "claude",
+            "--access",
+            "read",
+            "--cwd",
+            "project",
+            "--prompt",
+            "fixture",
+        ]));
+    assert!(output.status.success());
+    assert_eq!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        [
+            format!("due: warning: skipped deny rules from {local:?}: symlink"),
+            format!("due: warning: skipped deny rules from {managed:?}: group_or_world_writable")
+        ]
+    );
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().trim(),
+        "FINAL ANSWER"
+    );
 }
