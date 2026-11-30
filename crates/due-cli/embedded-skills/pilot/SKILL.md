@@ -40,9 +40,12 @@ If the pilot cannot identify a new Codex rollout in this directory, check the
 session ID in the refusal. Run `due pilot stop`, then
 `due pilot start codex -r ID` with the reported ID to select that session explicitly.
 
-Claude gets the same read or edit policy as `due run --access`. Read is
-the default. `--edit` allows edits in the working directory and `--net`
-allows commands to reach any host.
+Pilot defaults to read access. `--edit` allows edits in the working directory.
+With `--net`, Claude pilot requests outbound access and weaker network
+isolation. Only headless `due run --net` adds Claude's scoped Unix socket list
+and local binding setting. Codex read pilot and headless runs both select a
+named permission profile with unverified network behavior. Codex edit uses the
+workspace-write network flag.
 
 Both providers start with a filtered environment. Repeat `--env NAME` on
 `due pilot start` to pass caller variables through. The provider can expose

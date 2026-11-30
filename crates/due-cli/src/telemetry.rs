@@ -30,12 +30,14 @@ use crate::{
 
 const TARGET: &str = "due::progress";
 const QUEUE_CAPACITY: usize = 1024;
+const NET_WARNING: &str = "[run: With --net, commands can reach any host, connect to any service listening on localhost, and use Unix sockets under the working and temporary directories where the provider sandbox permits it.]";
 
 /// The sole source of trace records. Only explicit, bounded detail labels may enter.
 #[derive(Clone)]
 pub struct Progress {
     trace: Option<Arc<Run>>,
     text_warnings: bool,
+    json_stderr: bool,
 }
 
 struct Run {
@@ -74,7 +76,8 @@ pub struct TraceGuard {
 }
 
 pub fn start(run: &RunArgs) -> Result<(Progress, Option<TraceGuard>), RunError> {
-    let text_warnings = run.output == Output::Text;
+    let json_stderr = run.trace == Some(TraceFormat::Json);
+    let text_warnings = run.output == Output::Text && !json_stderr;
     if run.trace.is_none() && run.trace_file.is_none() {
         if run.trace_detail {
             return Err(RunError::invalid(
@@ -90,6 +93,7 @@ pub fn start(run: &RunArgs) -> Result<(Progress, Option<TraceGuard>), RunError> 
             Progress {
                 trace: None,
                 text_warnings,
+                json_stderr,
             },
             None,
         ));
@@ -170,6 +174,7 @@ pub fn start(run: &RunArgs) -> Result<(Progress, Option<TraceGuard>), RunError> 
         Progress {
             trace,
             text_warnings,
+            json_stderr,
         },
         Some(TraceGuard {
             sender,
@@ -180,29 +185,31 @@ pub fn start(run: &RunArgs) -> Result<(Progress, Option<TraceGuard>), RunError> 
     ))
 }
 
+#[cfg(feature = "pilot")]
 pub(crate) fn write_env_warnings(env: &InvocationEnv, launching: bool) {
-    if env.cloud_auth.is_empty() && (!launching || env.not_set.is_empty()) {
-        return;
-    }
-    let mut stderr = io::stderr().lock();
+    for_each_env_warning(env, launching, |message| {
+        let _ = writeln!(io::stderr().lock(), "{message}");
+    });
+}
+
+fn for_each_env_warning(env: &InvocationEnv, launching: bool, mut report: impl FnMut(String)) {
     if launching {
         for name in &env.not_set {
-            let _ = writeln!(
-                stderr,
+            report(format!(
                 "due: warning: requested environment variable {name:?} was not set"
-            );
+            ));
         }
     }
     for hint in &env.cloud_auth {
-        let _ = write!(
-            stderr,
+        let mut message = format!(
             "due: warning: {} is enabled. Pass the filtered credential variables with",
             hint.switch
         );
         for name in &hint.pass {
-            let _ = write!(stderr, " --env {name}");
+            message.push_str(" --env ");
+            message.push_str(name);
         }
-        let _ = writeln!(stderr);
+        report(message);
     }
 }
 
@@ -228,6 +235,17 @@ impl Progress {
     pub fn prompt_ready(&self, bytes: usize) {
         self.emit("prompt_ready", true, |_, fields| {
             fields.insert("prompt_bytes".into(), json!(bytes));
+        });
+    }
+
+    pub fn environment_warnings(&self, env: &InvocationEnv, launching: bool) {
+        for_each_env_warning(env, launching, |message| {
+            self.emit("env_warning", false, |_, fields| {
+                fields.insert("message".into(), json!(message));
+            });
+            if self.text_warnings {
+                let _ = writeln!(io::stderr().lock(), "{message}");
+            }
         });
     }
 
@@ -315,14 +333,7 @@ impl Progress {
             "elapsed_ms".into(),
             json!(millis(now.duration_since(state.start))),
         );
-        fields.insert(
-            "timestamp_ms".into(),
-            json!(millis(
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-            )),
-        );
+        fields.insert("timestamp_ms".into(), json!(timestamp_ms()));
         fields.insert("event".into(), json!(event));
         fields.insert(
             "idle_ms".into(),
@@ -397,6 +408,14 @@ fn safe_detail(value: &str) -> Value {
 
 fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
+pub fn timestamp_ms() -> u64 {
+    millis(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default(),
+    )
 }
 
 fn identifier(value: &str) -> String {
@@ -477,6 +496,13 @@ fn human_record(record: &str) -> String {
     let Ok(value) = serde_json::from_str::<Value>(record) else {
         return String::new();
     };
+    if matches!(
+        value["event"].as_str(),
+        Some("network_enabled" | "env_warning")
+    ) {
+        // The launch path writes the plain notice directly.
+        return String::new();
+    }
     let elapsed = value["elapsed_ms"].as_u64().unwrap_or(0) as f64 / 1000.0;
     let provider = value["provider"].as_str().unwrap_or("due");
     let id = value["run_id"].as_str().unwrap_or("");
@@ -554,8 +580,15 @@ impl RunObserver for Progress {
     }
 
     fn environment(&self, env: &InvocationEnv) {
-        if self.text_warnings {
-            write_env_warnings(env, true);
+        self.environment_warnings(env, true);
+    }
+
+    fn network_enabled(&self) {
+        self.emit("network_enabled", false, |_, fields| {
+            fields.insert("message".into(), json!(NET_WARNING));
+        });
+        if !self.json_stderr {
+            let _ = writeln!(io::stderr().lock(), "{NET_WARNING}");
         }
     }
 

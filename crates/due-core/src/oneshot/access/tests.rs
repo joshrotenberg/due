@@ -61,7 +61,7 @@ fn child_environment_filters_session_names_and_preserves_provider_inputs() {
                 .chain(["CLAUDE_CODE_DISABLE_AUTO_MEMORY"])
                 .map(|key| (key.into(), "original".into())),
             &[],
-            false,
+            EnvMode::Run,
         );
         let mut removed = markers.to_vec();
         for name in keep {
@@ -104,7 +104,7 @@ fn child_environment_drops_non_utf8_entries() {
             ("BAD_VALUE".into(), invalid),
         ],
         &["BAD_VALUE".into()],
-        false,
+        EnvMode::Run,
     );
     assert!(env.vars.is_empty());
     assert_eq!(env.changes.removed, ["BAD_VALUE"]);
@@ -211,7 +211,7 @@ fn cloud_hints_list_only_removed_credentials_for_enabled_claude_routes() {
         .map(|(name, value)| (name.into(), value.into()))
     };
     let names = ["AWS_SECRET_ACCESS_KEY".into()];
-    let env = child_env(Provider::Claude, parent(), &names, false);
+    let env = child_env(Provider::Claude, parent(), &names, EnvMode::Run);
     let hints = &env.changes.cloud_auth;
     assert_eq!(hints.len(), 2);
     assert_eq!(hints[0].switch, "CLAUDE_CODE_USE_BEDROCK");
@@ -227,7 +227,7 @@ fn cloud_hints_list_only_removed_credentials_for_enabled_claude_routes() {
     assert_eq!(hints[1].pass, ["GOOGLE_OAUTH_ACCESS_TOKEN"]);
     assert!(env.vars.contains_key("GOOGLE_APPLICATION_CREDENTIALS"));
     assert!(
-        child_env(Provider::Codex, parent(), &[], false)
+        child_env(Provider::Codex, parent(), &[], EnvMode::Run)
             .changes
             .cloud_auth
             .is_empty()
@@ -237,7 +237,7 @@ fn cloud_hints_list_only_removed_credentials_for_enabled_claude_routes() {
         ("AWS_SESSION_TOKEN".into(), "opaque".into()),
     ];
     assert!(
-        child_env(Provider::Claude, disabled, &[], false)
+        child_env(Provider::Claude, disabled, &[], EnvMode::Run)
             .changes
             .cloud_auth
             .is_empty()
@@ -296,7 +296,7 @@ fn recognized_values_are_filtered_and_provider_inputs_are_scoped() {
             provider,
             parent.map(|(name, value)| (name.into(), value.into())),
             &[],
-            false,
+            EnvMode::Run,
         );
         for name in kept.iter().copied().chain(["FORMAT", "SSH_AUTH_SOCK"]) {
             assert!(env.vars.contains_key(name), "{name}");
@@ -336,7 +336,7 @@ fn explicit_names_are_reported_and_never_restore_calling_session_markers() {
         Provider::Codex,
         parent(),
         &["CLAUDE_CODE_OTHER_SOCKET".into()],
-        false,
+        EnvMode::Run,
     );
     assert!(!env.vars.contains_key("CLAUDE_CODE_OTHER_SOCKET"));
     assert!(env.changes.passed.is_empty());
@@ -578,6 +578,148 @@ fn normalize_output_path(args: &mut [String]) {
         + 1;
     assert!(Path::new(&args[i]).ends_with("final-message.txt"));
     args[i] = "<output>".into();
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_net_changes_only_network_settings_in_both_modes() {
+    let cwd = tempfile::tempdir().unwrap();
+    for mode in [Access::Read, Access::Edit] {
+        let baseline = claude_args(mode, cwd.path(), false).unwrap();
+        let mut enabled = claude_args(mode, cwd.path(), true).unwrap();
+        let index = baseline.iter().position(|arg| arg == "--settings").unwrap() + 1;
+        let mut settings: Value = serde_json::from_str(&enabled[index]).unwrap();
+        let sandbox = settings["sandbox"].as_object_mut().unwrap();
+        assert_eq!(
+            sandbox.remove("enableWeakerNetworkIsolation"),
+            Some(json!(true))
+        );
+        let mut paths = vec![
+            cwd.path().display().to_string(),
+            format!("/tmp/claude-{}", user_id().unwrap()),
+        ];
+        if mode == Access::Edit
+            && let Some(tmp) = user_temp_dir().filter(|tmp| tmp.starts_with("/var/folders/"))
+        {
+            paths.push(tmp);
+        }
+        assert_eq!(
+            sandbox.remove("network"),
+            Some(json!({
+                "allowedDomains": ["*"], "allowUnixSockets": paths, "allowLocalBinding": true,
+            }))
+        );
+        let default_settings: Value = serde_json::from_str(&baseline[index]).unwrap();
+        assert_eq!(settings, default_settings);
+        enabled[index] = baseline[index].clone();
+        assert_eq!(enabled, baseline);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn pilot_claude_net_arguments_match_the_interactive_policy() {
+    let uid = user_id().unwrap();
+    let settings = format!(
+        r#"{{"disableAllHooks":true,"crossSessionInbound":"refuse","sandbox":{{"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false,"autoAllowBashIfSandboxed":true,"filesystem":{{"denyWrite":["//tmp/claude-{uid}/-*","//private/tmp/claude-{uid}/-*","//work/.git/**","//work/**"]}},"network":{{"allowedDomains":["*"]}},"enableWeakerNetworkIsolation":true}}}}"#
+    );
+    assert_eq!(
+        interactive_claude_args(Access::Read, Path::new("/work"), false, true, &|_, _| None)
+            .unwrap(),
+        [
+            "--permission-mode",
+            "dontAsk",
+            "--strict-mcp-config",
+            "--mcp-config",
+            r#"{"mcpServers":{}}"#,
+            "--setting-sources",
+            "",
+            "--settings",
+            &settings,
+            "--disable-slash-commands",
+            "--no-chrome",
+            "--name",
+            "due-child:work",
+            "--tools",
+            "Read,Glob,Grep,Bash",
+            "--allowedTools",
+            "Bash",
+            "Read"
+        ],
+    );
+}
+
+#[test]
+fn pilot_codex_net_arguments_select_exactly_one_sandbox() {
+    for mode in [Access::Read, Access::Edit] {
+        let mut expected = vec![
+            "--disable",
+            "plugins",
+            "--disable",
+            "apps",
+            "--disable",
+            "hooks",
+            "--disable",
+            "multi_agent",
+            "-c",
+            r#"approval_policy="never""#,
+        ];
+        if mode == Access::Edit {
+            expected.extend(["-c", r#"sandbox_mode="workspace-write""#]);
+            expected.extend(["-c", "sandbox_workspace_write.network_access=true"]);
+        } else {
+            expected.extend(["-c", "sandbox_workspace_write.network_access=false"]);
+        }
+        expected.extend([
+            "-c",
+            "sandbox_workspace_write.exclude_slash_tmp=true",
+            "-c",
+            "allow_login_shell=false",
+            "-c",
+            "project_doc_max_bytes=0",
+        ]);
+        if mode == Access::Read {
+            expected.extend([
+                "-c",
+                r#"default_permissions="pilot-net""#,
+                "-c",
+                r#"permissions.pilot-net={extends=":read-only",network={enabled=true}}"#,
+            ]);
+        }
+        assert_eq!(interactive_codex_args(mode, true), expected);
+    }
+}
+
+#[test]
+fn codex_net_changes_only_the_network_setting_or_read_only_selector() {
+    for mode in [Access::Read, Access::Edit] {
+        let mut expected: Vec<_> = codex_args(Some(mode), false, &[]).collect();
+        if mode == Access::Read {
+            let index = expected
+                .iter()
+                .position(|arg| *arg == r#"sandbox_mode="read-only""#)
+                .unwrap();
+            expected.splice(
+                index - 1..=index,
+                [
+                    "-c",
+                    r#"default_permissions="pilot-net""#,
+                    "-c",
+                    r#"permissions.pilot-net={extends=":read-only",network={enabled=true}}"#,
+                ],
+            );
+        } else {
+            let network = expected
+                .iter_mut()
+                .find(|arg| **arg == "sandbox_workspace_write.network_access=false")
+                .unwrap();
+            *network = "sandbox_workspace_write.network_access=true";
+        }
+        assert_eq!(
+            codex_args(Some(mode), true, &[]).collect::<Vec<_>>(),
+            expected
+        );
+    }
 }
 
 #[test]

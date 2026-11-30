@@ -31,7 +31,7 @@ use std::{
 
 use due_core::oneshot::{self, RunObserver, RunOptions};
 
-use cli::{Command, Output, PromptSource, RunArgs, RunCommand, TraceFormat};
+use cli::{Command, Output, PromptSource, Provider, RunArgs, RunCommand, TraceFormat};
 use result::{RunError, RunResult};
 
 #[tokio::main]
@@ -61,14 +61,24 @@ async fn run_command(input: RunCommand) -> ExitCode {
     let mut start = Instant::now();
     let output = input.output;
     let explicit_schema = input.schema.is_some();
-    let editor_json = input.editor && input.trace == Some(TraceFormat::Json);
+    let trace_json = input.trace == Some(TraceFormat::Json);
+    let editor_json = input.editor && trace_json;
+    let mut intake_provider = input.provider;
     let env_source = if input.env.is_empty() {
         "request field env"
     } else {
         "--env on the command line"
     };
-    let (run, options) = match request::resolve(input).and_then(|run| {
+    let net_source = if input.net {
+        "--net on the command line"
+    } else {
+        "request field net"
+    };
+    let (run, options) = match request::resolve(input, &mut intake_provider).and_then(|run| {
         let options = run.execution_options();
+        options
+            .validate_net()
+            .map_err(|error| RunError::invalid(format!("{net_source}: {}", error.message)))?;
         options
             .validate_env()
             .map_err(|error| RunError::invalid(format!("{env_source}: {}", error.message)))?;
@@ -81,7 +91,7 @@ async fn run_command(input: RunCommand) -> ExitCode {
                 result = result.with_schema_requested(true);
             }
             result.duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-            return finish_intake(output, &result, editor_json);
+            return finish_intake(output, &result, trace_json, editor_json, intake_provider);
         }
     };
     let (progress, guard) = match telemetry::start(&run) {
@@ -92,7 +102,13 @@ async fn run_command(input: RunCommand) -> ExitCode {
                 .with_schema_requested(run.schema.is_some())
                 .fail(error);
             result.duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-            return finish_intake(run.output, &result, editor_json);
+            return finish_intake(
+                run.output,
+                &result,
+                trace_json,
+                editor_json,
+                Some(run.provider),
+            );
         }
     };
     let mut edited: Option<editor::PromptFile> = None;
@@ -181,12 +197,25 @@ async fn run_command(input: RunCommand) -> ExitCode {
         .with_schema_requested(run.schema.is_some());
     result.duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
     result.run_id = progress.run_id().map(str::to_owned);
+    if let Some(env) = result
+        .invocation
+        .as_ref()
+        .and_then(|plan| plan.env.as_ref())
+    {
+        progress.environment_warnings(env, false);
+    }
     progress.finished(&result);
     if let Some(guard) = guard {
         result.trace = Some(guard.finish());
     }
     let exit = if editor_failed {
-        finish_intake(run.output, &result, editor_json)
+        finish_intake(
+            run.output,
+            &result,
+            trace_json,
+            editor_json,
+            Some(run.provider),
+        )
     } else {
         finish_output(
             run.output,
@@ -242,13 +271,33 @@ fn finish_output(output: Output, result: &RunResult, diagnostics: bool) -> ExitC
     ExitCode::from(result.exit_code())
 }
 
-fn finish_intake(output: Output, result: &RunResult, editor_json: bool) -> ExitCode {
-    let exit = finish_output(output, result, !editor_json);
-    if editor_json && let Some(error) = &result.error {
-        editor::write_notice(serde_json::json!({
-            "event": "editor_run_error",
-            "message": error.message,
-        }));
+fn finish_intake(
+    output: Output,
+    result: &RunResult,
+    trace_json: bool,
+    editor_json: bool,
+    provider: Option<Provider>,
+) -> ExitCode {
+    let exit = finish_output(output, result, !trace_json);
+    if trace_json && let Some(error) = &result.error {
+        let notice = if editor_json {
+            serde_json::json!({"event": "editor_run_error", "message": error.message})
+        } else {
+            let mut notice = serde_json::json!({
+                "schema_version": 1,
+                "event": "run_error",
+                "timestamp_ms": telemetry::timestamp_ms(),
+                "elapsed_ms": result.duration_ms,
+                "exit_code": result.exit_code(),
+                "error_kind": error.kind,
+                "message": error.message,
+            });
+            if let Some(provider) = provider {
+                notice["provider"] = serde_json::json!(provider);
+            }
+            notice
+        };
+        editor::write_notice(notice);
     }
     exit
 }
@@ -278,8 +327,16 @@ fn render(output: Output, result: &RunResult, diagnostics: bool) -> io::Result<(
         Output::Text => {
             if let Some(invocation) = &result.invocation {
                 writeln!(stdout, "cwd: {}", invocation.cwd.display())?;
+                if let Some(access) = result.access {
+                    writeln!(stdout, "access: {}", access.as_str())?;
+                }
+                if result.net {
+                    writeln!(stdout, "net: true")?;
+                }
+                if let Some(note) = result.net_note {
+                    writeln!(stdout, "{note}")?;
+                }
                 if let Some(env) = &invocation.env {
-                    telemetry::write_env_warnings(env, false);
                     writeln!(
                         stdout,
                         "env: {} set, {} removed, {} passed, {} not set (details in JSON output)",

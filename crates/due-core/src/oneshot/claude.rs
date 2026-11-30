@@ -57,7 +57,7 @@ where
         command = command.json_schema(schema.json());
     }
     if let Some(mode) = run.access {
-        match access::claude_args(mode, &context.cwd) {
+        match access::claude_args(mode, &context.cwd, run.net) {
             Ok(args) => command = command.extra_args(args),
             Err(error) => return RunResult::new(Provider::Claude).fail(error),
         }

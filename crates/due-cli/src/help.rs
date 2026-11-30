@@ -137,9 +137,11 @@ DRIVING A SESSION
   Say and key yield to any writable client. Watch is read-only. Detach
   from take with C-b d to give the keyboard back. Say and wait read answers
   and turn endings from the session file. Both accept --timeout DURATION.
-  Claude gets the due run access policy, read by default. --manual lets
-  Claude ask for permission. --net lets commands reach any host. A Codex
-  TUI loads user configuration and allow rules, which can bypass the sandbox.
+  Pilot defaults to read access. --manual lets Claude ask for permission.
+  --net requests outbound access. Claude's scoped socket list and local
+  binding setting apply only to headless runs. Codex read networking is
+  unverified. A Codex TUI loads user configuration and allow rules, which
+  can bypass the sandbox.
   Both providers start with a filtered environment. Repeat --env NAME to pass
   caller variables through. The provider can expose these to commands along
   with its sign-in and endpoint variables. JSON start output reports names.
@@ -286,6 +288,7 @@ PROFILES AND RESUME
   session between them.
 
   Explicit execution flags override profile values; omitted flags inherit.
+  --net turns on request net. Set net to false or omit it in the request to turn it off.
   --no-ephemeral overrides profile true. Native options after -- replace the
   entire native_args list; --clear-native-args clears it. A bare -- inherits it.
   cwd/schema paths resolve from the caller's directory, not the profile file.
@@ -295,7 +298,15 @@ PROFILES AND RESUME
 ACCESS
   --access read permits file reads and commands. --access edit also permits
   changes in the working directory. Commands run in the provider's OS sandbox
-  without network access. Denied actions fail without asking. Claude denies writes
+  with network access off by default. Use --net with --access or request access
+  to allow network and Unix socket connections, and to bind local ports where
+  the provider permits it. Unix socket creation needs a writable directory.
+  Claude requests scoped sockets on macOS. Its native Linux and WSL2 settings
+  ignore the path list and confine local ports to the sandbox namespace.
+  Codex read networking is unverified. The launch warning covers remote
+  hosts, localhost services and Unix sockets. With --net, Due removes and
+  refuses pass-through of TMUX, TMUX_PANE and SSH_AUTH_SOCK. Denied
+  actions fail without asking. Claude denies writes
   to Git directories, including linked worktree metadata. Codex relies on Git
   directories lying outside its writable roots. In edit mode, a Git directory
   under the caller's TMPDIR is writable. The caller reviews and commits.
@@ -318,13 +329,15 @@ ACCESS
             --disallowed-tools, --mcp-config, --strict-mcp-config, --add-dir,
             --plugin-dir, --plugin-url, --name/-n, --bare, --chrome, --no-chrome,
             --dangerously-skip-permissions, --allow-dangerously-skip-permissions
-    Codex   --sandbox/-s, --full-auto, --yolo, --dangerously-bypass-approvals-and-sandbox,
+    Codex   --sandbox/-s, --permission-profile,
+            --full-auto, --yolo, --dangerously-bypass-approvals-and-sandbox,
             --approve-for-me, --add-dir, --profile/-p, --enable, --disable,
             --ignore-user-config, --ignore-rules. For -c/--config, Due rejects
             these top-level keys and their nested settings: sandbox_mode,
             approval_policy, sandbox_workspace_write, allow_login_shell,
             project_doc_max_bytes, profile, profiles, features, mcp_servers,
-            notify, permissions, default_permissions and hooks.
+            notify, permissions, default_permissions, permission_profile and hooks.
+  To enable networking under an access mode, put --net before --.
 
 OUTPUT AND STRUCTURED ANSWERS
     due schema result > due-result.schema.json

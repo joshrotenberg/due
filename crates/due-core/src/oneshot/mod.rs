@@ -48,6 +48,8 @@ pub struct RunOptions {
     pub effort: Option<Effort>,
     /// Sandbox access to request. None uses the native configuration.
     pub access: Option<Access>,
+    /// Allow network access under the provider's sandbox. Requires an access policy.
+    pub net: bool,
     /// Caller environment variable names to pass through when using an access policy.
     pub env: Vec<String>,
     /// Working directory. None uses the caller's current directory.
@@ -78,6 +80,7 @@ impl RunOptions {
             model: None,
             effort: None,
             access: None,
+            net: false,
             env: Vec::new(),
             cwd: None,
             timeout: None,
@@ -99,9 +102,22 @@ impl RunOptions {
     /// Return an error if the requested environment pass-through is invalid.
     pub fn validate_env(&self) -> Result<(), RunError> {
         validate_env_names(&self.env)?;
+        if self.net {
+            access::validate_net_env_names(&self.env)?;
+        }
         if self.access.is_none() && !self.env.is_empty() {
             return Err(RunError::invalid(
                 "environment pass-through requires --access or the request's access field because the environment is already inherited without an access mode",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Return an error if network access is requested without an access policy.
+    pub fn validate_net(&self) -> Result<(), RunError> {
+        if self.net && self.access.is_none() {
+            return Err(RunError::invalid(
+                "network access requires --access or the request's access field",
             ));
         }
         Ok(())
@@ -172,9 +188,14 @@ impl Context {
             ));
         }
         Ok(Self {
-            env: run
-                .access
-                .map(|_| access::child_env(run.provider, parent_env(), &run.env, false)),
+            env: run.access.map(|_| {
+                let mode = if run.net {
+                    access::EnvMode::RunWithNet
+                } else {
+                    access::EnvMode::Run
+                };
+                access::child_env(run.provider, parent_env(), &run.env, mode)
+            }),
             binary,
             cwd,
             schema,
@@ -241,6 +262,7 @@ where
     let validation = validate_native_input(run.model.as_deref(), &run.native_args)
         .map_err(RunError::invalid)
         .and_then(|()| run.validate_native_args())
+        .and_then(|()| run.validate_net())
         .and_then(|()| run.validate_env())
         .and_then(|()| {
             validate_prompt(prompt).map_err(RunError::invalid)?;
@@ -261,6 +283,13 @@ where
     };
     let mut result = execute_resolved(run, &context, prompt, progress, cancel).await;
     result.env = context.env.map(|env| env.changes);
+    result.access = run.access;
+    result.net = run.net;
+    if run.net {
+        result.net_note = run
+            .access
+            .and_then(|mode| access::net_note(run.provider, mode));
+    }
     result
 }
 
@@ -305,6 +334,9 @@ where
     {
         progress.environment(&env.changes);
     }
+    if !run.dry_run && run.net {
+        progress.network_enabled();
+    }
     let result = match run.provider {
         Provider::Claude => claude::execute(run, context, prompt, progress, cancel).await,
         Provider::Codex => codex::execute(run, context, prompt, progress, cancel).await,
@@ -320,6 +352,22 @@ where
 mod tests {
     use super::*;
     use crate::result::Status;
+
+    #[test]
+    fn validate_net_requires_an_access_mode_only_when_enabled() {
+        let mut options = RunOptions::new(Provider::Codex);
+        options.validate_net().unwrap();
+        options.net = true;
+        let error = options.validate_net().unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InvalidInput);
+        assert!(
+            error.message.contains("--access") && error.message.contains("request's access field")
+        );
+        for mode in [Access::Read, Access::Edit] {
+            options.access = Some(mode);
+            options.validate_net().unwrap();
+        }
+    }
 
     #[test]
     fn dry_run_validates_models_and_input_limits() {

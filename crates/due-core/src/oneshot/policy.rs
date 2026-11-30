@@ -1,6 +1,8 @@
 use super::RunOptions;
 use crate::{result::RunError, types::Provider};
 
+const NETWORK_CONFLICT: &str = "conflicts with --access. To enable networking, use --net before --";
+
 /// Validate only the frontend-owned boundary; the provider owns other option syntax.
 pub fn native_args(run: &RunOptions) -> Result<(), RunError> {
     let args = &run.native_args;
@@ -19,7 +21,7 @@ pub fn native_args(run: &RunOptions) -> Result<(), RunError> {
         }
         let name = token.split('=').next().unwrap_or(token);
         let conflict = match run.provider {
-            Provider::Claude => claude_conflict(run, name, token),
+            Provider::Claude => claude_conflict(run, name, token, args.get(index + 1)),
             Provider::Codex => codex_conflict(run, name, token),
         };
         if let Some(reason) = conflict {
@@ -103,17 +105,43 @@ pub fn native_args(run: &RunOptions) -> Result<(), RunError> {
     Ok(())
 }
 
-fn claude_conflict(run: &RunOptions, name: &str, token: &str) -> Option<&'static str> {
+fn claude_conflict(
+    run: &RunOptions,
+    name: &str,
+    token: &str,
+    next: Option<&String>,
+) -> Option<&'static str> {
     match name {
+        "--settings" if run.access.is_some() => {
+            let value = token
+                .split_once('=')
+                .map(|(_, value)| value)
+                .or(next.map(String::as_str));
+            let managed = value
+                .and_then(|value| serde_json::from_str::<serde_json::Value>(value).ok())
+                .is_some_and(|value| {
+                    value.get("sandbox").is_some() || value.get("permissions").is_some()
+                });
+            Some(if managed {
+                NETWORK_CONFLICT
+            } else {
+                "conflicts with --access"
+            })
+        }
         "--permission-mode"
         | "--permission-prompts"
-        | "--settings"
-        | "--setting-sources"
-        | "--tools"
         | "--allowedTools"
         | "--allowed-tools"
         | "--disallowedTools"
         | "--disallowed-tools"
+        | "--dangerously-skip-permissions"
+        | "--allow-dangerously-skip-permissions"
+            if run.access.is_some() =>
+        {
+            Some(NETWORK_CONFLICT)
+        }
+        "--setting-sources"
+        | "--tools"
         | "--mcp-config"
         | "--strict-mcp-config"
         | "--add-dir"
@@ -123,8 +151,6 @@ fn claude_conflict(run: &RunOptions, name: &str, token: &str) -> Option<&'static
         | "--chrome"
         | "--no-chrome"
         | "--bare"
-        | "--dangerously-skip-permissions"
-        | "--allow-dangerously-skip-permissions"
             if run.access.is_some() =>
         {
             Some("conflicts with --access")
@@ -168,12 +194,17 @@ fn claude_conflict(run: &RunOptions, name: &str, token: &str) -> Option<&'static
 fn codex_conflict(run: &RunOptions, name: &str, token: &str) -> Option<&'static str> {
     match name {
         "--sandbox"
+        | "--permission-profile"
         | "--full-auto"
         | "--yolo"
         | "--dangerously-bypass-approvals-and-sandbox"
         | "--approve-for-me"
+            if run.access.is_some() =>
+        {
+            Some(NETWORK_CONFLICT)
+        }
+        "--profile"
         | "--add-dir"
-        | "--profile"
         | "--enable"
         | "--disable"
         | "--ignore-user-config"
@@ -198,7 +229,8 @@ fn codex_conflict(run: &RunOptions, name: &str, token: &str) -> Option<&'static 
             // separately as TOML rather than interpreting those letters as flags.
             for letter in token[1..].chars() {
                 match letter {
-                    's' | 'p' if run.access.is_some() => return Some("conflicts with --access"),
+                    's' if run.access.is_some() => return Some(NETWORK_CONFLICT),
+                    'p' if run.access.is_some() => return Some("conflicts with --access"),
                     'c' | 's' | 'i' | 'p' => break,
                     'm' if run.model.is_some() => return Some("conflicts with --model"),
                     'm' => break,
@@ -265,8 +297,18 @@ fn arity(provider: Provider, name: &str) -> Arity {
         ) => Arity::Zero,
         (
             Provider::Codex,
-            "--model" | "--config" | "--image" | "--sandbox" | "--profile" | "--local-provider"
-            | "--add-dir" | "--output-schema" | "--color" | "--enable" | "--disable",
+            "--model"
+            | "--config"
+            | "--image"
+            | "--sandbox"
+            | "--permission-profile"
+            | "--profile"
+            | "--local-provider"
+            | "--add-dir"
+            | "--output-schema"
+            | "--color"
+            | "--enable"
+            | "--disable",
         ) => Arity::One,
         (
             Provider::Codex,
@@ -298,17 +340,24 @@ fn check_config(run: &RunOptions, option: &str, value: &str) -> Result<(), RunEr
     for key in table.keys() {
         let conflict = match key.as_str() {
             "sandbox_mode"
-            | "approval_policy"
             | "sandbox_workspace_write"
-            | "allow_login_shell"
+            | "approval_policy"
+            | "permissions"
+            | "default_permissions"
+            | "permission_profile"
+                if run.access.is_some() =>
+            {
+                return Err(RunError::invalid(format!(
+                    "native {option} configuration key {key} {NETWORK_CONFLICT}"
+                )));
+            }
+            "allow_login_shell"
             | "project_doc_max_bytes"
             | "profile"
             | "profiles"
             | "features"
             | "mcp_servers"
             | "notify"
-            | "permissions"
-            | "default_permissions"
             | "hooks"
                 if run.access.is_some() =>
             {
@@ -395,6 +444,7 @@ mod tests {
                 &[
                     "--sandbox",
                     "-s",
+                    "--permission-profile",
                     "--add-dir",
                     "--profile",
                     "-p",
@@ -443,6 +493,7 @@ mod tests {
             "notify",
             "permissions",
             "default_permissions",
+            "permission_profile",
             "hooks",
             r#""features".plugins"#,
             "mcp_servers.local.command",
@@ -469,5 +520,60 @@ mod tests {
             "--unknown=value".into(),
         ];
         run.validate_native_args().unwrap();
+    }
+
+    #[test]
+    fn native_network_controls_point_to_due_net_even_when_enabled() {
+        for (provider, args) in [
+            (
+                Provider::Claude,
+                vec!["--settings", r#"{"sandbox":{"network":{}}}"#],
+            ),
+            (
+                Provider::Codex,
+                vec!["-csandbox_workspace_write.network_access=true"],
+            ),
+            (
+                Provider::Codex,
+                vec!["--config", "permissions.example.network.enabled=true"],
+            ),
+            (
+                Provider::Codex,
+                vec!["--config=default_permissions=example"],
+            ),
+            (Provider::Codex, vec!["--permission-profile=example"]),
+        ] {
+            let mut run = RunOptions::new(provider);
+            run.access = Some(Access::Read);
+            run.net = true;
+            run.native_args = args.into_iter().map(str::to_owned).collect();
+            assert!(
+                run.validate_native_args()
+                    .unwrap_err()
+                    .message
+                    .contains("use --net")
+            );
+        }
+    }
+
+    #[test]
+    fn unrelated_native_access_conflicts_omit_the_net_hint() {
+        for (provider, args) in [
+            (
+                Provider::Claude,
+                vec!["--settings", r#"{"model":"example"}"#],
+            ),
+            (Provider::Claude, vec![r#"--settings={"model":"example"}"#]),
+            (Provider::Claude, vec!["--settings", "settings.json"]),
+            (Provider::Codex, vec!["--profile", "work"]),
+            (Provider::Codex, vec!["-pwork"]),
+            (Provider::Codex, vec!["--config", "profile=work"]),
+        ] {
+            let mut run = RunOptions::new(provider);
+            run.access = Some(Access::Read);
+            run.native_args = args.into_iter().map(str::to_owned).collect();
+            let message = run.validate_native_args().unwrap_err().message;
+            assert!(message.ends_with("conflicts with --access"), "{message}");
+        }
     }
 }

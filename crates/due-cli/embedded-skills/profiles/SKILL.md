@@ -34,6 +34,7 @@ flag or parameter would have replaced the field.
 | `model` | Nonempty native model string, or null for the provider default |
 | `effort` | `low`, `medium`, `high`, or null |
 | `access` | `read` or `edit` for `due run`. Resident sessions reject this field |
+| `net` | Boolean for `due run`, default false. True requires a merged access mode |
 | `env` | Array of caller variable names to pass through with a merged access mode |
 | `cwd` | Directory string or null |
 | `timeout` | Positive duration such as `30s` or `5m`, or null for no deadline |
@@ -74,6 +75,9 @@ Native arguments replace as a whole list everywhere. Supplying `-- ARGS` to
 `due run`, or `native_args` to `session.open`, discards the profile's list,
 including any permission grants and restrictions. Copy the complete intended
 list when you change one entry.
+
+`--net` sets `net` to true. To turn it off, set `net` to false or omit it in
+the profile. Resident sessions reject `net: true`.
 
 Repeated `--env NAME` flags replace the entire profile `env` list. Omitting
 the flags inherits it. Remove the field from the file or set it to `[]`
