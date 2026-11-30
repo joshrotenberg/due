@@ -6,13 +6,17 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::{
-    Action, HOST_TIMEOUT, Host, MANIFEST, MARKER, ResolvedHost, Selection, Step, directory,
-    installed, list_plugins, missing_bundle_files, read_metadata, registration, resolve_hosts,
-    run_host, validate_tree,
+    Action, CLAUDE_HOOKS, HOST_TIMEOUT, Host, MANIFEST, MCP_CONFIG, Metadata, ResolvedHost,
+    Selection, Step, directory,
+    hooks::{self, HookStatus},
+    installed, list_plugins, missing_bundle_files, registration, resolve_hosts, run_host,
+    validate_tree,
 };
 
 /// Inputs for inspecting the bundled delegate plugin.
 pub struct StatusOptions {
+    /// Report local package information without starting a host.
+    pub dry_run: bool,
     /// Select the hosts to inspect.
     pub host: Host,
     /// Override the managed marketplace directory.
@@ -21,6 +25,8 @@ pub struct StatusOptions {
     pub claude_bin: Option<PathBuf>,
     /// Override the Codex executable.
     pub codex_bin: Option<PathBuf>,
+    /// Current Due executable, used to recognize a matching user-managed hook.
+    pub due_binary: Option<PathBuf>,
     /// Version of the Due executable represented by the report.
     pub cli_version: String,
 }
@@ -43,6 +49,14 @@ pub struct HostStatus {
     pub marketplace: &'static str,
     /// Location the host records for the `due-local` marketplace.
     pub marketplace_path: Option<PathBuf>,
+    /// Whether the managed plugin declares the optional MCP server.
+    pub mcp: bool,
+    /// Whether the SessionStart hook is present, or null when it is unknown.
+    pub hook: Option<bool>,
+    /// Whether a present hook belongs to Due.
+    pub hook_managed: Option<bool>,
+    /// Why the hook could not be inspected.
+    pub hook_error: Option<String>,
     /// Diagnostic, if the host could not be inspected.
     pub error: Option<String>,
 }
@@ -70,7 +84,8 @@ pub struct StatusReport {
     schema_version: u32,
     cli_version: String,
     /// `reported` when every selected host was inspected or is unavailable,
-    /// `incomplete` when one could not be inspected, `not_ready` or `cancelled`.
+    /// `planned` when host inspection is skipped, `incomplete` when inspection
+    /// failed, `not_ready` or `cancelled`.
     pub status: &'static str,
     /// Plugin version bundled in this executable.
     pub bundled_version: String,
@@ -98,7 +113,7 @@ impl StatusReport {
     }
 }
 
-fn package_status(install_dir: PathBuf) -> PackageStatus {
+fn package_status(install_dir: PathBuf) -> (PackageStatus, Option<Metadata>) {
     let mut status = PackageStatus {
         install_dir,
         state: "absent",
@@ -108,27 +123,25 @@ fn package_status(install_dir: PathBuf) -> PackageStatus {
         error: None,
     };
     let root = &status.install_dir;
-    if let Err(error) = validate_tree(root, false) {
-        status.state = "unmanaged";
-        status.error = Some(error);
-    } else if root.join(MARKER).exists() {
-        match read_metadata(root) {
-            Ok(metadata) => {
-                status.state = "present";
-                status.update_available = missing_bundle_files(root);
-                status.cli_version = Some(metadata.cli_version);
-                status.version = fs::read(root.join("plugin/due/plugin.json"))
-                    .ok()
-                    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                    .and_then(|manifest| manifest["version"].as_str().map(str::to_owned));
-            }
-            Err(error) => {
-                status.state = "unmanaged";
-                status.error = Some(error);
-            }
+    let metadata = match validate_tree(root, false) {
+        Ok(Some(metadata)) => {
+            status.state = "present";
+            status.update_available = missing_bundle_files(root, &metadata);
+            status.cli_version = Some(metadata.cli_version.clone());
+            status.version = fs::read(root.join("plugin/due/plugin.json"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .and_then(|manifest| manifest["version"].as_str().map(str::to_owned));
+            Some(metadata)
         }
-    }
-    status
+        Ok(None) => None,
+        Err(error) => {
+            status.state = "unmanaged";
+            status.error = Some(error);
+            None
+        }
+    };
+    (status, metadata)
 }
 
 fn failure(step: &Step) -> String {
@@ -171,16 +184,21 @@ where
             return report;
         }
     };
-    report.package = Some(package_status(root.clone()));
-    let cancel = match cancellation() {
-        Ok(cancel) => cancel,
-        Err(error) => {
-            report.error = Some(format!("register inspection cancellation: {error}"));
-            return report;
+    let (package, metadata) = package_status(root.clone());
+    report.package = Some(package);
+    let cancel = if args.dry_run {
+        None
+    } else {
+        match cancellation() {
+            Ok(cancel) => Some(cancel),
+            Err(error) => {
+                report.error = Some(format!("register inspection cancellation: {error}"));
+                return report;
+            }
         }
     };
     tokio::pin!(cancel);
-    report.status = "reported";
+    report.status = if args.dry_run { "planned" } else { "reported" };
     for host in &hosts {
         let mut result = HostStatus {
             host: host.name.into(),
@@ -190,28 +208,37 @@ where
             enabled: None,
             marketplace: "unknown",
             marketplace_path: None,
+            mcp: false,
+            hook: Some(false),
+            hook_managed: Some(false),
+            hook_error: None,
             error: None,
         };
-        if !host.available {
-            result.state = "unavailable";
-            report.hosts.push(result);
-            continue;
-        }
         if report.status == "cancelled" {
             report.hosts.push(result);
             continue;
         }
+        if !host.available {
+            result.state = "unavailable";
+        }
+        let inspect = host.available && !args.dry_run;
         for (action, arguments) in [
             (Action::InspectPlugins, list_plugins(host)),
             (
                 Action::InspectMarketplace,
                 vec!["plugin", "marketplace", "list", "--json"],
             ),
-        ] {
+        ]
+        .into_iter()
+        .filter(|_| inspect)
+        {
             let step = run_host(
                 &host.command(action, &arguments),
                 HOST_TIMEOUT,
-                cancel.as_mut(),
+                cancel
+                    .as_mut()
+                    .as_pin_mut()
+                    .expect("inspection cancellation"),
             )
             .await;
             let observation = if !step.success {
@@ -246,6 +273,46 @@ where
                     "incomplete"
                 };
                 break;
+            }
+        }
+        if let Some(metadata) = &metadata {
+            let managed = if args.dry_run {
+                metadata
+                    .hosts
+                    .as_ref()
+                    .is_some_and(|hosts| hosts.contains(&result.host))
+            } else {
+                result.state == "installed" && result.marketplace == "registered"
+            };
+            result.mcp = managed && metadata.bundle.mcp && root.join(MCP_CONFIG).is_file();
+            if host.name == "claude" {
+                let hook =
+                    managed && metadata.bundle.claude_hook && root.join(CLAUDE_HOOKS).is_file();
+                result.hook = Some(hook);
+                result.hook_managed = Some(hook);
+            }
+        }
+        if host.name == "codex" && report.status != "cancelled" {
+            let record = metadata
+                .as_ref()
+                .and_then(|metadata| metadata.codex_hook.as_ref());
+            let binary = args
+                .due_binary
+                .as_deref()
+                .filter(|path| path.to_str().is_some());
+            match hooks::inspect(record, binary) {
+                Ok(hook) => {
+                    result.hook = Some(!matches!(hook, HookStatus::Absent));
+                    result.hook_managed = Some(matches!(hook, HookStatus::Managed));
+                }
+                Err(error) => {
+                    result.hook = None;
+                    result.hook_managed = None;
+                    result.hook_error = Some(error);
+                    if !args.dry_run {
+                        report.status = "incomplete";
+                    }
+                }
             }
         }
         report.hosts.push(result);

@@ -16,6 +16,17 @@ interface is available, tell the user and stop.
 `recall_sessions` accepts `action=list`, `show`, `transcript`, or `text`.
 See `due skills show mcp` for tool fields and resource templates.
 
+Use `due plugin install --hook` to register a five-second SessionStart hook
+that gives Recall the current session ID. Claude loads the plugin's
+`hooks/hooks.json`. Codex runs the group added to `$CODEX_HOME/hooks.json`
+(default `~/.codex/hooks.json`). You can also add `--mcp` to write the plugin's
+`.mcp.json` and wire it into both native manifests. The host launches the
+absolute Due executable with `mcp` in its starting directory. That directory
+bounds the `run` tool. The Recall tools can read every available session on
+the machine. `--hook` requires `recall` and `--mcp` requires `mcp-stdio`.
+Repeat setup with only the options you want to keep, or use
+`due plugin uninstall` to remove the plugin and its integrations.
+
 Recall caches its index at `~/.cache/due/recall/index.db`, or
 `$XDG_CACHE_HOME/due/recall/index.db` when `XDG_CACHE_HOME` is absolute.
 Set `DUE_RECALL_HOME` to override the cache directory. You can safely

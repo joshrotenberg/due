@@ -171,8 +171,49 @@ CLI. Existing matching marketplace registrations are retained. An existing
 Claude user installation is updated; Codex uses its native `plugin add` command.
 Conflicting marketplace roots are reported instead of overwritten.
 
-No provider turn, MCP server, background service, permission change or caller
-trial is started. Native registration commands have a 30-second deadline and a
+### Opt in to MCP or the session-start hook
+
+```sh
+due plugin install --mcp --hook --dry-run
+due plugin install --mcp --hook
+due plugin status
+```
+
+Use either option on its own or combine them. `--mcp` requires a build with
+`mcp-stdio`. It writes `plugin/due/.mcp.json` under the managed marketplace
+root and references it from both native manifests. The host launches the
+absolute path of the executable that ran setup with the single argument
+`mcp`. The server uses the directory where the host starts it. That
+directory confines the MCP `run` tool. With the `recall` feature, the Recall
+tools can read every available Claude Code and Codex session on the machine.
+
+`--hook` requires a build with `recall`. The five-second SessionStart hook
+runs `due recall hook session-start` with the selected provider to give the
+session its own ID for Recall filters. For Claude Code, setup writes
+`plugin/due/hooks/hooks.json` in the package. For Codex, it atomically edits
+`$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`). The Codex home
+directory must already exist. Existing JSON must have the expected shape
+and be a regular file. Due preserves the file mode on Unix and refuses to
+replace a hard-linked file. Other entries and keys retain their values, though
+the JSON formatting may change. An identical user-managed hook is reported
+as present and left in place.
+
+Reinstall with only the options you want to keep for the selected hosts,
+using the same package directory. Hooks for unselected hosts keep their
+previous settings. The MCP declaration is shared. Select every registered
+host to add, remove, or change it. Use `--host both` when both hosts are
+registered or when the package predates host tracking. Claude Code picks up
+package changes on its next plugin update. Select Codex to change its user
+hook, with the same `CODEX_HOME` used at install.
+`due plugin uninstall` removes the plugin and its integrations.
+Codex removal matches the exact recorded group. Due deletes an empty
+`hooks.json` it created and keeps a preexisting file, including any empty
+configuration it already contained.
+
+Setup registers the package. With `--mcp`, the host starts the server when it
+loads the plugin. With `--hook`, each selected host runs
+`due recall hook session-start` at each session start.
+Native registration commands have a 30-second deadline and a
 64-KiB limit per output stream. Argument vectors are passed directly, without a
 shell. Native output received before cancellation or timeout is retained in the failed
 step; output-limit failures retain a capped prefix and mark its stream as
@@ -193,8 +234,8 @@ a fresh session. Codex uses the [official local-plugin workflow](https://develop
 
 ### Updating and recovering setup
 
-Rebuild/install Due, then repeat `due plugin install` with the same host and directory
-options. Package files come from that exact binary, with no runtime checkout reads
+Rebuild/install Due, then repeat `due plugin install` with the same host,
+directory and integration options. Package files come from that exact binary, with no runtime checkout reads
 or downloads by Due. A package missing newly bundled files shows an update
 available in `due plugin status` and can still be uninstalled. Verify the
 bundled skills in a fresh host session. On a
@@ -218,6 +259,10 @@ concurrent install and uninstall operations. After an interrupted operation,
 confirm no plugin command is active before inspecting/removing a stale lock and
 re-running. `.due-install.json` also records which hosts were registered against
 the directory, which decides when an uninstall may delete it.
+Markers with optional package files or a managed Codex hook use format
+version 2. Current Due builds read versions 1 and 2. Older installers
+that only support version 1 refuse a version 2 package. Use a current
+build to remove the optional integrations before rolling back.
 
 JSON output includes `status`, `plan`, `files_written`, `completed_steps`,
 `skipped_steps`, `failed_step` and `error`, with `schema_version` and `cli_version`.
@@ -354,6 +399,10 @@ A `due-local` marketplace registered at another location is reported and left
 in place: pass that location as `--install-dir`, or remove it with the host
 commands above. A host that fails does not stop the next host; its earlier
 steps stay applied, the directory is kept, and the same command can be re-run.
+If the Codex CLI is unavailable, Due can still remove its recorded
+SessionStart hook and clear its ownership record. The report shows the hook
+outcome and returns `partial_uninstall` because native removal is pending.
+If the hook was deleted by hand, Due clears the record.
 
 The managed directory is deleted once every selected host is uninstalled and
 no other host is recorded as using it. With the default of both hosts it is
@@ -367,8 +416,10 @@ anything else is refused before any host command runs.
 metadata, but starts no host process and changes nothing. The JSON report has
 `status`, `plan`, `hosts` (one `plugin` and `marketplace` outcome for each
 host: `removed`, `absent`, `failed`, `not_attempted`, or `planned` in a dry
-run), `directory` (`removed`, `kept`, `absent` or `failed`, with a `reason`),
-`files_removed`, `completed_steps`, `skipped_steps`, `failed_steps` and
+run), the Codex `hook` outcome, `directory` (`removed`, `kept`, `absent` or
+`failed`, with a `reason`), `files_removed`, `files_written` (files rewritten
+during removal, such as `hooks.json` or a retained package marker),
+`completed_steps`, `skipped_steps`, `failed_steps` and
 `error`. `planned` and `uninstalled` exit 0; `not_ready` and
 `partial_uninstall` exit 1; cancellation exits 130.
 
@@ -377,9 +428,22 @@ and `plugin marketplace list` commands and reports, for each host, a `state`
 (`installed`, `not_installed`, `unavailable` when the host CLI is not found, or
 `unknown` when the listing failed), the `version` and `enabled` values the host
 reports, and whether the marketplace is `registered` at the managed directory,
-`elsewhere` or `absent`. It also reports the managed directory's package and
+`elsewhere` or `absent`. The `mcp` and Claude `hook` fields describe the
+managed package declarations for a registered, installed plugin.
+For Codex, status reads `$CODEX_HOME/hooks.json` and reports whether the
+matching hook is present and managed by Due. A different recorded path
+makes the hook unknown (`null` in JSON) and the diagnostic names both paths.
+
+`due plugin status --dry-run` returns `planned` with exit 0 after resolving
+the paths. Available hosts have `unknown` plugin and marketplace states,
+and host-reported version and enabled values are unknown. Due infers
+Claude's `mcp` and `hook` from the marker's recorded Claude registration,
+option flags, and the corresponding files. It still reads the Codex hook file.
+
+Status also reports the managed directory's package and
 `bundled_version`, the plugin version in the running binary. It exits 0 when
-every selected host was inspected or is unavailable, and 1 otherwise.
+every selected host was inspected or is unavailable and the hook inspection
+succeeds. Incomplete inspection exits 1.
 
 No background cleanup is installed. For a legacy `due-dev` registration, follow
 the [migration](#migrating-a-checkout-based-installation) instructions instead.

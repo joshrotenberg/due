@@ -488,6 +488,7 @@ pub const PLUGIN_INSTALL: &str = r#"GETTING STARTED
   due plugin install --host claude --dry-run --output json
   due plugin install --host claude      Install/update only Claude Code's plugin
   due plugin install --host codex       Install/update only Codex's plugin
+  due plugin install --mcp --hook        Install both optional integrations
 
 WHAT SETUP DOES
   The binary embeds the delegate, work-loop and recall skills and the manifests.
@@ -497,6 +498,19 @@ WHAT SETUP DOES
   --install-dir DIR overrides the package root, not the host's user profile.
   Keep that directory in place and due on the host's PATH. Setup does not install
   Due or provider binaries, manage credentials, or start a model turn.
+
+OPTIONAL INTEGRATIONS
+  --mcp adds plugin/due/.mcp.json and references it from both native plugin
+  manifests. The host starts the absolute Due executable with `mcp` in the
+  host's starting directory. That directory bounds the run tool. With recall
+  enabled, the Recall tools can read sessions across the machine.
+  --hook adds a five-second SessionStart hook that gives Recall the current
+  session ID. Claude loads plugin/due/hooks/hooks.json. For Codex, Due adds one
+  group to hooks.SessionStart in $CODEX_HOME/hooks.json (default ~/.codex).
+  Reinstall applies hook options to selected hosts. The Codex home directory
+  must exist. To change the shared MCP declaration, select both hosts if
+  both are registered. Omit an option on reinstall to remove it, or use
+  due plugin uninstall to remove the plugin and its integrations.
 
 PREVIEW AND RECOVERY
   --dry-run reads local metadata and resolves selected host executables; it
@@ -530,6 +544,9 @@ WHAT REMOVAL DOES
   uninstalls due@due-local when it is installed, and removes the due-local
   marketplace when it is registered at the managed directory. Steps that have
   nothing to remove are skipped, so a repeated uninstall succeeds.
+  For Codex, Due removes its exact recorded SessionStart group from hooks.json.
+  Due clears that hook even if the Codex CLI is unavailable. The result is
+  partial_uninstall while native removal is pending.
   A due-local marketplace registered at another location is reported and left
   alone; pass that location as --install-dir or remove it with the host CLI.
   The managed directory is deleted once every selected host is uninstalled and
@@ -549,7 +566,8 @@ PREVIEW AND RECOVERY
 
 OUTPUT AND EXIT CODES
   Text is a removal summary; --output json returns one versioned removal report
-  with a result for each host and for the directory.
+  with a result for each host and for the directory. files_written lists files
+  rewritten during removal, such as hooks.json or a retained package marker.
   0: planned/uninstalled; 1: not ready or partial uninstall; 130: cancelled;
   2: argument error. Removal starts no model work.
 
@@ -561,11 +579,17 @@ pub const PLUGIN_STATUS: &str = r#"GETTING STARTED
   due plugin status                     Inspect both hosts
   due plugin status --host claude       Inspect only Claude Code
   due plugin status --output json       One versioned report
+  due plugin status --dry-run           Inspect local records without starting hosts
 
 WHAT STATUS REPORTS
   For each selected host: whether due@due-local is installed, the version and
   enabled state the host reports, and whether the due-local marketplace is
   registered at the managed directory, elsewhere, or absent.
+  Claude's mcp and hook describe the managed package declarations. Claude
+  Code picks up package changes on its next plugin update. For Codex, status
+  reads $CODEX_HOME/hooks.json (default ~/.codex/hooks.json) and reports
+  whether the matching hook is present and managed by Due. If the recorded
+  and current hooks paths differ, status reports the hook as unknown.
   For the managed directory: whether the package is present, its plugin
   version, the Due version that wrote it, and update_available when bundled
   files are missing. bundled_version is the plugin
@@ -573,14 +597,18 @@ WHAT STATUS REPORTS
   A selected host whose CLI is not found is reported as unavailable.
 
 READ-ONLY
-  Status runs only each host's `plugin list` and `plugin marketplace list`
-  commands, writes no file and changes no registration. It starts no model work
-  and does not verify skill discovery in a host session.
+  Status reads local files and uses each host's `plugin list` and
+  `plugin marketplace list` commands. It starts no model work.
+  --dry-run returns planned with exit 0 after resolving the paths. For an
+  available host, plugin and marketplace states stay unknown. Host version
+  and enabled state also stay unknown. Claude's mcp and hook are inferred
+  from the recorded host registration, option flags and package files.
+  The preview still inspects the Codex hooks file.
 
 OUTPUT AND EXIT CODES
   Text is a summary; --output json returns one versioned status report.
-  0: every selected host was inspected or is unavailable; 1: a host could not
-  be inspected or the paths are invalid; 130: cancelled; 2: argument error.
+  0: planned or reported. 1: incomplete inspection or invalid paths.
+  130: cancelled. 2: argument error.
 
 LEARN MORE
   due plugin install --help            Install or refresh the plugin
