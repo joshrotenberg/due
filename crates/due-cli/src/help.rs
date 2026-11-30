@@ -226,6 +226,20 @@ pub const RUN: &str = r#"GETTING STARTED
     due run --provider claude -p 'Explain this repository without changing files.'
     printf '%s\n' 'Review the current diff.' | due run --provider codex --stdin --output json
 
+EDIT A PROMPT
+    due run --provider codex --editor --output json > result.json
+  On Unix, --editor uses VISUAL, then EDITOR, then vi. Blank values are
+  skipped. The editor runs in Due's working directory and uses the controlling
+  terminal. --cwd applies to the provider. The request prompt supplies the
+  initial text. Saving empty or whitespace-only text or exiting the editor
+  with an error ends the run with exit 2. The editor handles terminal Ctrl-C.
+  Due ignores SIGINT and SIGQUIT during editing. SIGTERM or SIGHUP sent to
+  Due stops the editor, keeps its directory, and exits 130.
+  With a nonempty edit, any unsuccessful run keeps due-prompt.md and reports
+  its temporary path. The system may remove the temporary directory.
+  With --trace=json the notice is a prompt_saved JSON line on stderr.
+  --dry-run opens the editor and reports the prompt byte count.
+
 PROFILES AND RESUME
   Save reusable defaults in worker.json:
     {"schema_version":1,"provider":"claude","ephemeral":false}

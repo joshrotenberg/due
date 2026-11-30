@@ -38,7 +38,6 @@ pub struct Progress(Option<Arc<Run>>);
 struct Run {
     id: String,
     provider: Provider,
-    start: Instant,
     detail: bool,
     span: tracing::Span,
     state: Mutex<State>,
@@ -47,6 +46,7 @@ struct Run {
 
 struct State {
     seq: u64,
+    start: Instant,
     last_activity: Instant,
     session: Option<String>,
     pid: Option<u32>,
@@ -139,11 +139,11 @@ pub fn start(run: &RunArgs) -> Result<(Progress, Option<TraceGuard>), RunError> 
     let progress = Progress(Some(Arc::new(Run {
         id,
         provider: run.provider,
-        start: now,
         detail: run.trace_detail,
         span,
         state: Mutex::new(State {
             seq: 0,
+            start: now,
             last_activity: now,
             session: None,
             pid: None,
@@ -173,7 +173,10 @@ impl Progress {
     }
 
     pub fn started(&self, args: &RunArgs) {
-        self.emit("run_started", true, |_, fields| {
+        self.emit("run_started", true, |state, fields| {
+            // Trace setup can precede interactive editing.
+            state.start = Instant::now();
+            state.last_activity = state.start;
             fields.insert("resumed".into(), json!(args.resume.is_some()));
             fields.insert("ephemeral".into(), json!(args.ephemeral));
             fields.insert("dry_run".into(), json!(args.dry_run));
@@ -271,7 +274,7 @@ impl Progress {
         fields.insert("seq".into(), json!(state.seq));
         fields.insert(
             "elapsed_ms".into(),
-            json!(millis(now.duration_since(run.start))),
+            json!(millis(now.duration_since(state.start))),
         );
         fields.insert(
             "timestamp_ms".into(),
