@@ -37,6 +37,9 @@ impl Fixture {
     fn command(&self, mode: &str) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_due"));
         command
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("TMPDIR", self.root.path())
             .args(["run", "--binary", "bin/fake-provider"])
             .current_dir(self.root.path())
             .env("DUE_TEST_DIR", self.root.path().join("capture"))
@@ -958,7 +961,6 @@ fn access_is_validated_after_overlay_and_reported_in_the_plan() {
             .args(["--request"])
             .arg(fixture.request(&profile))
             .args(["--dry-run", "--output", "json"])
-            .env_clear()
             .env("CODEX_THREAD_ID", "private-marker");
         if let Some(mode) = flag {
             command.args(["--access", mode]);
@@ -1020,4 +1022,268 @@ printf '%s\n' "${CODEX_THREAD_ID-unset}" "${ANTHROPIC_MODEL-unset}" "${CLAUDE_CO
             }
         }
     }
+}
+
+#[test]
+fn access_filters_secrets_from_the_child_without_reporting_values() {
+    const NAMED: &str = "opaque-fixture-value-for-token";
+    const SHAPED: &str = "fixture-prefix sk-abcdefghijklmnopqrstuvwxyz fixture-suffix";
+    for provider in ["claude", "codex"] {
+        let fixture = Fixture::new(provider);
+        let command = || {
+            let mut command = fixture.command("capture_environment");
+            command
+                .args(["--provider", provider, "-p", "test"])
+                .env("CUSTOM_TOKEN", NAMED)
+                .env("CUSTOM_SETTING", SHAPED)
+                .env("KEYBOARD_LAYOUT", "dvorak");
+            command
+        };
+        let read_names = || String::from_utf8(fixture.capture("variable-names")).unwrap();
+        let assert_no_values = |bytes: &[u8]| {
+            let text = String::from_utf8_lossy(bytes);
+            for value in [NAMED, "sk-abcdefghijklmnopqrstuvwxyz"] {
+                assert!(!text.contains(value), "a caller variable value leaked");
+            }
+        };
+
+        let output = run(command().args([
+            "--access",
+            "read",
+            "--output",
+            "json",
+            "--trace=json",
+            "--trace-file",
+            "trace.jsonl",
+        ]));
+        let executed = result(&output, 0, "succeeded");
+        assert_eq!(
+            executed["env"]["removed"],
+            json!(["CUSTOM_SETTING", "CUSTOM_TOKEN"])
+        );
+        assert_no_values(&output.stdout);
+        assert_no_values(&output.stderr);
+        assert_no_values(&fs::read(fixture.root.path().join("trace.jsonl")).unwrap());
+        let names = read_names();
+        assert!(names.lines().any(|name| name == "KEYBOARD_LAYOUT"));
+        for removed in ["CUSTOM_TOKEN", "CUSTOM_SETTING"] {
+            assert!(!names.lines().any(|name| name == removed));
+        }
+
+        let output = run(command().args([
+            "--access",
+            "edit",
+            "--output",
+            "json",
+            "--env",
+            "CUSTOM_TOKEN",
+            "--env",
+            "MISSING",
+        ]));
+        let executed = result(&output, 0, "succeeded");
+        assert_eq!(executed["env"]["removed"], json!(["CUSTOM_SETTING"]));
+        assert_eq!(executed["env"]["passed"], json!(["CUSTOM_TOKEN"]));
+        assert_eq!(executed["env"]["not_set"], json!(["MISSING"]));
+        assert!(read_names().lines().any(|name| name == "CUSTOM_TOKEN"));
+        assert_no_values(&output.stdout);
+        assert_no_values(&output.stderr);
+
+        let output = run(command().args(["--output", "json"]));
+        assert!(result(&output, 0, "succeeded").get("env").is_none());
+        let names = read_names();
+        for inherited in ["CUSTOM_TOKEN", "CUSTOM_SETTING", "KEYBOARD_LAYOUT"] {
+            assert!(names.lines().any(|name| name == inherited));
+        }
+
+        let profile = fixture.request(&json!({
+            "schema_version":1, "access":"read", "env":["CUSTOM_TOKEN", "MISSING"]
+        }));
+        let output = run(command().arg("--request").arg(&profile).args([
+            "--dry-run",
+            "--output",
+            "json",
+            "--trace=json",
+            "--trace-file",
+            "plan.jsonl",
+        ]));
+        let plan = result(&output, 0, "planned");
+        let report = &plan["invocation"]["env"];
+        assert_eq!(&plan["env"], report);
+        assert_eq!(report["removed"], json!(["CUSTOM_SETTING"]));
+        assert_eq!(report["passed"], json!(["CUSTOM_TOKEN"]));
+        assert_eq!(report["not_set"], json!(["MISSING"]));
+        assert_no_values(&output.stdout);
+        assert_no_values(&output.stderr);
+        assert_no_values(&fs::read(fixture.root.path().join("plan.jsonl")).unwrap());
+
+        let output = run(command().arg("--request").arg(&profile).args([
+            "--dry-run",
+            "--output",
+            "json",
+            "--env",
+            "CUSTOM_SETTING",
+            "--env",
+            "KEYBOARD_LAYOUT",
+        ]));
+        let plan = result(&output, 0, "planned");
+        let report = &plan["invocation"]["env"];
+        assert_eq!(report["removed"], json!(["CUSTOM_TOKEN"]));
+        assert_eq!(
+            report["passed"],
+            json!(["CUSTOM_SETTING", "KEYBOARD_LAYOUT"])
+        );
+        assert!(report.get("not_set").is_none());
+        assert_no_values(&output.stdout);
+
+        let output = run(command().args(["--access", "read", "--dry-run"]));
+        assert!(output.status.success());
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains("2 removed"));
+        assert!(!text.contains("CUSTOM_TOKEN") && !text.contains("CUSTOM_SETTING"));
+    }
+}
+
+#[test]
+fn text_execution_warns_about_missing_names_and_filtered_cloud_credentials() {
+    let fixture = Fixture::new("claude");
+    let command = || {
+        let mut command = fixture.command("capture_environment");
+        command
+            .args([
+                "--provider",
+                "claude",
+                "-p",
+                "test",
+                "--access",
+                "read",
+                "--env",
+                "MISSING",
+            ])
+            .env("CLAUDE_CODE_USE_BEDROCK", "1")
+            .env("AWS_BEARER_TOKEN_BEDROCK", "fixture-credential")
+            .env("UNRELATED_TOKEN", "another-fixture-credential");
+        command
+    };
+    let text = run(&mut command());
+    assert!(text.status.success());
+    let warnings = String::from_utf8(text.stderr).unwrap();
+    assert_eq!(
+        warnings.lines().collect::<Vec<_>>(),
+        [
+            "due: warning: requested environment variable \"MISSING\" was not set",
+            "due: warning: CLAUDE_CODE_USE_BEDROCK is enabled. Pass the filtered credential variables with --env AWS_BEARER_TOKEN_BEDROCK",
+        ]
+    );
+    let plan = run(command().arg("--dry-run"));
+    assert!(plan.status.success());
+    assert_eq!(
+        String::from_utf8(plan.stderr).unwrap().trim(),
+        warnings.lines().nth(1).unwrap()
+    );
+    let output = run(command().args(["--output", "json"]));
+    let executed = result(&output, 0, "succeeded");
+    assert_eq!(executed["env"]["not_set"], json!(["MISSING"]));
+    assert_eq!(
+        executed["env"]["cloud_auth"],
+        json!([{"switch":"CLAUDE_CODE_USE_BEDROCK","pass":["AWS_BEARER_TOKEN_BEDROCK"]}])
+    );
+    assert!(output.stderr.is_empty());
+    assert!(!executed.to_string().contains("fixture-credential"));
+
+    let output = run(command().args(["--output", "json", "--env", "AWS_BEARER_TOKEN_BEDROCK"]));
+    let executed = result(&output, 0, "succeeded");
+    assert_eq!(
+        executed["env"]["passed"],
+        json!(["AWS_BEARER_TOKEN_BEDROCK"])
+    );
+    assert!(executed["env"].get("cloud_auth").is_none());
+}
+
+#[test]
+fn invalid_environment_requests_stop_before_launch_or_tracing() {
+    let fixture = Fixture::new("codex");
+    for (args, expected) in [
+        (&["--env", "BUILD_TOKEN"][..], "requires --access"),
+        (
+            &["--access", "edit", "--env", ""][..],
+            "nonempty variable name",
+        ),
+        (
+            &["--access", "read", "--env", "BUILD_TOKEN=private-input"][..],
+            "nonempty variable name",
+        ),
+        (
+            &["--access", "read", "--env", "CODEX_THREAD_ID"][..],
+            "calling-session marker",
+        ),
+        (
+            &[
+                "--access",
+                "read",
+                "--env",
+                "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+            ][..],
+            "managed by Due",
+        ),
+        (
+            &["--access", "read", "--env", "ANTHROPIC_MODEL"][..],
+            "model or effort",
+        ),
+    ] {
+        let output = run(fixture
+            .command("success")
+            .args([
+                "--provider",
+                "codex",
+                "-p",
+                "test",
+                "--output",
+                "json",
+                "--trace-file",
+                "trace.jsonl",
+            ])
+            .args(args));
+        let value = result(&output, 2, "failed");
+        let message = value["error"]["message"].as_str().unwrap();
+        assert!(message.starts_with("--env on the command line"));
+        assert!(message.contains(expected));
+        if expected == "requires --access" {
+            assert!(message.contains("request's access field"));
+        }
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("private-input"));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("private-input"));
+        assert!(!fixture.was_spawned());
+        assert!(!fixture.root.path().join("trace.jsonl").exists());
+    }
+    for env in [json!("NAME=private-input"), json!(["NAME=private-input"])] {
+        let profile = fixture.request(&json!({
+            "schema_version":1, "provider":"codex", "prompt":"test", "access":"read", "env":env,
+        }));
+        let output = run(fixture
+            .command("success")
+            .arg("--request")
+            .arg(profile)
+            .args(["--output", "json", "--env", "OVERRIDE"]));
+        let failed = result(&output, 2, "failed");
+        let message = failed["error"]["message"].as_str().unwrap();
+        assert!(message.contains("invalid --request JSON"));
+        assert!(message.contains("env"));
+        assert!(!message.contains("--env"));
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("private-input"));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("private-input"));
+        assert!(!fixture.was_spawned());
+    }
+    let profile = fixture.request(&json!({
+        "schema_version":1, "provider":"codex", "prompt":"test", "env":["BUILD_TOKEN"],
+    }));
+    let output = run(fixture
+        .command("success")
+        .arg("--request")
+        .arg(profile)
+        .args(["--output", "json"]));
+    let failed = result(&output, 2, "failed");
+    let message = failed["error"]["message"].as_str().unwrap();
+    assert!(message.starts_with("request field env"));
+    assert!(message.contains("--access") && message.contains("request's access field"));
+    assert!(!fixture.was_spawned());
 }

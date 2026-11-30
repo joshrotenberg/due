@@ -1,17 +1,32 @@
 use std::collections::BTreeMap;
+use std::fmt;
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// How a pilot runs a subprocess.
-#[derive(Debug)]
 pub enum Mode<'a> {
     Capture,
     InDirectory(&'a Path),
     Start(&'a BTreeMap<String, String>),
     Control(&'a str),
     Attach,
+}
+
+impl fmt::Debug for Mode<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Capture => f.write_str("Capture"),
+            Self::InDirectory(path) => f.debug_tuple("InDirectory").field(path).finish(),
+            Self::Start(env) => f
+                .debug_struct("Start")
+                .field("names", &env.keys().collect::<Vec<_>>())
+                .finish(),
+            Self::Control(input) => f.debug_tuple("Control").field(input).finish(),
+            Self::Attach => f.write_str("Attach"),
+        }
+    }
 }
 
 /// Output from a subprocess that started.
@@ -151,5 +166,18 @@ impl due_session::Host for SessionHost<'_> {
 
     fn pid_exists(&self, pid: u32) -> io::Result<bool> {
         self.0.pid_exists(pid)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn start_mode_debug_contains_names_only() {
+        let env = BTreeMap::from([("FIXTURE_TOKEN".into(), "private-fixture-value".into())]);
+        let text = format!("{:?}", Mode::Start(&env));
+        assert!(text.contains("FIXTURE_TOKEN"));
+        assert!(!text.contains("private-fixture-value"));
     }
 }

@@ -34,8 +34,9 @@ struct Input {
     #[schemars(schema_with = "provider_schema")]
     provider: Provider,
     prompt: String,
-    /// Defaults to read for file reads and sandboxed commands. Edit also allows
-    /// edits in the working directory. Inherit uses the provider's permissions.
+    /// Read (default) and edit filter the server environment for secrets.
+    /// Edit also allows edits in the working directory. Inherit uses the
+    /// provider's permissions and the inherited environment.
     #[serde(default)]
     access: AccessMode,
     model: Option<String>,
@@ -161,4 +162,17 @@ async fn execute(
     response.structured_content = Some(value);
     response.is_error = !matches!(result.status, Status::Succeeded);
     Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clients_cannot_request_environment_pass_through() {
+        let result = serde_json::from_value::<Input>(json!({
+            "provider": "codex", "prompt": "Review this.", "access": "read", "env": ["GITHUB_TOKEN"]
+        }));
+        assert!(result.is_err());
+    }
 }

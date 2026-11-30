@@ -20,7 +20,11 @@ case "$3" in
         if [ -f "$PILOT_STATE_DIR/started" ]; then exit 0; fi
         echo "no server running" >&2
         exit 1 ;;
-    -f) for token do :; done; printf '%s' "$token" > "$PILOT_STATE_DIR/started"; printf '%%0\n' ;;
+    -f)
+        if [ "${PILOT_CAPTURE_ENVIRONMENT:-}" = 1 ]; then
+            /bin/bash -c 'compgen -e' > "$PILOT_STATE_DIR/variable-names"
+        fi
+        for token do :; done; printf '%s' "$token" > "$PILOT_STATE_DIR/started"; printf '%%0\n' ;;
     show-options) /bin/cat "$PILOT_STATE_DIR/started" ;;
     display-message)
         case "$7" in
@@ -132,8 +136,58 @@ fn argument_surface_is_available_without_tmux() {
         status(&cli.run(&[verb, "--help"]), 0);
     }
     let help = String::from_utf8(cli.run(&["start", "--help"]).stdout).unwrap();
-    for flag in ["-r", "--edit", "--net", "--manual", "-m", "-e"] {
+    for flag in ["-r", "--edit", "--net", "--manual", "-m", "-e", "--env"] {
         assert!(help.contains(flag), "{flag}");
+    }
+}
+
+#[test]
+fn start_passes_requested_environment_names_to_the_tmux_server() {
+    let cli = Cli::new();
+    cli.executable("tmux", TMUX);
+    cli.executable("claude", "#!/bin/sh\nexit 99\n");
+    let output = cli
+        .command(&[
+            "start",
+            "claude",
+            "--env",
+            "BUILD_TOKEN",
+            "--env",
+            "MISSING",
+            "--output",
+            "json",
+        ])
+        .env("TMPDIR", cli.temp.path())
+        .env("PILOT_CAPTURE_ENVIRONMENT", "1")
+        .env("BUILD_TOKEN", "opaque-fixture-token")
+        .env("TOOL_SETTING", "sk-abcdefghijklmnopqrstuvwxyz")
+        .output()
+        .unwrap();
+    let result = document(output, 0);
+    assert_eq!(result["env"]["passed"], serde_json::json!(["BUILD_TOKEN"]));
+    assert_eq!(result["env"]["not_set"], serde_json::json!(["MISSING"]));
+    assert_eq!(
+        result["env"]["removed"],
+        serde_json::json!(["TOOL_SETTING"])
+    );
+    for value in ["opaque-fixture-token", "sk-abcdefghijklmnopqrstuvwxyz"] {
+        assert!(!result.to_string().contains(value));
+    }
+    let names = fs::read_to_string(cli.temp.path().join("pilots/variable-names")).unwrap();
+    assert!(names.lines().any(|name| name == "BUILD_TOKEN"));
+    assert!(!names.lines().any(|name| name == "TOOL_SETTING"));
+}
+
+#[test]
+fn start_rejects_tmux_passthrough_before_launch() {
+    let cli = Cli::new();
+    for name in ["TMUX", "TMUX_PANE"] {
+        let result = document(
+            cli.run(&["start", "claude", "--env", name, "--output", "json"]),
+            2,
+        );
+        let message = result["message"].as_str().unwrap();
+        assert!(message.contains(name) && message.contains("tmux session"));
     }
 }
 

@@ -82,8 +82,18 @@ transcript details.
 ## Run one turn
 
 `access` defaults to `read`, which allows file reads and sandboxed commands.
-`edit` also allows edits in the working directory. `inherit` uses the provider's
-own settings and permissions, as `due run` does when `--access` is omitted.
+`edit` also allows edits in the working directory. Both modes filter
+calling-session markers and secret-looking names and values from the server
+environment. The selected provider's sign-in and endpoint variables skip value
+checks and can be exposed to commands. The tool rejects an `env` input.
+With `inherit`, or with a resident worker started by `spawn`, the provider
+gets the server's whole environment. This also applies to the caller's
+environment in `due run` when `--access` is omitted. Rejecting `env` on the tool
+does not change those inheritance paths.
+
+When upgrading, account for tokens that earlier MCP `run` calls inherited.
+The default `read` access now filters secret-looking names and values.
+The structured run result reports environment changes by name in `env`.
 Set `cwd` to select the server's working directory or a directory inside it.
 Relative paths resolve from the server's working directory, which is also the
 default. The boundary applies after resolving symlinks. To run in several
