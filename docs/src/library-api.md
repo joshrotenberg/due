@@ -29,7 +29,7 @@ the original observations.
 The audit was made against commit `b789e97` with the pinned wrappers
 `claude-wrapper 0.14.11` and `codex-wrapper 0.4.9`, Claude Code 2.1.317 and
 codex-cli 0.165.0 on macOS. The baseline for source consumers is
-[Core library spike](core-spike.md#source-use-and-api-status).
+[Core library spike](internals/core-spike.md#source-use-and-api-status).
 
 ## Entry points
 

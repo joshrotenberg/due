@@ -1,0 +1,104 @@
+# Request files and profiles
+
+## JSON requests and profiles
+
+A request file supplies defaults for one invocation. Explicit execution flags
+replace its values; omitted flags retain them. This supports both complete tasks
+and reusable partial profiles:
+
+```json
+{"schema_version":1,"provider":"codex","ephemeral":true}
+```
+
+```sh
+due run --request examples/profile.json --stdin --output json < task.txt
+due run --request examples/profile.json --provider claude -p "Review the diff" \
+  --dry-run --output json
+due run --request task.json --timeout 30m --output json   # explicit time budget
+due run --request task.json --no-ephemeral --resume native-session-id \
+  --stdin --output json < follow-up.txt
+cat task.json | due run --request - -p "Use this replacement prompt" --output json
+```
+
+`due skills show profiles` covers the same files for `due run` and raw RPC,
+including the narrower native options resident sessions accept.
+
+Only `schema_version: 1` is required in the file. Supply a provider and a
+non-whitespace prompt through the request or CLI flags.
+The [request schema](../generated/schemas/request.md) describes the profile's
+structural shape; `due schema request` exports the installed version offline.
+The [full request](https://github.com/joshrotenberg/due/blob/main/examples/run-request.json) and [profile](https://github.com/joshrotenberg/due/blob/main/examples/profile.json)
+are examples. There is no profile search path, inheritance chain, or config store.
+
+| Field | Accepted final value or default |
+| --- | --- |
+| `provider` | `claude` or `codex`; may be omitted but cannot be null. |
+| `prompt` | Non-whitespace literal string; may be omitted but cannot be null. |
+| `model` | Nonempty native model string; omitted or null keeps the provider default. |
+| `effort` | `low`, `medium`, `high`, or null. |
+| `access` | `read` or `edit`, for `due run` only. Remove the field from the profile to clear it. |
+| `env` | Array of caller variable names to pass through, default empty. Requires a merged access mode. Repeated `--env NAME` replaces the entire list. |
+| `cwd` | Working directory string or null; defaults to the caller's directory. |
+| `timeout` | Positive duration string such as `30s` or `5m`, or null for no deadline. Omitting `--timeout` inherits it. |
+| `schema` | Answer-schema filename string or null. |
+| `resume` | Nonempty native session ID string or null. |
+| `ephemeral` | Boolean, default false; true conflicts with a non-null `resume`. |
+| `native_args` | Ordered array of strings, default empty. |
+
+Unknown or duplicate keys, unsupported versions, malformed JSON, and wrong JSON
+types fail before merging, even if a flag would replace the field. Semantic
+checks apply after merging: for example, `--timeout 2m` can replace a profile's
+invalid duration string. The request schema therefore documents structure;
+`--dry-run` also validates the resolved task. Duration parsing is not approximated
+with a schema regex.
+
+`--ephemeral` and `--no-ephemeral` explicitly override the profile's boolean.
+Native arguments after `--` replace the **entire** `native_args` list; they do not
+append. `--clear-native-args` provides an empty replacement. A bare `--` inherits
+the list. Replacement removes permission grants and restrictions too; supply the
+complete intended list if replacing it. Switching providers keeps inherited
+policy and other values, which must remain valid for the selected provider;
+Due does not silently discard options.
+
+Repeated `--env NAME` flags replace the entire `env` list. Omitting the flags
+inherits it. To clear the list, omit `env` from the request or set it to `[]`.
+The CLI has no flag to clear it. Clearing a profile's access mode likewise
+requires omitting its `access` field.
+
+`--prompt` or `--stdin` replaces the profile prompt. `--editor` uses it as
+the initial text. `--request -` reads all stdin as JSON and can be combined
+with `--prompt` or `--editor`.
+Request `cwd` and `schema` paths resolve from the caller's directory, not the
+request file's directory. Native argument paths follow the native CLI's rules.
+`schema` names the model-answer schema, distinct from Due's request schema.
+
+`--output`, `--dry-run`, `--binary`, and tracing flags are local CLI controls,
+not request fields. Output still defaults to text. Request intake errors in JSON
+mode use the result envelope with `provider: null`, `error.kind: invalid_input`,
+and exit 2. After resolution, runtime errors identify the selected provider.
+Clap syntax errors use stderr and exit 2. Intake precedes tracing, so intake
+failures may create no log. With both `--editor` and `--trace=json`, Due reports
+intake failures as `editor_run_error` JSON lines on stderr. Other prompt sources
+may print plain-text intake diagnostics.
+
+## A calling-agent workflow
+
+Save a bounded assignment as `task.txt`, choose a fresh trace path, then validate
+and execute the same merged input:
+
+```sh
+due run --request examples/profile.json --stdin --dry-run --output json \
+  < task.txt > plan.json
+due run --request examples/profile.json --stdin --output json \
+  --trace --trace-file run.jsonl < task.txt > result.json
+run_status=$?
+due trace summarize run.jsonl --output json > trace-summary.json
+# Retain run_status alongside result.json; the summarizer has its own exit status.
+```
+
+Inspect the run exit/status first. If the task requests structured data, check
+`structured_output_present` and independently validate `structured_output` against
+the answer schema. Then inspect the actual diff/artifacts and run the relevant
+checks. The trace explains observed activity; neither it nor a successful answer
+proves the changes are correct. A reviewer is a separate explicit Due invocation
+with its own prompt, result, and trace. The caller owns any follow-up or repair.

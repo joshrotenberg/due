@@ -44,7 +44,7 @@ embedded guide and compiles bundled SQLite for the search index. The
 `mcp-stdio` feature adds the stdio MCP command and its embedded guide.
 Check that the installed binary exposes `due mcp --help` and
 `due skills show mcp`, then follow the
-[MCP setup guide](../crates/due-cli/embedded-skills/mcp/SKILL.md) to configure your client.
+[MCP setup guide](generated/guides/mcp.md) to configure your client.
 
 Recall caches its index at `~/.cache/due/recall/index.db`. With an absolute
 `XDG_CACHE_HOME`, it lives at `$XDG_CACHE_HOME/due/recall/index.db`.
@@ -132,7 +132,7 @@ the symlink and restore the saved executable or use the regular Cargo install.
 
 The binary embeds the portable manifest, host compatibility manifests, and the
 delegate, work-loop and recall skills through the
-[`due-plugin` library](../crates/due-plugin/README.md). Once `due` is on PATH,
+[`due-plugin` library](https://github.com/joshrotenberg/due/blob/main/crates/due-plugin/README.md). Once `due` is on PATH,
 run from any directory:
 
 ```sh
@@ -244,7 +244,7 @@ due plugin install --host codex
 
 Use the Claude plugin manager's equivalent commands for a legacy Claude setup.
 Other plugins and host settings are left to the native host. The checked-in
-[`plugin/due`](../plugin/due) package remains the canonical skill/manifest source
+[`plugin/due`](https://github.com/joshrotenberg/due/tree/main/plugin/due) package remains the canonical skill/manifest source
 and can still be used by plugin authors; it is included at compile time.
 
 ## Choose how agents use Due
@@ -258,7 +258,7 @@ The earlier source-trial policy is retired. If you previously added a `Due sourc
 trial` block to global `AGENTS.md`, `AGENTS.override.md`, or `CLAUDE.md`, review and
 remove that block when you no longer want its separate restrictions. Due does
 not edit those files. Preserve unrelated instructions and start a fresh host
-session after changing its global guidance. See [caller policy](caller-policy.md)
+session after changing its global guidance. See [caller policy](driving/caller-policy.md)
 for the current scope and verification contract.
 
 ## Check installation without a provider call
@@ -392,4 +392,4 @@ checkout until no active runs or plugin registrations use it.
 
 Uninstalling the plugin does not uninstall the CLI.
 See [dogfooding and issue reports](dogfooding.md) for what to capture when a step
-fails, and the [CLI reference](cli.md) for execution semantics.
+fails, and the [CLI reference](run/index.md) for execution semantics.

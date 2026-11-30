@@ -4,7 +4,7 @@ Use Due for ordinary development work: one-shot tasks, saved-context follow-ups,
 or supervised resident assignments. Report concrete defects, confusing behavior
 and repeated friction. Feature development is open. There is no mandatory
 Due-only delegation, success-reporting or A/B workflow; see [caller scope and
-verification](caller-policy.md).
+verification](driving/caller-policy.md).
 
 ## Keep enough evidence
 
@@ -81,7 +81,7 @@ or raw RPC was insufficient. This distinguishes a documentation gap from an API
 or implementation change worth making.
 
 One-shot callers still own process launch, stdin closure, result capture and
-cancellation forwarding. The [Node caller](../examples/node-caller/README.md)
+cancellation forwarding. The [Node caller](https://github.com/joshrotenberg/due/blob/main/examples/node-caller/README.md)
 shows how to use `due run` from a program.
 
 ## Follow-up and redirection

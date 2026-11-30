@@ -25,9 +25,9 @@ concurrently. Each session accepts one active assignment at a time. A finished
 run leaves its resident session available for follow-up. Explicit shutdown
 settles active work, closes idle workers, and reports cleanup failures.
 
-The entry point determines the owner's lifetime. The [foreground CLI](cli.md)
+The entry point determines the owner's lifetime. The [foreground CLI](../run/index.md)
 presents one assignment and one result, with native resume available across
-invocations. [Raw RPC](rpc.md) gives a caller control of a resident session.
+invocations. [Raw RPC](../mcp/rpc.md) gives a caller control of a resident session.
 Direct library callers can own a multi-worker engine inside their application.
 
 ## Run references and session references
@@ -52,7 +52,7 @@ have their own settlement rules.
 Callers choose providers, decide when to follow up, handle surfaced interactions
 within their authorization, and verify results against task effects. A successful
 turn records the provider's outcome. Acceptance belongs to the caller.
-[JSON profiles](cli.md#json-requests-and-profiles) carry reusable parameters.
+[JSON profiles](../run/profiles.md#json-requests-and-profiles) carry reusable parameters.
 The installed guides and plugin explain how to use them.
 
 ## Library and CLI boundaries
@@ -107,7 +107,7 @@ Detached services and live session registration remain
 
 ## Plugin crate and host registration
 
-The [`due-plugin` library](../crates/due-plugin/README.md) owns package assets,
+The [`due-plugin` library](https://github.com/joshrotenberg/due/blob/main/crates/due-plugin/README.md) owns package assets,
 host manifests, install planning, and managed installation. The CLI supplies
 the executable path and shutdown signal and presents the existing setup report.
 

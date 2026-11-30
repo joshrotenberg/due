@@ -1,0 +1,171 @@
+# Results and structured answers
+
+## Structured answers
+
+Optional caller examples cover [offline answer validation](https://github.com/joshrotenberg/due/blob/main/examples/offline-validation/README.md)
+and [native schema smoke probes](https://github.com/joshrotenberg/due/blob/main/examples/native-schema-smoke/README.md).
+They keep validation and compatibility evidence outside Due's execution status.
+
+`--output json` serializes Due's result envelope. `--schema FILE` additionally
+asks the model for an answer with a particular structure:
+
+```sh
+due run --provider claude -p "Summarize this repository" \
+  --schema examples/summary.schema.json --output json
+due run --provider codex -p "Summarize this repository" \
+  --schema examples/summary.schema.json --output json
+```
+
+Both produce the same result fields, including `structured_output` as a JSON
+value. The common schema option also works with `--resume`. `text` remains the
+native final answer; for compatibility, an empty successful Claude answer uses
+the serialized structured value as its text fallback. Native structured Claude
+data is retained even without `--schema`, and even when accompanying nonempty
+text. Codex text is decoded only when the common `--schema` option was supplied;
+ordinary text that happens to look like JSON is left as text.
+
+Schema paths resolve relative to the caller's directory, independently of
+`--cwd`. Due checks that the file contains a JSON object or boolean and captures
+its contents once. Claude receives that JSON inline; Codex receives a private
+temporary snapshot kept alive until execution settles. Missing files, invalid
+JSON, and common/native schema-option conflicts fail before spawning.
+
+The selected provider enforces its supported JSON Schema constraints. Due does
+not implement an additional schema validator, convert between provider subsets,
+or repair/retry responses. Missing Claude structured data or invalid Codex final
+JSON after an otherwise successful schema run is a `protocol` error. Existing
+provider, timeout, or cancellation failures retain their category and any
+available response data. Default trace logs contain neither schemas nor responses.
+
+`structured_output_present` distinguishes an absent answer (`false`) from an
+explicit JSON null (`true` with `structured_output: null`).
+`answer_schema_validation` is `not_requested` without the common `--schema`, or
+`not_performed` with it, including dry runs and resolved failures. Intake
+failures use `not_resolved` when Due cannot determine schema intent; an explicit
+CLI `--schema` still yields `not_performed`. It describes independent validation
+by Due, not the provider's enforcement or a review verdict. If answer validity
+is a gate, the caller must run its own schema validator.
+
+## Results and errors
+
+Text mode prints only the successful final answer, with a terminal newline.
+Diagnostics go to stderr. Failed runs do not print partial answers in text mode.
+For successful Codex turns, text comes from the `--output-last-message` file,
+excluding intermediate commentary. Claude text comes from the terminal result,
+including when verbose mode wraps records in an array. An empty successful result
+with `structured_output` returns the serialized structured response.
+
+For buffered Claude invocations, Due requests native `--output-format json --verbose`
+and reads the resulting array of records. In a caller capture with
+Claude Code 2.1.312, a background `sleep 8` produced two root `result` records
+with a second `system/init` and `assistant` record between them; nonverbose JSON
+contained only the final result. Due uses the last root result for answer,
+status, structured output, session, and cumulative cost. It adds reported usage
+counters across root result segments; a missing segment counter stays unknown.
+Traced JSONL uses the same accounting and emits one completion phase for the
+valid final native result when the invocation ends. Child results do not contribute.
+Only a native JSON array or a single result object is supported in buffered
+mode; concatenated JSON documents are not a supported transport.
+Verbose buffered output captures the full native transcript, including tool
+inputs and results, subject to the existing 64 MiB stdout capture limit.
+
+Failed JSON results may retain partial output: Codex preserves a readable
+final-message file or observed assistant text, including intermediate commentary;
+with `--schema`, retained Codex JSON may also be decoded as `structured_output`.
+A traced Claude run with no terminal result event preserves the latest complete
+root-session assistant message with nonempty text. Valid terminal results remain
+authoritative; malformed terminal events fail without substituting assistant text.
+Availability depends on the failure path, provider and wrapper. Neither partial
+text nor a locally valid partial answer is a final answer or successful execution.
+Retained text does not change the failure status. See [live progress](traces.md#live-progress)
+for parsing details.
+
+JSON mode prints one document for a successful run or any error after argument
+parsing. Clap syntax/help/version output follows ordinary CLI conventions;
+argument syntax errors go to stderr with exit code 2.
+
+```json
+{
+  "schema_version": 1,
+  "provider": "codex",
+  "status": "succeeded",
+  "text": "The final answer",
+  "provenance": {
+    "requested": {"model": null, "effort": null},
+    "reported": {"models": [], "effort": null, "truncated": false}
+  },
+  "structured_output": null,
+  "structured_output_present": false,
+  "answer_schema_validation": "not_requested",
+  "session_id": "native-thread-id",
+  "usage": null,
+  "cost_usd": null,
+  "duration_ms": 1250,
+  "error": null
+}
+```
+
+`due schema result` exports the result JSON Schema; `due schema trace` exports
+the JSONL record schema. All exports are embedded, offline, and match the installed
+CLI version. `schema_version` versions each data contract.
+
+Additive result fields may appear within v1. Consumers should ignore unfamiliar
+fields and validate against the producing binary's exported schema. Older strict
+schemas can still reject newer fields through `additionalProperties`. Current
+results always emit `provenance`; the exported v1 schema makes it optional so
+older saved records remain valid.
+
+`provenance.requested` records merged common `model` and `effort` values, including
+plans and resolved failures. Omitted values stay null; rejected intake uses
+`requested: null`. `reported.models` contains unique IDs from Claude assistant
+message metadata observed during the turn, including streaming message starts
+and child messages. The reserved `<synthetic>` placeholder, requested aliases,
+assistant prose, configuration/init metadata and accounting such as `modelUsage`
+do not establish a reported model for the turn. Codex's pinned turn surfaces
+supply no actual model report, so its list stays empty. Actual effort is unknown
+for both providers and remains null. The list is capped at 16 IDs of 256 UTF-8
+bytes each; `truncated` marks omitted IDs at either bound. Empty means unknown,
+and multiple IDs do not select one effective model. RPC turn results use the
+same field; observations survive failures and reset each turn.
+
+`status` is `succeeded`, `failed`, `timed_out`, `cancelled`, or `planned`. Dry runs
+add `invocation` with `binary`, `cwd`, `args`, and `stdin_bytes`. Errors contain
+`kind`, `message`, and nullable `provider_exit_code`. Runtime failures retain
+available session, cost, and partial-text data; availability depends on what the
+provider and wrapper returned. Request intake failures have `provider: null`;
+results after provider resolution identify `claude` or `codex`.
+
+After a resume check, `resume_check.outcome` is `clear`, `refused`, `not_found`,
+`unavailable`, or `skipped`. Refusals include the session's `reason`, `state`,
+and `holder` kind when known. With `unavailable`, the run went ahead unchecked
+and `detail` says why. Dry runs report the same outcomes.
+
+Error kinds are `invalid_input`, `authentication`, `max_turns`, `max_budget`,
+`configuration`, `session_not_found`, `session_busy`, `unsupported`, `provider`, `protocol`, `io`,
+`timeout`, `cancelled`, and `not_found`. Typed wrapper failures and verified
+native error codes supply these categories; unrecognized native failures remain
+`provider`. No message parsing is added by Due. `unsupported` covers a reported
+unsupported CLI version. Provider error categories still exit 1; callers can
+inspect `error.kind` for recovery decisions without parsing prose. Partial
+metadata is retained whenever the wrapper makes it available; some classified
+buffered Claude errors expose only session and cost.
+
+Usage fields are nullable native counters: `input_tokens`, `cached_input_tokens`,
+`cache_write_input_tokens`, `output_tokens`, `reasoning_output_tokens`, and
+`total_tokens`. Cache inclusion in input counts differs between providers; Due
+preserves the numbers and does not invent totals or dollar estimates. Codex cost
+is always null. `duration_ms` is Due's elapsed time, including input/setup/cleanup
+for ordinary runs. With `--editor`, measurement starts after prompt editing.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | Successful turn or dry run |
+| `1` | Provider, protocol, or I/O failure |
+| `2` | Invalid invocation, input, or conflicting options. Includes a missing editor terminal, an editor failure, or empty edited text. |
+| `3` | Refused, nothing was done, for a reason the caller can act on. |
+| `124` | Execution timeout |
+| `127` | Provider executable not found |
+| `130` | Cancelled by Ctrl-C during provider execution or by Unix SIGTERM/SIGHUP during editing or provider execution |
+
+A `due run` refusal means the session check blocked resume before the provider
+started. See [resuming sessions](index.md#resuming-sessions) for the actions by reason.

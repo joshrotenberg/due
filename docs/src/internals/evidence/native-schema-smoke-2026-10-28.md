@@ -14,7 +14,7 @@ from a detached worktree at #87's head before it merged
 `examples/codex-workspace-profile.json`, `examples/node-caller/run-due.mjs`,
 `examples/offline-validation/` and `schemas/` are identical between `437aea5`
 and `818e620`, so this page describes the merged
-[harness](../../examples/native-schema-smoke/README.md).
+[harness](https://github.com/joshrotenberg/due/blob/main/examples/native-schema-smoke/README.md).
 
 | Input | SHA-256 |
 | --- | --- |
