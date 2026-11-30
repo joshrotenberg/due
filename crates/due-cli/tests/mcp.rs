@@ -1452,6 +1452,19 @@ async fn saturated_waits_leave_room_to_interrupt() {
             .await,
         );
     }
+    // Requests are handled concurrently. Wait for the two refusals, so every
+    // wait has been admitted or refused before the interrupt is sent.
+    for _ in 0..2 {
+        let response = peer.receive().await;
+        let id = response["id"].as_u64().unwrap();
+        assert!(waits.contains(&id), "{response}");
+        waits.retain(|wait| *wait != id);
+        assert_eq!(response["result"]["isError"], true, "{response}");
+        assert_eq!(
+            response["result"]["structuredContent"]["error"]["kind"], "busy",
+            "{response}"
+        );
+    }
     let interrupt = peer
         .request(
             "tools/call",
@@ -1460,7 +1473,6 @@ async fn saturated_waits_leave_room_to_interrupt() {
         .await;
     timeout(Duration::from_secs(5), async {
         let mut interrupted = false;
-        let mut busy = 0;
         for _ in 0..=waits.len() {
             let response = peer.receive().await;
             let result = &response["result"];
@@ -1473,22 +1485,13 @@ async fn saturated_waits_leave_room_to_interrupt() {
             } else {
                 let id = response["id"].as_u64().unwrap();
                 waits.retain(|wait| *wait != id);
-                if result["isError"] == true {
-                    assert_eq!(
-                        result["structuredContent"]["error"]["kind"], "busy",
-                        "{response}"
-                    );
-                    busy += 1;
-                } else {
-                    assert_eq!(
-                        result["structuredContent"]["condition_met"], true,
-                        "{response}"
-                    );
-                }
+                assert_eq!(
+                    result["structuredContent"]["condition_met"], true,
+                    "{response}"
+                );
             }
         }
         assert!(interrupted);
-        assert_eq!(busy, 2);
         assert!(waits.is_empty());
     })
     .await
