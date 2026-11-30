@@ -332,3 +332,9 @@ if [ -f "$DUE_SESSION_FIXTURE_DIR/hold-close" ]; then
   : > "$DUE_SESSION_FIXTURE_DIR/close-waiting"
   while [ ! -f "$DUE_SESSION_FIXTURE_DIR/release-close" ]; do /bin/sleep 0.01; done
 fi
+# Keep running after stdin closes, so shutdown has to stop the worker, then
+# exit 0 when asked to stop.
+if [ -f "$DUE_SESSION_FIXTURE_DIR/ignore-close" ]; then
+  trap 'exit 0' TERM
+  while :; do /bin/sleep 0.05; done
+fi
