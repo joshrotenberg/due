@@ -272,7 +272,8 @@ impl<'a> Driver<'a> {
             });
         };
         self.slot.owner()?;
-        let running = self.server_exists(&self.slot)?;
+        let absent = self.server_absence(&self.slot)?;
+        let running = absent.is_none();
         if running {
             self.server_owner(&self.slot)?;
         }
@@ -285,7 +286,9 @@ impl<'a> Driver<'a> {
         });
         // Even incomplete state can be removed once its server is gone.
         let session_id = if running { id? } else { id.unwrap_or(None) };
-        if running {
+        if let Some(detail) = absent {
+            self.remove_stale_socket(&detail);
+        } else {
             self.kill_server()?;
         }
         fs::remove_dir_all(&self.slot.dir)?;

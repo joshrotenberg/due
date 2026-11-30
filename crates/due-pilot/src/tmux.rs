@@ -1,4 +1,5 @@
 use std::io;
+use std::path::Path;
 
 use crate::{Driver, Error, Mode, Output, Refusal, Screen, Slot};
 
@@ -29,6 +30,49 @@ fn checked(output: Output, action: &str) -> Result<Output, Error> {
         Err(Error::failed(format!("tmux could not {action}.")))
     } else {
         Err(Error::failed(format!("tmux could not {action}: {detail}")))
+    }
+}
+
+// Remember the socket's identity so a replacement at the same path is left alone.
+struct SocketFile<'a> {
+    path: &'a Path,
+    #[cfg(unix)]
+    identity: (u64, u64),
+}
+
+impl<'a> SocketFile<'a> {
+    fn find(slot: &Slot, name: &'a str) -> Option<Self> {
+        let path = Path::new(name);
+        if !path.is_absolute() || path.file_name()? != slot.socket.as_str() {
+            return None;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{FileTypeExt, MetadataExt};
+            let meta = path.symlink_metadata().ok()?;
+            meta.file_type().is_socket().then(|| Self {
+                path,
+                identity: (meta.dev(), meta.ino()),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
+
+    fn remove(self) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if self
+                .path
+                .symlink_metadata()
+                .is_ok_and(|m| (m.dev(), m.ino()) == self.identity)
+            {
+                let _ = std::fs::remove_file(self.path);
+            }
+        }
     }
 }
 
@@ -102,17 +146,23 @@ impl Driver<'_> {
     }
 
     pub(crate) fn running(&self, slot: &Slot) -> Result<bool, Error> {
-        self.has_session(slot, &["has-session", "-t", "=pilot"])
+        Ok(self
+            .absent(slot, &["has-session", "-t", "=pilot"])?
+            .is_none())
     }
 
     pub(crate) fn server_exists(&self, slot: &Slot) -> Result<bool, Error> {
-        self.has_session(slot, &["list-sessions"])
+        Ok(self.server_absence(slot)?.is_none())
     }
 
-    fn has_session(&self, slot: &Slot, args: &[&str]) -> Result<bool, Error> {
+    pub(crate) fn server_absence(&self, slot: &Slot) -> Result<Option<String>, Error> {
+        self.absent(slot, &["list-sessions"])
+    }
+
+    fn absent(&self, slot: &Slot, args: &[&str]) -> Result<Option<String>, Error> {
         let output = self.tmux(slot, args, Mode::Capture)?;
         if output.success {
-            return Ok(true);
+            return Ok(None);
         }
         let detail = output.detail();
         if detail.starts_with("no server running")
@@ -121,9 +171,9 @@ impl Driver<'_> {
             || detail.ends_with("(No such file or directory)")
             || detail.ends_with("(Connection refused)")
         {
-            return Ok(false);
+            return Ok(Some(detail));
         }
-        checked(output, "check for the pilot session").map(|_| true)
+        checked(output, "check for the pilot session").map(|_| None)
     }
 
     pub(crate) fn require_session(&self, slot: &Slot) -> Result<(), Error> {
@@ -293,7 +343,31 @@ impl Driver<'_> {
             .map(|_| ())
     }
 
+    pub(crate) fn remove_stale_socket(&self, detail: &str) {
+        // The tmux client reports its resolved -L path even with no server listening.
+        let path = detail.strip_prefix("no server running on ").or_else(|| {
+            detail
+                .strip_prefix("error connecting to ")?
+                .strip_suffix(" (Connection refused)")
+        });
+        if let Some(socket) = path.and_then(|s| SocketFile::find(&self.slot, s))
+            && matches!(self.server_exists(&self.slot), Ok(false))
+        {
+            socket.remove();
+        }
+    }
+
     pub(crate) fn kill_server(&self) -> Result<(), Error> {
+        self.server_owner(&self.slot)?;
+        let path = self
+            .command(
+                &self.slot,
+                &["display-message", "-p", "#{socket_path}"],
+                Mode::Capture,
+                "read the socket path",
+            )?
+            .text();
+        let socket = SocketFile::find(&self.slot, path.trim_end_matches(['\r', '\n']));
         self.server_owner(&self.slot)?;
         self.command(
             &self.slot,
@@ -301,6 +375,9 @@ impl Driver<'_> {
             Mode::Capture,
             "stop the server",
         )?;
+        if let Some(socket) = socket {
+            socket.remove();
+        }
         Ok(())
     }
 }

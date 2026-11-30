@@ -51,23 +51,93 @@ pub(super) fn normalize(prompt: &str) -> Result<String, Error> {
     Ok(prompt)
 }
 
+fn first_line(prompt: &str) -> &str {
+    prompt
+        .lines()
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .unwrap_or_default()
+}
+
+fn composer_text(line: &str) -> &str {
+    line.strip_prefix(['›', '❯']).unwrap().trim_start()
+}
+
+fn numbered(text: &str) -> bool {
+    let rest = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    rest.len() < text.len()
+        && rest
+            .strip_prefix('.')
+            .is_some_and(|s| s.starts_with(char::is_whitespace))
+}
+
+/// How much of `draft` the composer shows, comparing text with whitespace
+/// removed so that word wrap, indentation and tab rendering do not matter.
+/// Returns whether the whole first non-blank line is on screen, starting at
+/// the composer line and continuing over the rows below it, and how many
+/// non-blank rows follow the draft's own rows.
+fn shown_draft(screen: &str, line: &str, draft: &str) -> (bool, usize) {
+    let squeeze = |s: &str| -> String { s.chars().filter(|c| !c.is_whitespace()).collect() };
+    let whole = squeeze(draft);
+    let first = squeeze(first_line(draft)).len();
+    let mut rows = screen
+        .lines()
+        .skip_while(|row| !std::ptr::eq(*row, line))
+        .filter(|row| !row.trim().is_empty());
+    let mut seen = String::new();
+    if rows.next().is_some() {
+        seen = squeeze(composer_text(line));
+    }
+    if seen.is_empty() || !whole.starts_with(&seen) {
+        return (false, rows.count());
+    }
+    let mut below = 0;
+    for row in rows {
+        let next = squeeze(row);
+        if below == 0 && whole[seen.len()..].starts_with(&next) {
+            seen.push_str(&next);
+        } else {
+            below += 1;
+        }
+    }
+    (first > 0 && seen.len() >= first, below)
+}
+
+// Enter without a new paste needs more than the script's prefix check: the
+// composer must sit in the bottom eight rows and show the recorded draft.
+fn recorded_draft_visible(screen: &str, draft: &str) -> bool {
+    let Some(line) = composer_line(screen) else {
+        return false;
+    };
+    let shown = composer_text(line);
+    let (first_line_shown, below) = shown_draft(screen, line, draft);
+    if let Some(placeholder) = shown.strip_prefix("[Pasted text #") {
+        return below < 8
+            && placeholder
+                .strip_suffix(" lines]")
+                .and_then(|s| s.split_once(" +"))
+                .is_some_and(|(index, extra)| {
+                    !index.is_empty()
+                        && index.bytes().all(|c| c.is_ascii_digit())
+                        && extra == draft.bytes().filter(|&b| b == b'\n').count().to_string()
+                });
+    }
+    if shown.starts_with("[Pasted Content ") {
+        return below < 8 && shown == format!("[Pasted Content {} chars]", draft.chars().count());
+    }
+    first_line_shown && below < 8
+}
+
 pub(super) fn staged(screen: &str, prompt: &str) -> bool {
     let Some(line) = composer_line(screen) else {
         return false;
     };
-    let shown = line.strip_prefix(['›', '❯']).unwrap().trim_start();
-    let first = prompt
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or_default();
-    let digits = shown.trim_start_matches(|c: char| c.is_ascii_digit());
-    if digits.len() < shown.len()
-        && digits
-            .strip_prefix('.')
-            .is_some_and(|rest| rest.starts_with(char::is_whitespace))
-    {
-        return shown.trim_end() == first;
+    let shown = composer_text(line);
+    let first = first_line(prompt);
+    if numbered(shown) {
+        // A numbered line can be a dialog's option, so the whole first line
+        // must be there, on one row or wrapped over the rows below.
+        return shown.trim_end() == first || shown_draft(screen, line, prompt).0;
     }
     // The script takes a substring of a Java string, measured in UTF-16 units.
     let opening: Vec<_> = first.encode_utf16().take(20).collect();
@@ -174,7 +244,7 @@ impl Driver<'_> {
             self.paste(&pane)?;
             thread::sleep(Duration::from_millis(500));
         }
-        self.enter(&pane, prompt)?;
+        self.enter(&pane, prompt, reuse)?;
         self.slot.remove("draft.txt")?;
         self.answer(from, prompt, timeout, Some(lock), &mut progress)
     }
@@ -195,14 +265,17 @@ impl Driver<'_> {
 
     fn reuse_draft(&self, view: &crate::Screen, prompt: &str) -> Result<bool, Error> {
         if let Some(draft) = read(&self.slot.dir.join("draft.txt"))? {
-            if staged(&view.text, &draft) {
+            if recorded_draft_visible(&view.text, &draft) {
                 if draft == prompt {
                     return Ok(true);
                 }
-                let first = draft.lines().next().unwrap_or_default();
-                return Err(self.slot.refused(Refusal::NotAtPrompt, format!(
-                    "An earlier prompt from Due is still in the composer and was not submitted. Its first line is {first:?}. Run the same say again to submit it, or clear it with due pilot take or due pilot key."
-                )));
+                return Err(self.earlier_draft(&draft));
+            }
+            if staged(&view.text, &draft) {
+                return Err(self.changed_draft());
+            }
+            if composer_line(&view.text).is_some_and(|line| numbered(composer_text(line))) {
+                return Err(self.earlier_draft(&draft));
             }
             // A dialog can temporarily hide the draft. Reconcile it when
             // the composer is visible again.
@@ -214,6 +287,17 @@ impl Driver<'_> {
             return Err(self.not_at_prompt(view));
         }
         Ok(false)
+    }
+
+    fn earlier_draft(&self, draft: &str) -> Error {
+        let first = first_line(draft);
+        self.slot.refused(Refusal::NotAtPrompt, format!(
+            "An earlier prompt from Due was left in the composer and was not submitted. Its first non-blank line is {first:?}. Run the same say again when the draft is visible, or clear it with due pilot take or due pilot key."
+        ))
+    }
+
+    fn changed_draft(&self) -> Error {
+        self.slot.refused(Refusal::NotAtPrompt, "The visible composer text does not match the prompt Due left. The composer may hold other text. Enter was not pressed. Clear it with due pilot take or due pilot key.")
     }
 
     fn prepare_paste(&self, pane: &str, prompt: &str) -> Result<(), Error> {
@@ -264,16 +348,20 @@ impl Driver<'_> {
         Ok(())
     }
 
-    fn enter(&self, pane: &str, prompt: &str) -> Result<(), Error> {
+    fn enter(&self, pane: &str, prompt: &str, reuse: bool) -> Result<(), Error> {
         let timeout =
             "Enter may have been pressed. Run due pilot wait to see whether a turn started.";
         self.press_checked(pane, &["Enter"], timeout, || {
             self.keyboard()?;
             self.require_live_pane(pane)?;
             let view = self.capture(&self.slot, pane)?;
-            if !staged(&view.text, prompt) {
+            if reuse {
+                if !recorded_draft_visible(&view.text, prompt) {
+                    return Err(self.changed_draft());
+                }
+            } else if !staged(&view.text, prompt) {
                 let message = format!(
-                    "The composer does not show the expected prompt. Check due pilot screen.\n{}",
+                    "The composer no longer shows the expected prompt and may hold other text. Enter was not pressed. Check due pilot screen.\n{}",
                     view.text
                 );
                 return Err(self.slot.refused(Refusal::NotAtPrompt, message));
@@ -281,8 +369,8 @@ impl Driver<'_> {
             Ok(())
         })
         .map_err(|mut error| {
-            if let Error::Refused { message, .. } = &mut error {
-                message.push_str(" The prompt is in the composer and Enter was not pressed.");
+            if let Error::Refused { reason: Refusal::Taken | Refusal::Exited | Refusal::OpenElsewhere, message, .. } = &mut error {
+                message.push_str(" The prompt was pasted and Enter was not pressed.");
             }
             error
         })

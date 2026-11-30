@@ -27,6 +27,10 @@ struct Fake {
     pane_mode: Cell<&'static str>,
     timeout_after: Cell<&'static str>,
     screen: Cell<&'static str>,
+    next_screen: Cell<Option<&'static str>>,
+    after_paste_dead: Cell<bool>,
+    after_paste_foreign: Cell<bool>,
+    socket_path: RefCell<PathBuf>,
     clients: Cell<&'static str>,
     after_paste_clients: Cell<&'static str>,
     after_paste_screen: Cell<&'static str>,
@@ -49,6 +53,10 @@ impl Default for Fake {
             pane_mode: Cell::new("0"),
             timeout_after: Cell::new(""),
             screen: Cell::new("› \n\n"),
+            next_screen: Cell::new(None),
+            after_paste_dead: Cell::new(false),
+            after_paste_foreign: Cell::new(false),
+            socket_path: RefCell::default(),
             clients: Cell::new(""),
             after_paste_clients: Cell::new(""),
             after_paste_screen: Cell::new("› prompt"),
@@ -87,7 +95,11 @@ impl Host for Fake {
             output.stdout = match args[2] {
                 "has-session" | "list-sessions" if !self.running.get() => {
                     output.success = false;
-                    output.stderr = b"no server running".to_vec();
+                    output.stderr = format!(
+                        "no server running on {}",
+                        self.socket_path.borrow().display()
+                    )
+                    .into_bytes();
                     ""
                 }
                 "-f" => {
@@ -114,13 +126,32 @@ impl Host for Fake {
                     }
                     "#{pane_dead}" if self.dead.get() => "1\n",
                     "#{pane_dead}" => "0\n",
-                    "#{socket_path}" => "",
+                    "#{socket_path}" => {
+                        output.stdout = self
+                            .socket_path
+                            .borrow()
+                            .to_str()
+                            .unwrap()
+                            .as_bytes()
+                            .to_vec();
+                        return Ok(output);
+                    }
                     "#{pane_dead_status}" => self.dead_status.get(),
                     key => panic!("unexpected field {key}"),
                 },
-                "capture-pane" => self.screen.get(),
+                "capture-pane" => {
+                    let current = self.screen.get();
+                    if let Some(next) = self.next_screen.take() {
+                        self.screen.set(next);
+                    }
+                    current
+                }
                 "list-clients" => self.clients.get(),
                 "paste-buffer" => {
+                    self.dead.set(self.after_paste_dead.get());
+                    if self.after_paste_foreign.get() {
+                        self.token.replace("other".into());
+                    }
                     self.screen.set(self.after_paste_screen.get());
                     self.clients.set(self.after_paste_clients.get());
                     ""
@@ -283,10 +314,16 @@ fn a_dialog_after_paste_holds_enter() {
     let setup = Setup::new();
     let driver = setup.existing(Some("due"));
     setup.host.after_paste_screen.set("› prompt\nEsc to cancel");
-    assert_eq!(
-        driver.say("prompt").unwrap_err().reason(),
-        Some(Refusal::NotAtPrompt)
+    let error = driver.say("prompt").unwrap_err();
+    assert_eq!(error.reason(), Some(Refusal::NotAtPrompt));
+    assert!(
+        error
+            .to_string()
+            .contains("no longer shows the expected prompt")
     );
+    assert!(error.to_string().contains("may hold other text"));
+    assert!(error.to_string().contains("Enter was not pressed"));
+    assert!(!error.to_string().contains("prompt is in the composer"));
     assert!(
         !setup
             .host
@@ -663,6 +700,15 @@ fn staged_prompt_uses_the_scripts_prefix_and_placeholders_but_checks_numbered_ch
     assert!(!staged("› 1. Trust and continue", "1"));
     assert!(staged("› 1. review the diff", "1. review the diff"));
     assert!(!staged("› 1. review", "1. review the diff"));
+    // A numbered first line wrapped by the TUI, short of the pane width.
+    assert!(staged(
+        "› 1. review the\n  diff\n\n  ? for shortcuts",
+        "1. review the diff"
+    ));
+    assert!(!staged(
+        "› 1. Trust and continue\n  2. Exit",
+        "1. Trust and continue with it"
+    ));
     assert!(staged(
         "› abcdefghijklmnopqrst",
         &"abcdefghijklmnopqrstuvwxyz".repeat(6)
@@ -837,4 +883,129 @@ fn wait_remembers_the_codex_rollout_that_appeared_after_say_timed_out() {
         Some(ID)
     );
     assert_eq!(driver.slot.file(&setup.roots).unwrap().unwrap().path, file);
+}
+
+#[test]
+fn reuse_validates_the_draft_before_deciding_and_before_enter() {
+    let draft = "abcdefghijklmnopqrst original";
+    for changed in [
+        "› abcdefghijklmnopqrst edited",
+        "› [Pasted text #2 +4 lines]",
+        "› [Pasted Content 99 chars]",
+        "› abcdefghijklmnopqrst original\n1\n2\n3\n4\n5\n6\n7\n8",
+        "› abcdefghijklmnopqrst\n  edited",
+        "› abcdefghijklmnopqrst",
+    ] {
+        for late in [false, true] {
+            let setup = Setup::new();
+            let driver = setup.existing(Some("due"));
+            driver.slot.write_raw("draft.txt", draft).unwrap();
+            if late {
+                setup.host.screen.set("› abcdefghijklmnopqrst original");
+                setup.host.next_screen.set(Some(changed));
+            } else {
+                setup.host.screen.set(changed);
+            }
+            let err = driver.say(draft).unwrap_err();
+            assert_eq!(err.reason(), Some(Refusal::NotAtPrompt));
+            for text in ["prompt Due left", "due pilot take", "due pilot key"] {
+                assert!(err.to_string().contains(text), "{err}");
+            }
+            setup.host.never_typed();
+            assert_eq!(driver.slot.value("draft.txt").unwrap().unwrap(), draft);
+        }
+    }
+}
+
+#[test]
+fn reuse_accepts_matching_placeholder_counts_and_a_visible_numbered_line() {
+    for (draft, shown) in [
+        ("α\nb\n", "› [Pasted text #12 +2 lines]"),
+        ("🐳a\nb", "❯ [Pasted Content 4 chars]"),
+        ("1. fix it", "› 1. fix it\n1\n2\n3\n4\n5\n6\n7"),
+        (
+            "review the long first line\nsecond line",
+            "› review the long\n  first line\n  second line\n1\n2\n3\n4\n5\n6\n7",
+        ),
+    ] {
+        let setup = Setup::new();
+        let driver = setup.existing(Some("due"));
+        driver.slot.write_raw("draft.txt", draft).unwrap();
+        setup.host.screen.set(shown);
+        driver
+            .say_with(draft, Some(Duration::ZERO), |_| {})
+            .unwrap();
+        let calls = setup.host.calls.borrow();
+        assert!(
+            !calls
+                .iter()
+                .any(|args| args.get(2).is_some_and(|cmd| cmd == "paste-buffer"))
+        );
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|args| args.last().is_some_and(|key| key == "Enter"))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn draft_refusal_quotes_first_nonblank_line_even_at_a_numbered_choice() {
+    for shown in ["› Fix it", "› 1. trust this folder"] {
+        let setup = Setup::new();
+        let driver = setup.existing(Some("due"));
+        driver.slot.write_raw("draft.txt", "\nFix it").unwrap();
+        setup.host.screen.set(shown);
+        let err = driver.say("different").unwrap_err();
+        assert_eq!(err.reason(), Some(Refusal::NotAtPrompt));
+        assert!(err.to_string().contains("earlier prompt from Due"));
+        assert!(err.to_string().contains("\"Fix it\""));
+        setup.host.never_typed();
+    }
+}
+
+#[test]
+fn held_enter_after_take_exit_or_owner_change_only_reports_the_paste() {
+    for reason in [Refusal::Taken, Refusal::Exited, Refusal::OpenElsewhere] {
+        let setup = Setup::new();
+        let driver = setup.existing(Some("due"));
+        match reason {
+            Refusal::Taken => setup.host.after_paste_clients.set("0 0 taken"),
+            Refusal::Exited => setup.host.after_paste_dead.set(true),
+            Refusal::OpenElsewhere => setup.host.after_paste_foreign.set(true),
+            _ => unreachable!(),
+        }
+        let err = driver.say("prompt").unwrap_err();
+        assert_eq!(err.reason(), Some(reason));
+        assert!(
+            err.to_string()
+                .contains("prompt was pasted and Enter was not pressed")
+        );
+        assert!(!err.to_string().contains("in the composer"));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn stop_unlinks_only_the_exact_socket_for_live_and_stale_pilots() {
+    use std::os::unix::net::UnixListener;
+    for live in [false, true] {
+        for same_name in [false, true] {
+            let setup = Setup::new();
+            let driver = setup.existing(Some("due"));
+            let name = if same_name {
+                driver.slot.socket.clone()
+            } else {
+                format!("other-{}", driver.slot.socket)
+            };
+            let path = setup.root.path().join(name);
+            drop(UnixListener::bind(&path).unwrap());
+            setup.host.socket_path.replace(path.clone());
+            setup.host.running.set(live);
+            assert_eq!(driver.stop().unwrap().already_gone, !live);
+            assert_eq!(path.exists(), !same_name);
+        }
+    }
 }

@@ -97,6 +97,20 @@ impl Tmux {
         Driver::new(self.roots.clone(), self, self.temp.path()).unwrap()
     }
 
+    fn socket_path(&self) -> PathBuf {
+        let output = self
+            .server_command(&["display-message", "-p", "#{socket_path}"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let path = PathBuf::from(String::from_utf8(output.stdout).unwrap().trim_end())
+            .canonicalize()
+            .unwrap();
+        assert!(path.starts_with(self.temp.path().canonicalize().unwrap()));
+        assert_eq!(path.file_name().unwrap().to_str(), self.socket.as_deref());
+        path
+    }
+
     fn server_command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(&self.binary);
         command
@@ -216,10 +230,13 @@ fn claude_dialog_refusal_fast_answer_stop_and_resume() {
     assert_eq!(pilot.wait(None).unwrap(), answer);
     let id = started.session_id.unwrap();
     let file = pilot.list().unwrap()[0].file.clone().unwrap();
+    let socket = tmux.socket_path();
+    assert!(socket.exists());
     assert_eq!(
         pilot.stop().unwrap().session_id.as_deref(),
         Some(id.as_str())
     );
+    assert!(!socket.exists());
     assert!(file.is_file());
     assert!(pilot.list().unwrap().is_empty());
     assert_eq!(
@@ -403,20 +420,33 @@ fn takeover_after_paste_reuses_only_the_same_draft() {
     fs::write(tmux.temp.path().join("take-after-paste"), "").unwrap();
     let pilot = tmux.driver();
     pilot.start(&Start::new(Provider::Claude)).unwrap();
+    let prompt = "fix the failing test after reviewing it";
     with_client(&tmux, false, true, || {
-        let err = pilot.say("fix it").unwrap_err();
+        let err = pilot.say(prompt).unwrap_err();
         assert_eq!(err.reason(), Some(Refusal::Taken));
         assert!(err.to_string().contains("Enter was not pressed"));
+        // A person appends one character while the writable client has the keyboard.
+        assert!(
+            tmux.server_command(&["send-keys", "-t", "%0", "!"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        eventually(|| pilot.screen().unwrap().text.ends_with('!'));
     });
+    let err = pilot.say(prompt).unwrap_err();
+    assert_eq!(err.reason(), Some(Refusal::NotAtPrompt));
+    assert!(err.to_string().contains("prompt Due left"));
+    assert_eq!(pilot.screen().unwrap().text, format!("› {prompt}!"));
+    assert!(pilot.list().unwrap()[0].file.is_none());
+    pilot.key(&["BSpace".into()]).unwrap();
+    eventually(|| pilot.screen().unwrap().text == format!("› {prompt}"));
     let err = pilot.say("something else").unwrap_err();
     assert_eq!(err.reason(), Some(Refusal::NotAtPrompt));
-    assert!(err.to_string().contains("\"fix it\""));
-    assert_eq!(pilot.screen().unwrap().text, "› fix it");
-    assert!(pilot.list().unwrap()[0].file.is_none());
-    // A second paste would append to the existing draft.
+    assert!(err.to_string().contains(&format!("{prompt:?}")));
     assert_eq!(
-        pilot.say("fix it").unwrap().text.as_deref(),
-        Some("Answer: fix it")
+        pilot.say(prompt).unwrap().text,
+        Some(format!("Answer: {prompt}"))
     );
 }
 
@@ -555,7 +585,9 @@ fn idle_hints_word_wrap_and_large_paste_placeholders_accept_prompts() {
             Provider::Claude => ["line"; 15].join("\n"),
             Provider::Codex => "z".repeat(3500),
         };
-        for prompt in [&wrapped[..], &large, "\nFirst nonblank line"] {
+        let numbered = format!("1. {} {}", "a".repeat(127), "b".repeat(9));
+        assert_eq!(numbered.len(), 140);
+        for prompt in [&wrapped[..], &numbered, &large, "\nFirst nonblank line"] {
             let answer = pilot.say(prompt).unwrap();
             assert_eq!(answer.text, Some(format!("Answer: {prompt}")));
             if provider == Provider::Claude {
@@ -563,4 +595,72 @@ fn idle_hints_word_wrap_and_large_paste_placeholders_accept_prompts() {
             }
         }
     }
+}
+
+#[test]
+fn a_recorded_placeholder_needs_the_same_count_before_enter() {
+    for provider in [Provider::Claude, Provider::Codex] {
+        let Some(mut tmux) = Tmux::new(provider) else {
+            return;
+        };
+        tmux.prepare();
+        for flag in ["take-after-paste", "render-paste"] {
+            fs::write(tmux.temp.path().join(flag), "").unwrap();
+        }
+        let pilot = tmux.driver();
+        pilot.start(&Start::new(provider)).unwrap();
+        let (draft, edit, changed, original) = match provider {
+            Provider::Claude => (["prompt"; 15].join("\n"), "C-j", "+15 lines]", "+14 lines]"),
+            Provider::Codex => ("🐳".repeat(3500), "!", "3501 chars]", "3500 chars]"),
+        };
+        with_client(&tmux, false, true, || {
+            assert_eq!(
+                pilot.say(&draft).unwrap_err().reason(),
+                Some(Refusal::Taken)
+            );
+            assert!(
+                tmux.server_command(&["send-keys", "-t", "%0", edit])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            eventually(|| pilot.screen().unwrap().text.ends_with(changed));
+        });
+        let err = pilot.say(&draft).unwrap_err();
+        assert_eq!(err.reason(), Some(Refusal::NotAtPrompt));
+        assert!(err.to_string().contains("prompt Due left"));
+        assert!(pilot.screen().unwrap().text.ends_with(changed));
+        assert!(pilot.list().unwrap()[0].file.is_none());
+        pilot.key(&["BSpace".into()]).unwrap();
+        eventually(|| pilot.screen().unwrap().text.ends_with(original));
+        assert_eq!(
+            pilot.say(&draft).unwrap().text,
+            Some(format!("Answer: {draft}"))
+        );
+    }
+}
+
+#[test]
+fn stop_removes_the_socket_of_a_server_that_is_already_gone() {
+    use std::os::unix::net::UnixListener;
+
+    let Some(mut tmux) = Tmux::new(Provider::Claude) else {
+        return;
+    };
+    tmux.prepare();
+    let pilot = tmux.driver();
+    pilot.start(&Start::new(Provider::Claude)).unwrap();
+    let path = tmux.socket_path();
+    assert!(
+        tmux.server_command(&["kill-server"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    if !path.exists() {
+        // Some tmux versions unlink on exit. Recreate a socket with no listener.
+        drop(UnixListener::bind(&path).unwrap());
+    }
+    assert!(pilot.stop().unwrap().already_gone);
+    assert!(!path.exists());
 }

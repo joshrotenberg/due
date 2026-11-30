@@ -121,6 +121,12 @@ while char := sys.stdin.buffer.read(1):
             idle()
     elif char == b"o":
         record({"type": "user", "message": {"content": "from keyboard"}})
+    elif char in (b"!", b"\n") and draft:
+        draft.extend(char)
+        show_draft()
+    elif char == b"\x7f" and draft:
+        draft[:] = draft.decode()[:-1].encode()
+        show_draft()
     elif char == b"\x15":
         draft.clear()
         idle()
