@@ -20,11 +20,14 @@ use serde::{Deserialize, Serialize};
 use crate::archive::{self, ArchiveEntry, Provider, SessionMeta};
 use crate::limits::Limits;
 use crate::paths::{HomeConflict, Paths};
-use crate::transcript::{CodexMode, PROJECTION_VERSION, Projection, ProjectionState, RecordKind};
+use crate::transcript::{
+    CodexMode, PROJECTION_VERSION, Projection, ProjectionState, RecordKind, TOOL_REDACTION_VERSION,
+};
 
 // 4: the `backend` columns were renamed `provider`.
 // 5: `last_record_ns`, so activity time does not depend on the file mtime (#102).
-const SCHEMA_VERSION: i64 = 5;
+// 6: redacted tool text for search and find excerpts (#256).
+const SCHEMA_VERSION: i64 = 6;
 /// A session's activity time in SQL, as [`archive::activity`] computes it.
 const ACTIVITY: &str = "min(s.mtime_ns, coalesce(s.last_record_ns, s.mtime_ns))";
 // Issue #36: title state needs one backfill, but projected text and record indexes agree.
@@ -110,7 +113,7 @@ pub(crate) fn checked_db_path(paths: &Paths) -> Result<PathBuf> {
 /// rows built with one record cap were otherwise served after it changed (#26).
 fn built_with(limits: &Limits) -> (i64, i64, i64) {
     let settings = format!(
-        "record_chars={} index_tool_chars={} unrecognized_chars={} head_steps={:?} reasoning={} redact={}",
+        "record_chars={} index_tool_chars={} unrecognized_chars={} head_steps={:?} reasoning={} redact={} tool_redaction={TOOL_REDACTION_VERSION}",
         limits.record_chars,
         limits.index_tool_chars,
         limits.unrecognized_chars,
@@ -657,7 +660,7 @@ impl Index {
                  UNIQUE (provider, session_id)
              );
              CREATE VIRTUAL TABLE records USING fts5(
-                 text, kind UNINDEXED, name UNINDEXED,
+                 text, kind UNINDEXED, name UNINDEXED, redacted_text UNINDEXED,
                  tokenize = '{TOKENIZER}'
              );"
         ))?;
@@ -878,6 +881,14 @@ struct Job {
     work: Work,
 }
 
+struct IndexedRecord {
+    index: usize,
+    kind: RecordKind,
+    name: Option<String>,
+    text: String,
+    redacted_text: Option<String>,
+}
+
 struct Done {
     entry: ArchiveEntry,
     meta: SessionMeta,
@@ -885,7 +896,7 @@ struct Done {
     metadata_refresh: bool,
     /// Where this pass started, to detect another process indexing the same file meanwhile.
     resumed_from: Option<(i64, u64)>,
-    records: Vec<(usize, RecordKind, Option<String>, String)>,
+    records: Vec<IndexedRecord>,
     state: ProjectionState,
     /// `region_hashes` at `state.offset`, so the next pass can tell an append from a rewrite.
     hashes: (i64, i64),
@@ -900,15 +911,15 @@ struct Done {
 fn redact_for_index(
     meta: &mut SessionMeta,
     state: &mut ProjectionState,
-    records: &mut [(usize, RecordKind, Option<String>, String)],
+    records: &mut [IndexedRecord],
 ) {
     fn redact(s: &mut String) {
         if let std::borrow::Cow::Owned(r) = crate::redact::redact_str(s) {
             *s = r;
         }
     }
-    for (_, _, _, text) in records.iter_mut() {
-        redact(text);
+    for record in records {
+        redact(&mut record.text);
     }
     for s in [
         &mut meta.snippet,
@@ -973,12 +984,18 @@ fn project(job: Job, limits: &Limits) -> Option<Done> {
     };
     let state = if text {
         let mut proj = Projection::for_index(&job.entry, limits, resume).ok()?;
-        for r in proj.by_ref() {
+        while let Some((r, redacted_text)) = proj.next_with_redacted_text() {
             if r.kind == RecordKind::Reasoning && !limits.index_reasoning {
                 continue;
             }
-            if let Some(t) = r.text {
-                records.push((r.index, r.kind, r.name, t));
+            if let Some(text) = r.text {
+                records.push(IndexedRecord {
+                    index: r.index,
+                    kind: r.kind,
+                    name: r.name,
+                    text,
+                    redacted_text,
+                });
             }
         }
         if proj.take_read_error().is_some() {
@@ -1507,15 +1524,16 @@ impl Index {
         )?;
         {
             let mut insert = tx.prepare_cached(
-                "INSERT INTO records (rowid, text, kind, name) VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO records (rowid, text, kind, name, redacted_text) VALUES (?1, ?2, ?3, ?4, ?5)",
             )?;
-            for (idx, kind, name, text) in &d.records {
+            for record in &d.records {
                 crate::cancel::check()?;
                 insert.execute(params![
-                    (id << 32) | (*idx as i64),
-                    text,
-                    kind_str(*kind),
-                    name
+                    (id << 32) | record.index as i64,
+                    record.text,
+                    kind_str(record.kind),
+                    record.name,
+                    record.redacted_text
                 ])?;
             }
         }
@@ -2031,8 +2049,13 @@ impl Index {
         // full text is redacted. snippet() bracketed a match inside a key before the doors
         // redacted, which split the key past recognition and returned it whole (#22).
         let order_by = if opts.regex { "rowid" } else { "rank" };
+        let excerpt_text = if redact {
+            "coalesce(redacted_text, text)"
+        } else {
+            "text"
+        };
         let mut excerpts = self.conn.prepare(&format!(
-            "SELECT rowid & 4294967295, kind, name, text FROM records
+            "SELECT rowid & 4294967295, kind, name, {excerpt_text} FROM records
              WHERE {matcher} AND rowid BETWEEN ?2 AND ?3
              ORDER BY {order_by} LIMIT {per_session}"
         ))?;

@@ -20,8 +20,8 @@ use std::io::{self, BufRead, Read};
 /// Bumped whenever the projection changes what it emits, which invalidates every index row.
 pub const PROJECTION_VERSION: i64 = 12;
 
-/// Versions the text of display reads independently of the persisted index projection.
-pub(crate) const TOOL_REDACTION_VERSION: u8 = 2;
+/// Versions redacted tool text in display revisions and the index build key.
+pub(crate) const TOOL_REDACTION_VERSION: u8 = 3;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -68,31 +68,34 @@ pub struct Record {
 
 /// A record before it has a position.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Draft {
-    pub kind: RecordKind,
-    pub text: Option<String>,
-    pub name: Option<String>,
+struct Draft {
+    kind: RecordKind,
+    text: Option<String>,
+    redacted_text: Option<String>,
+    name: Option<String>,
 }
 
 impl Draft {
-    fn new(kind: RecordKind, text: impl Into<String>) -> Self {
+    fn new(kind: RecordKind, text: impl Into<ProjectedText>) -> Self {
+        let text = text.into();
         Self {
             kind,
-            text: Some(text.into()),
+            text: Some(text.text),
+            redacted_text: text.redacted,
             name: None,
         }
     }
-    fn named(kind: RecordKind, name: impl Into<String>, text: impl Into<String>) -> Self {
+    fn named(kind: RecordKind, name: impl Into<String>, text: impl Into<ProjectedText>) -> Self {
         Self {
-            kind,
-            text: Some(text.into()),
             name: Some(name.into()),
+            ..Self::new(kind, text)
         }
     }
     fn omitted(category: impl Into<String>) -> Self {
         Self {
             kind: RecordKind::Omitted,
             text: None,
+            redacted_text: None,
             name: Some(category.into()),
         }
     }
@@ -104,6 +107,7 @@ impl Draft {
         v: &Value,
         skip: &[&str],
         limits: &Limits,
+        tool: &ToolProjection,
     ) -> Self {
         let n = limits.unrecognized_chars;
         if n == 0 {
@@ -112,7 +116,7 @@ impl Draft {
         Self::named(
             RecordKind::Unrecognized,
             category,
-            cap(&opaque_json(v, skip, n), n),
+            tool.json(v, n, true, skip),
         )
     }
 }
@@ -123,64 +127,140 @@ impl Draft {
 /// signatures. None of them is searchable text, and one would fill the whole budget.
 const OPAQUE_KEYS: &[&str] = &["data", "bytes", "encrypted_content", "signature"];
 
-/// Compact JSON of `v` with values under [`OPAQUE_KEYS`] and `data:` URLs replaced by
-/// `"[binary]"`, and the top-level keys in `skip` left out. It stops writing once the output
-/// is longer than `max` characters can be (4 bytes each), so a record of many megabytes is
-/// not serialized whole to keep a few hundred characters of it; [`cap`] then cuts it to
-/// `max` and marks the cut.
-fn opaque_json(v: &Value, skip: &[&str], max: usize) -> String {
-    let budget = max.saturating_mul(4);
-    let mut out = String::new();
-    fn string(s: &str, out: &mut String, max: usize) {
-        let head: String = s.chars().take(max + 1).collect();
-        out.push_str(&serde_json::to_string(&head).unwrap_or_default());
-    }
-    fn walk(v: &Value, skip: &[&str], out: &mut String, max: usize, budget: usize) {
-        match v {
-            Value::Object(m) => {
-                out.push('{');
-                let mut first = true;
-                for (k, x) in m {
-                    if skip.contains(&k.as_str()) {
-                        continue;
-                    }
-                    if out.len() > budget {
-                        return;
-                    }
-                    if !first {
-                        out.push(',');
-                    }
-                    first = false;
-                    string(k, out, max);
-                    out.push(':');
-                    if OPAQUE_KEYS.contains(&k.as_str()) && !x.is_null() {
-                        out.push_str("\"[binary]\"");
-                    } else {
-                        walk(x, &[], out, max, budget);
-                    }
-                }
-                out.push('}');
-            }
-            Value::Array(a) => {
-                out.push('[');
-                for (i, x) in a.iter().enumerate() {
-                    if out.len() > budget {
-                        return;
-                    }
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    walk(x, &[], out, max, budget);
-                }
-                out.push(']');
-            }
-            Value::String(s) if s.starts_with("data:") => out.push_str("\"[binary]\""),
-            Value::String(s) => string(s, out, max),
-            other => out.push_str(&other.to_string()),
+/// The prefix of a projection, measured in Unicode characters. Writers stop
+/// visiting values once the prefix is full and another character is known to exist.
+struct Prefix {
+    text: String,
+    remaining: usize,
+    truncated: bool,
+}
+
+impl Prefix {
+    fn new(limit: usize) -> Self {
+        Self {
+            text: String::new(),
+            remaining: limit,
+            truncated: false,
         }
     }
-    walk(v, skip, &mut out, max, budget);
-    out
+
+    fn push(&mut self, text: &str) {
+        for ch in text.chars() {
+            if self.remaining == 0 {
+                self.truncated = true;
+                break;
+            }
+            self.text.push(ch);
+            self.remaining -= 1;
+        }
+    }
+
+    fn quoted(&mut self, text: &str) {
+        // JSON escaping can only lengthen a string. Leave the closing quote
+        // outside the prefix when only part of the value fits.
+        let end = text
+            .char_indices()
+            .nth(self.remaining)
+            .map_or(text.len(), |(i, _)| i);
+        self.push(&serde_json::to_string(&text[..end]).expect("JSON string"));
+    }
+
+    fn finish(mut self) -> String {
+        if self.truncated {
+            self.text.push_str(" ...[truncated]");
+        }
+        self.text
+    }
+}
+
+/// Write compact JSON in the same key order as serde_json. Unknown records
+/// additionally omit envelope fields and replace binary data before applying
+/// key redaction. Values wholly beyond the displayed prefix are never parsed.
+fn write_json(
+    v: &Value,
+    out: &mut Prefix,
+    tool: &mut ToolOutput,
+    under_secret: bool,
+    opaque: bool,
+    skip: &[&str],
+) {
+    if out.remaining == 0 {
+        out.truncated = true;
+        return;
+    }
+    match v {
+        Value::Object(map) => {
+            out.push("{");
+            if out.remaining == 0 {
+                out.truncated = true;
+                return;
+            }
+            // Renaming a key can bring a late field into the stored prefix.
+            // Keep its source key for the inherited secret and opaque rules.
+            let mut sources = None;
+            if tool.redact && crate::redact::keys_need_redaction(map) {
+                let mut keys = map
+                    .keys()
+                    .filter(|k| !skip.contains(&k.as_str()))
+                    .map(|k| (k.clone(), Value::String(k.clone())))
+                    .collect();
+                crate::redact::redact_keys(&mut keys);
+                sources = Some(keys);
+                tool.changed = true;
+            }
+            let mut first = true;
+            for key in sources.as_ref().unwrap_or(map).keys() {
+                let source = sources.as_ref().map_or(key.as_str(), |keys| {
+                    keys[key].as_str().expect("original JSON key")
+                });
+                if skip.contains(&source) {
+                    continue;
+                }
+                if !first {
+                    out.push(",");
+                }
+                first = false;
+                out.quoted(key);
+                out.push(":");
+                let value = &map[source];
+                if opaque && OPAQUE_KEYS.contains(&source) && !value.is_null() {
+                    out.push(r#""[binary]""#);
+                } else {
+                    let secret =
+                        under_secret || (tool.redact && crate::redact::names_a_secret(source));
+                    write_json(value, out, tool, secret, opaque, &[]);
+                }
+                if out.truncated {
+                    break;
+                }
+            }
+            out.push("}");
+        }
+        Value::Array(items) => {
+            out.push("[");
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(",");
+                }
+                write_json(item, out, tool, under_secret, opaque, &[]);
+                if out.truncated {
+                    break;
+                }
+            }
+            out.push("]");
+        }
+        // Only the opening quote fits, regardless of the string's contents.
+        Value::String(_) if out.remaining == 1 => out.push("\"\""),
+        Value::String(text) if opaque && text.starts_with("data:") => out.push("\"[binary]\""),
+        Value::String(text) if tool.redact => {
+            let nested = tool.unbounded_text(text);
+            let clean = crate::redact::redact_field(&nested, under_secret);
+            tool.changed |= clean != nested;
+            out.quoted(&clean);
+        }
+        Value::String(text) => out.quoted(text),
+        scalar => out.push(&scalar.to_string()),
+    }
 }
 
 /// Fields every Claude record carries that say where it sits, not what it is. Left out of
@@ -354,55 +434,177 @@ const CODEX_BOOKKEEPING: &[&str] = &[
 const CODEX_ENVELOPE: &[&str] = &["type", "timestamp", "ordinal", "metadata"];
 
 fn cap(s: &str, n: usize) -> String {
-    if s.chars().count() <= n {
-        s.to_string()
-    } else {
-        let mut out: String = s.chars().take(n).collect();
-        out.push_str(" ...[truncated]");
-        out
+    match s.char_indices().nth(n) {
+        Some((end, _)) => format!("{} ...[truncated]", &s[..end]),
+        None => s.to_owned(),
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct ProjectedText {
+    text: String,
+    /// For a raw index row, the alternate text used for redacted excerpts.
+    redacted: Option<String>,
+}
+
+impl<T: Into<String>> From<T> for ProjectedText {
+    fn from(text: T) -> Self {
+        Self {
+            text: text.into(),
+            redacted: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ToolMode {
+    Raw,
+    Redacted,
+    Both,
+}
+
+impl ToolMode {
+    fn display(redact: bool) -> Self {
+        if redact { Self::Redacted } else { Self::Raw }
+    }
+}
+
+struct ToolProjection {
+    limit: usize,
+    mode: ToolMode,
+}
+
+impl ToolProjection {
+    // A clean prefix serves both purposes unless redaction changed the payload.
+    fn render(&self, render: impl Fn(&mut ToolOutput) -> String) -> ProjectedText {
+        let mut tool = ToolOutput {
+            limit: self.limit,
+            redact: !matches!(self.mode, ToolMode::Raw),
+            changed: false,
+        };
+        let clean = render(&mut tool);
+        if tool.changed && matches!(self.mode, ToolMode::Both) {
+            tool.redact = false;
+            let text = render(&mut tool);
+            let redacted = (text != clean).then_some(clean);
+            return ProjectedText { text, redacted };
+        }
+        clean.into()
+    }
+
+    fn text(&self, value: &str) -> ProjectedText {
+        if !value.trim_start().starts_with(['{', '[']) {
+            return cap(value, self.limit).into();
+        }
+        self.render(|tool| tool.text(value))
+    }
+
+    fn value(&self, value: &Value) -> ProjectedText {
+        self.json(value, self.limit, false, &[])
+    }
+
+    fn json(&self, value: &Value, limit: usize, opaque: bool, skip: &[&str]) -> ProjectedText {
+        self.render(|tool| {
+            let mut out = Prefix::new(limit);
+            write_json(value, &mut out, tool, false, opaque, skip);
+            out.finish()
+        })
+    }
+
+    fn blocks(&self, value: &Value) -> ProjectedText {
+        self.render(|tool| tool.blocks(value))
     }
 }
 
 struct ToolOutput {
     limit: usize,
     redact: bool,
+    changed: bool,
 }
 
 impl ToolOutput {
-    fn unbounded_text<'a>(&self, value: &'a str) -> std::borrow::Cow<'a, str> {
+    fn unbounded_text<'a>(&mut self, value: &'a str) -> std::borrow::Cow<'a, str> {
         if self.redact
             && let Some(redacted) = redact_json_text(value, 0)
         {
+            self.changed = true;
             return redacted.into();
         }
         value.into()
     }
 
-    fn text(&self, value: &str) -> String {
+    fn text(&mut self, value: &str) -> String {
         cap(&self.unbounded_text(value), self.limit)
     }
 
-    fn value(&self, value: &Value) -> String {
-        if self.redact {
-            let mut value = value.clone();
-            redact_nested_json(&mut value, 0);
-            crate::redact::redact_value(&mut value);
-            return cap(&value.to_string(), self.limit);
+    fn blocks(&mut self, value: &Value) -> String {
+        let Some(blocks) = value.as_array() else {
+            let Some(text) = value.as_str() else {
+                return String::new();
+            };
+            let clean = self.unbounded_text(text);
+            return if clean != text {
+                self.text(&clean)
+            } else {
+                cap(text, self.limit)
+            };
+        };
+        let parts = blocks
+            .iter()
+            .filter_map(|b| b.get("text")?.as_str())
+            .filter(|s| !s.is_empty());
+        if self.redact && may_form_json_document(parts.clone()) {
+            // A single JSON document can be split across blocks. Keep the
+            // whole-document check for those results, including its formatting.
+            let joined = crate::archive::block_text_with(value, |text| self.unbounded_text(text));
+            self.text(&joined)
+        } else {
+            self.join(parts, " ")
         }
-        cap(&value.to_string(), self.limit)
     }
 
-    fn blocks(&self, value: &Value) -> String {
-        self.text(&crate::archive::block_text_with(value, |text| {
-            self.unbounded_text(text)
-        }))
+    fn join<'a>(&mut self, parts: impl Iterator<Item = &'a str>, separator: &str) -> String {
+        let mut prefix = Prefix::new(self.limit);
+        for (i, part) in parts.enumerate() {
+            if i > 0 {
+                prefix.push(separator);
+            }
+            if prefix.remaining == 0 {
+                prefix.truncated |= !part.is_empty();
+            } else {
+                prefix.push(&self.unbounded_text(part));
+            }
+            if prefix.truncated {
+                break;
+            }
+        }
+        prefix.finish()
     }
+}
+
+// Redacting a complete JSON block preserves its outer delimiters. If another
+// nonblank block follows it, the joined text cannot itself be a JSON document.
+fn may_form_json_document<'a>(parts: impl DoubleEndedIterator<Item = &'a str>) -> bool {
+    let mut parts = parts.map(str::trim).filter(|s| !s.is_empty());
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    if !first.starts_with(['{', '[']) {
+        return false;
+    }
+    let Some(last) = parts.next_back() else {
+        return true;
+    };
+    last.ends_with(['}', ']']) && serde_json::from_str::<serde::de::IgnoredAny>(first).is_err()
 }
 
 // Tool results can contain content blocks whose text is itself a JSON document.
 // Preserve ordinary strings and the formatting of JSON that needed no redaction.
 fn redact_json_text(text: &str, depth: usize) -> Option<String> {
     if depth >= 32 || !text.trim_start().starts_with(['{', '[']) {
+        return None;
+    }
+    if !crate::redact::json_text_may_need_redaction(text) {
         return None;
     }
     let original = serde_json::from_str::<Value>(text).ok()?;
@@ -435,7 +637,7 @@ fn str_at<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
 
 // --- claude ----------------------------------------------------------------
 
-fn project_claude(r: &Value, limits: &Limits, tool: &ToolOutput, out: &mut Vec<Draft>) {
+fn project_claude(r: &Value, limits: &Limits, tool: &ToolProjection, out: &mut Vec<Draft>) {
     let rc = limits.record_chars;
     match str_at(r, "type") {
         // Issue #38: client-generated context is not a user turn. Keep compact
@@ -465,7 +667,7 @@ fn project_claude(r: &Value, limits: &Limits, tool: &ToolOutput, out: &mut Vec<D
                             RecordKind::ToolResult,
                             tool.blocks(b.get("content").unwrap_or(&Value::Null)),
                         )),
-                        other => claude_block_fallback(other, b, limits, out),
+                        other => claude_block_fallback(other, b, limits, tool, out),
                     }
                 }
             }
@@ -495,7 +697,7 @@ fn project_claude(r: &Value, limits: &Limits, tool: &ToolOutput, out: &mut Vec<D
                             out.push(Draft::new(RecordKind::Reasoning, cap(t, rc)));
                         }
                     }
-                    other => claude_block_fallback(other, b, limits, out),
+                    other => claude_block_fallback(other, b, limits, tool, out),
                 }
             }
         }
@@ -516,7 +718,7 @@ fn project_claude(r: &Value, limits: &Limits, tool: &ToolOutput, out: &mut Vec<D
                 Some("structured_output") if a.get("data").is_some() => out.push(Draft::named(
                     RecordKind::Attachment,
                     "structured_output",
-                    cap(&a["data"].to_string(), rc),
+                    tool.json(&a["data"], rc, false, &[]),
                 )),
                 // Issue #89: a prompt typed while a turn ran, delivered into that turn. 3,067
                 // of 15,331 local queued prompts reached the model only this way, so showing
@@ -543,7 +745,7 @@ fn project_claude(r: &Value, limits: &Limits, tool: &ToolOutput, out: &mut Vec<D
                                             ));
                                         }
                                     }
-                                    other => claude_block_fallback(other, b, limits, out),
+                                    other => claude_block_fallback(other, b, limits, tool, out),
                                 }
                             }
                         }
@@ -560,8 +762,9 @@ fn project_claude(r: &Value, limits: &Limits, tool: &ToolOutput, out: &mut Vec<D
                     a,
                     &["type"],
                     limits,
+                    tool,
                 )),
-                None => out.push(Draft::unrecognized("attachment", a, &[], limits)),
+                None => out.push(Draft::unrecognized("attachment", a, &[], limits, tool)),
             }
         }
         // An away summary is a recap sent to the user; other system subtypes are noise.
@@ -570,20 +773,32 @@ fn project_claude(r: &Value, limits: &Limits, tool: &ToolOutput, out: &mut Vec<D
             _ => out.push(Draft::omitted("system")),
         },
         Some(other) if CLAUDE_BOOKKEEPING.contains(&other) => out.push(Draft::omitted(other)),
-        Some(other) => out.push(Draft::unrecognized(other, r, CLAUDE_ENVELOPE, limits)),
+        Some(other) => out.push(Draft::unrecognized(other, r, CLAUDE_ENVELOPE, limits, tool)),
         // No Claude file on the development machine has a record without a type.
-        None => out.push(Draft::unrecognized("untyped", r, CLAUDE_ENVELOPE, limits)),
+        None => out.push(Draft::unrecognized(
+            "untyped",
+            r,
+            CLAUDE_ENVELOPE,
+            limits,
+            tool,
+        )),
     }
 }
 
 /// A Claude content block that no arm above projects: a known opaque one is omitted, any
 /// other is unrecognized. Before trovador#84 these produced nothing at all, so an assistant
 /// turn made only of an unknown block looked like no turn.
-fn claude_block_fallback(kind: Option<&str>, b: &Value, limits: &Limits, out: &mut Vec<Draft>) {
+fn claude_block_fallback(
+    kind: Option<&str>,
+    b: &Value,
+    limits: &Limits,
+    tool: &ToolProjection,
+    out: &mut Vec<Draft>,
+) {
     match kind {
         Some(k) if CLAUDE_OPAQUE_BLOCKS.contains(&k) => out.push(Draft::omitted(k)),
-        Some(k) => out.push(Draft::unrecognized(k, b, &["type"], limits)),
-        None => out.push(Draft::unrecognized("block", b, &[], limits)),
+        Some(k) => out.push(Draft::unrecognized(k, b, &["type"], limits, tool)),
+        None => out.push(Draft::unrecognized("block", b, &[], limits, tool)),
     }
 }
 
@@ -636,7 +851,7 @@ fn project_codex(
     r: &Value,
     mode: CodexMode,
     limits: &Limits,
-    tool: &ToolOutput,
+    tool: &ToolProjection,
     out: &mut Vec<Draft>,
 ) {
     let rc = limits.record_chars;
@@ -657,7 +872,7 @@ fn project_codex(
         // lines; neither has a `type`, and neither carries anything a session shows.
         None => {
             if let Some(kind) = outer.filter(|k| !CODEX_BOOKKEEPING.contains(k)) {
-                out.push(Draft::unrecognized(kind, r, CODEX_ENVELOPE, limits));
+                out.push(Draft::unrecognized(kind, r, CODEX_ENVELOPE, limits, tool));
             }
             return;
         }
@@ -821,22 +1036,22 @@ fn project_codex(
             if CODEX_BOOKKEEPING.contains(&kind) {
                 out.push(Draft::omitted(kind));
             } else {
-                out.push(Draft::unrecognized(kind, p, &["type"], limits));
+                out.push(Draft::unrecognized(kind, p, &["type"], limits, tool));
             }
         }
         (None, None) => {}
     }
 }
 
-fn tool_payload(value: Option<&Value>, tool: &ToolOutput) -> String {
+fn tool_payload(value: Option<&Value>, tool: &ToolProjection) -> ProjectedText {
     match value {
         Some(Value::String(text)) => tool.text(text),
         Some(value) => tool.value(value),
-        None => String::new(),
+        None => ProjectedText::default(),
     }
 }
 
-fn project_codex_item(item: &Value, limits: &Limits, tool: &ToolOutput, out: &mut Vec<Draft>) {
+fn project_codex_item(item: &Value, limits: &Limits, tool: &ToolProjection, out: &mut Vec<Draft>) {
     let (rc, tc) = (limits.record_chars, limits.tool_chars);
     let content = || block_text(item.get("content").unwrap_or(&Value::Null));
     match str_at(item, "type") {
@@ -876,22 +1091,18 @@ fn project_codex_item(item: &Value, limits: &Limits, tool: &ToolOutput, out: &mu
             // stdout in all 6,991 commands sampled (2026-11-03), so preferring it changes
             // nothing for older sessions.
             let result = match str_at(item, "aggregated_output") {
-                Some(all) => all.to_string(),
+                Some(all) => tool.text(all),
                 None => {
                     let stdout = str_at(item, "stdout").unwrap_or("");
                     let stderr = str_at(item, "stderr").unwrap_or("");
                     if stderr.is_empty() {
-                        stdout.to_string()
+                        tool.text(stdout)
                     } else {
-                        format!(
-                            "{}\n[stderr] {}",
-                            tool.unbounded_text(stdout),
-                            tool.unbounded_text(stderr)
-                        )
+                        tool.render(|tool| tool.join([stdout, stderr].into_iter(), "\n[stderr] "))
                     }
                 }
             };
-            out.push(Draft::new(RecordKind::ToolResult, tool.text(&result)));
+            out.push(Draft::new(RecordKind::ToolResult, result));
         }
         Some("McpToolCall") => {
             let name = format!(
@@ -907,7 +1118,7 @@ fn project_codex_item(item: &Value, limits: &Limits, tool: &ToolOutput, out: &mu
             if let Some(err) = item.pointer("/error/message").and_then(Value::as_str) {
                 out.push(Draft::new(
                     RecordKind::ToolResult,
-                    cap(&format!("error: {}", tool.unbounded_text(err)), tool.limit),
+                    tool.render(|tool| tool.join(["error: ", err].into_iter(), "")),
                 ));
             } else if let Some(res) = item.get("result") {
                 out.push(Draft::new(RecordKind::ToolResult, tool.value(res)));
@@ -1033,7 +1244,7 @@ fn project_codex_item(item: &Value, limits: &Limits, tool: &ToolOutput, out: &mu
                 .unwrap_or_default();
             out.push(Draft::named(RecordKind::ToolCall, name.clone(), args));
             let result = tool.blocks(item.get("content_items").unwrap_or(&Value::Null));
-            if !result.is_empty() {
+            if !result.text.is_empty() {
                 out.push(Draft::named(RecordKind::ToolResult, name, result));
             }
         }
@@ -1065,8 +1276,14 @@ fn project_codex_item(item: &Value, limits: &Limits, tool: &ToolOutput, out: &mu
                 ));
             }
         }
-        Some(other) => out.push(Draft::unrecognized(other, item, &["type", "id"], limits)),
-        None => out.push(Draft::unrecognized("item", item, &[], limits)),
+        Some(other) => out.push(Draft::unrecognized(
+            other,
+            item,
+            &["type", "id"],
+            limits,
+            tool,
+        )),
+        None => out.push(Draft::unrecognized("item", item, &[], limits, tool)),
     }
 }
 
@@ -1319,7 +1536,7 @@ pub struct Projection {
     /// Indexing reads only whole lines and leaves an open run open at the end; a transcript
     /// page reads whatever is there and closes the run.
     for_index: bool,
-    tool: ToolOutput,
+    tool: ToolProjection,
     done: bool,
     read_error: Option<std::io::Error>,
     line: Vec<u8>,
@@ -1332,7 +1549,7 @@ impl Projection {
     /// for callers that compare a projection with other reads of the whole file, such as
     /// the live-archive tests.
     pub fn open(e: &ArchiveEntry, limits: &Limits) -> std::io::Result<Self> {
-        Self::start(e, limits, None, false, None, false, None)
+        Self::start(e, limits, None, false, None, ToolMode::Raw, None)
     }
 
     /// A full read of a plain file as it was when `e` was scanned: both the fork-boundary
@@ -1346,7 +1563,15 @@ impl Projection {
     /// a replacement with the same size and mtime would go unnoticed, as the README says.
     pub fn open_snapshot(e: &ArchiveEntry, limits: &Limits) -> std::io::Result<Self> {
         let bound = (!is_compressed(&e.file)).then_some(e.size_bytes);
-        Self::start(e, limits, None, false, bound, limits.redact, None)
+        Self::start(
+            e,
+            limits,
+            None,
+            false,
+            bound,
+            ToolMode::display(limits.redact),
+            None,
+        )
     }
 
     /// A read for the index: from `resume` when given, whole lines only, with the final
@@ -1356,7 +1581,12 @@ impl Projection {
         limits: &Limits,
         resume: Option<ProjectionState>,
     ) -> std::io::Result<Self> {
-        Self::start(e, limits, resume, true, None, false, None)
+        let mode = if limits.index_redact {
+            ToolMode::Redacted
+        } else {
+            ToolMode::Both
+        };
+        Self::start(e, limits, resume, true, None, mode, None)
     }
 
     pub(crate) fn for_find(
@@ -1377,7 +1607,7 @@ impl Projection {
             Some(state),
             false,
             Some(e.size_bytes),
-            false,
+            ToolMode::display(limits.index_redact),
             Some(clock),
         )?;
         // Turn history counts the whole file, even when the index could only
@@ -1397,7 +1627,7 @@ impl Projection {
         resume: Option<ProjectionState>,
         for_index: bool,
         bound: Option<u64>,
-        redact_tools: bool,
+        tool_mode: ToolMode,
         placement: Option<PlacementClock>,
     ) -> std::io::Result<Self> {
         let bounded = |reader: Box<dyn BufRead + Send>| -> Box<dyn BufRead + Send> {
@@ -1447,9 +1677,9 @@ impl Projection {
             state,
             pending: Default::default(),
             for_index,
-            tool: ToolOutput {
+            tool: ToolProjection {
                 limit: limits.tool_chars,
-                redact: redact_tools,
+                mode: tool_mode,
             },
             done: false,
             read_error: None,
@@ -1631,23 +1861,22 @@ impl Projection {
         }
     }
 
-    fn assign(&mut self, d: Draft, count: Option<usize>) -> Record {
+    fn assign(&mut self, d: Draft, count: Option<usize>) -> (Record, Option<String>) {
         let index = self.state.next_index;
         self.state.next_index += 1;
-        Record {
-            index,
-            kind: d.kind,
-            text: d.text,
-            name: d.name,
-            count,
-        }
+        (
+            Record {
+                index,
+                kind: d.kind,
+                text: d.text,
+                name: d.name,
+                count,
+            },
+            d.redacted_text,
+        )
     }
-}
 
-impl Iterator for Projection {
-    type Item = Record;
-
-    fn next(&mut self) -> Option<Record> {
+    pub(crate) fn next_with_redacted_text(&mut self) -> Option<(Record, Option<String>)> {
         loop {
             self.fill();
             let Some(d) = self.pending.pop_front() else {
@@ -1676,6 +1905,14 @@ impl Iterator for Projection {
             }
             return Some(self.assign(d, None));
         }
+    }
+}
+
+impl Iterator for Projection {
+    type Item = Record;
+
+    fn next(&mut self) -> Option<Record> {
+        self.next_with_redacted_text().map(|(record, _)| record)
     }
 }
 
@@ -1782,5 +2019,77 @@ pub fn render(r: &Record) -> String {
                 r.name.as_deref().unwrap_or("?")
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod projection_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn bounded_json_matches_redacting_the_whole_document_then_capping() {
+        let input = json!({
+            "a": ["π\n😀", {"visible": "  { \"nestedTokens\": [\"fixturevalue\"] } "}],
+            "ghp_abcdefghijklmnopqrstuvwxyz0123456789": "first key",
+            "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789": "second key",
+            "privateKeys": ["short", "7654321", "sensitivevalue"]
+        });
+        let mut clean = input.clone();
+        redact_nested_json(&mut clean, 0);
+        crate::redact::redact_value(&mut clean);
+        let (raw, clean) = (input.to_string(), clean.to_string());
+        for limit in 0..=raw.len().max(clean.len()) {
+            let projection = ToolProjection {
+                limit,
+                mode: ToolMode::Both,
+            }
+            .value(&input);
+            assert_eq!(projection.text, cap(&raw, limit));
+            assert_eq!(
+                projection.redacted.as_ref().unwrap_or(&projection.text),
+                &cap(&clean, limit)
+            );
+        }
+    }
+
+    #[test]
+    fn embedded_json_beyond_the_clean_prefix_is_skipped() {
+        let secret = r#"{ "tokens": ["fixturevalue"] }"#;
+        let mut output = ToolOutput {
+            limit: 12,
+            redact: true,
+            changed: false,
+        };
+        let blocks = json!([{"text": "a sufficiently long first block"}, {"text": secret}]);
+        assert!(output.blocks(&blocks).ends_with(" ...[truncated]"));
+        assert!(!output.changed);
+
+        let mut out = Prefix::new(12);
+        write_json(
+            &json!(["a sufficiently long first field", secret]),
+            &mut out,
+            &mut output,
+            false,
+            false,
+            &[],
+        );
+        assert!(out.truncated);
+        assert!(!output.changed);
+    }
+
+    #[test]
+    fn split_json_blocks_preserve_key_redaction_and_truncation() {
+        let data = json!([{"text": "{\"tokens\":"}, {"text": "[\"privatefixture\"]}"}]);
+        let tool = ToolProjection {
+            limit: 30,
+            mode: ToolMode::Both,
+        };
+        let output = tool.blocks(&data);
+        assert!(output.text.contains("privatefixture"));
+        assert_eq!(
+            output.redacted.unwrap(),
+            cap(r#"{"tokens":["[redacted:assignment]"]}"#, tool.limit)
+        );
     }
 }
