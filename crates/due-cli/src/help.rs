@@ -1217,6 +1217,10 @@ pub fn mcp() -> String {
     let mut text = String::from(
         r#"GETTING STARTED:
   Configure your MCP client to launch due mcp in the intended directory.
+  If the resolved server directory is at or below plugins/cache in the Claude
+  Code or Codex home, spawn and run return invalid_input. The guard checks
+  ~/.claude, ~/.codex and any homes set by CLAUDE_CONFIG_DIR or CODEX_HOME.
+  Restart with --cwd pointing to your workspace.
 
 EXAMPLES:
   Configure a server command
@@ -1224,6 +1228,16 @@ EXAMPLES:
     due mcp --cwd /path/to/workspace --profiles workers.json
 
 WORKERS:
+  For direct calls and tasks, run defaults to 30 minutes (1800000 ms) and
+  caps timeout_ms at 4 hours (14400000 ms). The result includes the applied
+  timeout_ms and adds timeout_clamped: true only for requests above the cap.
+  The provider's monotonic timer handles ordinary timeouts. Due interrupts an
+  active turn if its wall-time budget expires and wall time is more than two
+  seconds ahead of monotonic elapsed time, as can happen during system sleep.
+  A direct run returns no run reference and leaves nothing to release. Pass
+  its session_id as resume on a later run to continue the conversation. Use
+  spawn followed by wait for follow-ups, live items, or approvals.
+
   Named-profile mode requires a catalog of allowed workers and serves
   neither the session_* nor the recall_* tools.
 "#,
