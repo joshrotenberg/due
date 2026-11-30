@@ -29,15 +29,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use clap::Parser;
 use due_core::oneshot::{self, RunObserver, RunOptions};
 
-use cli::{Cli, Command, Output, PromptSource, RunArgs, RunCommand, TraceFormat};
+use cli::{Command, Output, PromptSource, RunArgs, RunCommand, TraceFormat};
 use result::{RunError, RunResult};
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    match Cli::parse().command {
+    match cli::parse().command {
         #[cfg(feature = "rpc")]
         Command::Rpc => rpc::execute().await,
         Command::Run(run) => run_command(*run).await,
