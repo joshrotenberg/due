@@ -807,16 +807,16 @@ async fn run_provider_timeout_returns_the_full_tool_result() {
     assert_eq!(result["error"]["kind"], "timeout");
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+// Linux only: on hosted macOS runners the provider never starts while the
+// injected clock library is loaded, although the test passes on a local Mac.
+// The unit tests in due-mcp cover the wall-clock decision on every platform.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn wall_clock_timeout_settles_provider_processes_for_direct_calls_and_tasks() {
     let workspace = tempfile::tempdir().unwrap();
     let root = workspace.path();
     let clock = root.join("wall-clock.so");
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wall-clock.c");
-    #[cfg(target_os = "macos")]
-    let (library_flag, loader) = ("-dynamiclib", "DYLD_INSERT_LIBRARIES");
-    #[cfg(target_os = "linux")]
     let (library_flag, loader) = ("-shared", "LD_PRELOAD");
     let mut compiler = Command::new("cc");
     session_roots(&mut compiler, root);
