@@ -621,6 +621,11 @@ WHAT SETUP DOES:
   selected host CLI. Existing matching marketplace registrations are retained.
   Keep the package directory in place and due on the host's PATH. The caller
   manages Due, provider binaries, and credentials. Setup starts no model work.
+  Installed versions use <base>+due.<hash> for the package files and managed
+  hook commands. Moving a skills-only install keeps the same version.
+  If MCP or a hook uses a versioned path, removing that version breaks the
+  registration. After upgrading, rerun due plugin install with those options.
+  A stable symlink also works where the platform preserves its path.
 
 OPTIONAL INTEGRATIONS:
   --mcp adds plugin/due/.mcp.json and references it from both native plugin
@@ -735,11 +740,13 @@ WHAT STATUS REPORTS:
   enabled state the host reports, and whether the due-local marketplace is
   registered at the managed directory, elsewhere, or absent. For the managed
   directory: whether the package is present, its plugin version, the Due
-  version that wrote it, and update_available when bundled files are missing
-  or the legacy root plugin.json is present.
-  bundled_version is the plugin version in this binary. A host on another
-  version needs `due plugin install`. A selected host whose CLI is not found
-  is reported as unavailable.
+  version that wrote it, and a warning if the recorded path looks versioned.
+  bundled_version is the base version. expected_version is the hashed version
+  this binary would install with the package's options. update_available is
+  true if package.version differs from expected_version, files are missing,
+  or the legacy root plugin.json is present. Run
+  `due plugin install` with the desired options to refresh the package.
+  A selected host whose CLI is not found is reported as unavailable.
   Claude's mcp and hook describe the managed package declarations. Claude
   Code picks up package changes on its next plugin update. For Codex, status
   reads $CODEX_HOME/hooks.json (default ~/.codex/hooks.json) and reports

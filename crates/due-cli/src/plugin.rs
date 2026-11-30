@@ -228,6 +228,9 @@ fn write_plan(out: &mut dyn Write, plan: &Plan, removal: bool) -> io::Result<()>
             step.args
         )?;
     }
+    if let Some(warning) = &plan.binary_warning {
+        writeln!(out, "  warning: {warning}")?;
+    }
     for issue in &plan.issues {
         writeln!(out, "  issue: {issue}")?;
     }
@@ -449,8 +452,16 @@ async fn status(args: StatusArgs) -> ExitCode {
             }
             if package.update_available {
                 write!(out, ", update available")?;
+                if let Some(expected) = &report.expected_version
+                    && package.version.as_ref() != Some(expected)
+                {
+                    write!(out, " (expected {expected})")?;
+                }
             }
             writeln!(out)?;
+            if let Some(warning) = &package.binary_warning {
+                writeln!(out, "  warning: {warning}")?;
+            }
             if let Some(error) = &package.error {
                 writeln!(out, "  {error}")?;
             }
