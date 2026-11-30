@@ -24,6 +24,16 @@ mod enabled {
 
     fn recall_roots(command: &mut Command, f: &Fixture) {
         let root = f.dir.path();
+        // Keep fixture overrides already set on the command by Peer and oneshot_peer_with.
+        let fixture_env: Vec<_> = command
+            .as_std()
+            .get_envs()
+            .filter_map(|(key, value)| Some((key.to_owned(), value?.to_owned())))
+            .collect();
+        command
+            .env_clear()
+            .envs(fixture_env)
+            .env("PATH", "/usr/bin:/bin");
         session_roots(command, root);
         command
             .env("HOME", root)
@@ -72,10 +82,7 @@ mod enabled {
             let f = Fixture::new();
             let mut peer = Peer::start_with(f.dir.path(), None, |command| {
                 recall_roots(command, &f);
-                command
-                    .env_remove("DUE_RECALL_LOG")
-                    .env_remove("TROVADOR_LOG")
-                    .stderr(Stdio::piped());
+                command.stderr(Stdio::piped());
                 if let Some(log) = log {
                     command.env("DUE_RECALL_LOG", log);
                 }
@@ -101,6 +108,88 @@ mod enabled {
             .unwrap();
             assert!(diagnostics.is_empty(), "{diagnostics}");
         }
+    }
+
+    #[tokio::test]
+    async fn recall_tool_errors_and_debug_logs_redact_caller_input() {
+        let f = Fixture::new();
+        let secret = "sk-ant-fake-abcdefghijklmnopqrstuvwxyz";
+        let marker = "[redacted:anthropic]";
+        let mut peer = Peer::start_with(f.dir.path(), None, |command| {
+            recall_roots(command, &f);
+            command
+                .env("DUE_RECALL_LOG", "debug")
+                .stderr(Stdio::piped());
+        });
+        peer.initialize().await;
+
+        for (name, arguments, cause) in [
+            (
+                "recall_search",
+                json!({"query": format!("{secret}("), "regex": true, "no_redact": true}),
+                "unclosed group",
+            ),
+            (
+                "recall_search",
+                json!({"query": "needle", "offset": secret}),
+                "Invalid input",
+            ),
+            (
+                "recall_sessions",
+                json!({"action": secret}),
+                "unknown variant",
+            ),
+            (
+                "recall_sessions",
+                json!({"action": "list", "since": secret, "redact": false}),
+                "is not a time",
+            ),
+        ] {
+            let result = peer
+                .call("tools/call", json!({"name": name, "arguments": arguments}))
+                .await;
+            assert_eq!(result["isError"], true, "{result}");
+            let text = result["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains(marker) && text.contains(cause), "{result}");
+            assert!(!result.to_string().contains(secret), "{result}");
+        }
+
+        let id = peer
+            .request(
+                "resources/read",
+                json!({"uri": format!("session://{secret}/{ID_A}")}),
+            )
+            .await;
+        let response = peer.receive().await;
+        assert_eq!(response["id"], id, "{response}");
+        assert_eq!(response["error"]["code"], -32602, "{response}");
+        assert!(
+            response["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(marker),
+            "{response}"
+        );
+        assert!(!response.to_string().contains(secret), "{response}");
+
+        drop(peer.input);
+        let mut diagnostics = String::new();
+        timeout(DEADLINE, async {
+            peer.child
+                .stderr
+                .take()
+                .unwrap()
+                .read_to_string(&mut diagnostics)
+                .await
+                .unwrap();
+            assert!(peer.child.wait().await.unwrap().success());
+        })
+        .await
+        .unwrap();
+        assert!(diagnostics.contains("search failed"), "{diagnostics}");
+        assert!(diagnostics.contains("list failed"), "{diagnostics}");
+        assert!(diagnostics.matches(marker).count() >= 3, "{diagnostics}");
+        assert!(!diagnostics.contains(secret), "{diagnostics}");
     }
 
     #[tokio::test]
