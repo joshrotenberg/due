@@ -85,12 +85,16 @@ where
     if let Some(timeout) = run.timeout {
         builder = builder.timeout(timeout);
     }
-    if progress.enabled() {
+    let start = crate::start::Start::begin().await;
+    builder = builder.on_spawn(Arc::new({
         let observer = progress.clone();
-        builder = builder.on_spawn(Arc::new(move |info| {
-            observer.spawned(info.pid, info.pgid);
-        }));
-    }
+        move |info| {
+            start.done();
+            if observer.enabled() {
+                observer.spawned(info.pid, info.pgid);
+            }
+        }
+    }));
     let client = match builder.build() {
         Ok(client) => client,
         Err(error) => return failure(error),

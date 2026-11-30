@@ -54,6 +54,8 @@ pub use types::{Access, Effort, Provider};
 
 #[cfg(feature = "oneshot")]
 pub mod oneshot;
+#[cfg(any(feature = "oneshot", feature = "resident"))]
+mod start;
 
 #[cfg(feature = "resident")]
 mod core;

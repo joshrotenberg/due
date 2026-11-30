@@ -109,7 +109,14 @@ impl Backend {
         if let Some(cwd) = &options.cwd {
             client = client.working_dir(cwd);
         }
-        let client = client.build().map_err(|e| e.to_string())?;
+        let start = crate::start::Start::begin().await;
+        let client = client
+            .on_spawn(std::sync::Arc::new({
+                let start = start.clone();
+                move |_| start.done()
+            }))
+            .build()
+            .map_err(|e| e.to_string())?;
         let mut opts = DuplexOptions::default()
             .on_permission(handler)
             .arg("--include-partial-messages");
@@ -137,6 +144,7 @@ impl Backend {
         let session = DuplexSession::spawn(&client, opts)
             .await
             .map_err(|e| e.to_string())?;
+        start.done();
         let events = session.subscribe();
         if let Some(id) = &options.resume {
             sink.native_session(id.clone());

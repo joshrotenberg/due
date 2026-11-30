@@ -9,7 +9,7 @@ publish.workspace = true
 
 [features]
 default = ["resident"]
-oneshot = ["dep:claude-wrapper", "dep:codex-wrapper", "dep:due-session", "dep:libc", "dep:tempfile", "dep:tokio", "dep:toml", "dep:which"]
+oneshot = ["dep:claude-wrapper", "dep:codex-wrapper", "dep:due-session", "dep:libc", "dep:tempfile", "dep:tokio", "tokio/sync", "dep:toml", "dep:which"]
 resident = ["codex-wrapper/app-server", "dep:claude-wrapper", "dep:codex-wrapper", "dep:tokio", "tokio/macros", "tokio/sync", "tokio/time", "dep:toml", "dep:uuid", "dep:which"]
 
 [dependencies]
