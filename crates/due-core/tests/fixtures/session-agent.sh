@@ -285,7 +285,16 @@ while IFS= read -r line; do
           result "$id" '{"thread":{"id":"'"$native"'","turns":[],"fixtureThread":{"unknown":[1,{"keep":true}]}}}'
           notify fixture/idle '{"threadId":"'"$native"'","future":{"nested":[null,{"keep":true}]}}'
           ;;
-        turn/start) begin ;;
+        turn/start)
+          begin
+          exit_gate="$DUE_SESSION_FIXTURE_DIR/exit-after-turn"
+          if [ -p "$exit_gate" ]; then
+            # The test releases this after observing the successful assignment.
+            IFS= read -r release < "$exit_gate"
+            trap - EXIT
+            exit 17
+          fi
+          ;;
         turn/interrupt)
           if [ -n "$late_mode" ]; then
             held_ack="$id"
