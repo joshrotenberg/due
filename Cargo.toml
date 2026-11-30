@@ -45,7 +45,7 @@ thiserror = "2.0.21"
 tokio = "1"
 tokio-util = "0.7"
 toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
-tower-mcp = { version = "=0.25.0", default-features = false }
+tower-mcp = { version = "=0.30.0", default-features = false }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false }
 uuid = "1"

@@ -2477,9 +2477,12 @@ async fn profile_selection_freezes_native_options_across_follow_up() {
     );
     assert!(schema["properties"].get("provider").is_none());
     assert_eq!(tool_names(&listed), RESIDENT_TOOLS);
-    let templates = peer.call("resources/templates/list", json!({})).await;
-    assert_eq!(templates["resourceTemplates"], json!([]));
     assert!(initialized["capabilities"].get("resources").is_none());
+    // Without the resources capability, listing templates is not a method.
+    let id = peer.request("resources/templates/list", json!({})).await;
+    let templates = peer.receive().await;
+    assert_eq!(templates["id"], id, "{templates}");
+    assert_eq!(templates["error"]["code"], -32601, "{templates}");
 
     for (name, arguments) in [
         (
