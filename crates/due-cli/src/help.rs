@@ -1220,7 +1220,10 @@ const RECALL_ENV: &str = r#"  For settings other than DUE_RECALL_HOME, use TROVA
   DUE_RECALL_INCLUDE_ACTIVE       Show active sessions by default in search.
   DUE_RECALL_INCLUDE_AUTOMATED    Include automated sessions by default.
   DUE_RECALL_INCLUDE_SUBAGENTS    Include subagent sessions by default.
-  DUE_RECALL_INDEX_REDACT         Redact recognized secrets in the index.
+  DUE_RECALL_INDEX_REDACT         By default, queries match original text. A
+                                  redacted value still finds its session, and
+                                  regex or FTS prefix queries can confirm it.
+                                  Set to 1 to prevent those matches.
   DUE_RECALL_PROGRESS             Set stderr progress (default: TTY only).
   DUE_RECALL_LOG                  Diagnostic filter (default: warn).
   TROVADOR_HOME                   Protect the old index directory from reuse.

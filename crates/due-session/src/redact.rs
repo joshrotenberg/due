@@ -103,7 +103,7 @@ pub fn redact(text: &str) -> String {
 /// `apiKey`, `client_secret`, `tokens`). A key with a word after it describes a secret
 /// rather than holding one (`token_type`, `secret_name`, `private_key_path`, `tokenizer`),
 /// and blanking those broke schemas for no gain (found in review).
-fn names_a_secret(key: &str) -> bool {
+pub fn names_a_secret(key: &str) -> bool {
     static NAME: OnceLock<Regex> = OnceLock::new();
     NAME.get_or_init(|| {
         Regex::new(
@@ -123,6 +123,44 @@ fn looks_like_a_value(s: &str) -> bool {
         && !s.starts_with("[redacted:")
 }
 
+/// A conservative check before parsing JSON embedded in a string. Escapes can
+/// hide a key or a pattern match until decoding. Without escapes, quoted spans
+/// contain the exact keys and string values the JSON redactor would inspect.
+pub fn json_text_may_need_redaction(text: &str) -> bool {
+    text.contains('\\')
+        || text.split('"').skip(1).step_by(2).any(names_a_secret)
+        || rules().iter().any(|rule| rule.re.is_match(text))
+}
+
+/// Redact a JSON string with its inherited key context.
+pub fn redact_field(text: &str, under_secret: bool) -> Cow<'_, str> {
+    if under_secret && looks_like_a_value(text) {
+        Cow::Borrowed("[redacted:assignment]")
+    } else {
+        redact_str(text)
+    }
+}
+
+/// Whether redacting an object key could change its serialization order.
+pub fn keys_need_redaction(map: &serde_json::Map<String, Value>) -> bool {
+    map.keys().any(|key| redact_str(key) != key.as_str())
+}
+
+/// Redact object keys in serialization order, preserving every value on collisions.
+pub fn redact_keys(map: &mut serde_json::Map<String, Value>) {
+    for (source, value) in std::mem::take(map) {
+        let mut key = redact_str(&source).into_owned();
+        if map.contains_key(&key) {
+            let base = key;
+            key = (2..)
+                .map(|n| format!("{base} ({n})"))
+                .find(|k| !map.contains_key(k))
+                .expect("an unused key");
+        }
+        map.insert(key, value);
+    }
+}
+
 /// Redacts every string in a JSON value in place, and every object key.
 ///
 /// JSON keeps a name and its value in separate strings, so the assignment rule, which needs
@@ -136,30 +174,21 @@ pub fn redact_value(v: &mut Value) {
 
 fn redact_within(v: &mut Value, under_secret: bool) {
     match v {
-        Value::String(s) if under_secret && looks_like_a_value(s) => {
-            *s = "[redacted:assignment]".to_string();
-        }
         Value::String(s) => {
-            if let Cow::Owned(r) = redact_str(s) {
-                *s = r;
+            let clean = redact_field(s, under_secret);
+            if clean != s.as_str() {
+                *s = clean.into_owned();
             }
         }
         Value::Array(items) => items
             .iter_mut()
             .for_each(|item| redact_within(item, under_secret)),
         Value::Object(map) => {
-            for (key, mut value) in std::mem::take(map) {
-                redact_within(&mut value, under_secret || names_a_secret(&key));
-                let mut key = redact_str(&key).into_owned();
-                // Two keys can redact to the same text; neither value may be lost.
-                if map.contains_key(&key) {
-                    let base = key.clone();
-                    key = (2..)
-                        .map(|n| format!("{base} ({n})"))
-                        .find(|k| !map.contains_key(k))
-                        .expect("an unused key");
-                }
-                map.insert(key, value);
+            for (key, value) in map.iter_mut() {
+                redact_within(value, under_secret || names_a_secret(key));
+            }
+            if keys_need_redaction(map) {
+                redact_keys(map);
             }
         }
         _ => {}
