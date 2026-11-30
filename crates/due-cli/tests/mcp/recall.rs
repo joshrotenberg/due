@@ -541,6 +541,8 @@ mod enabled {
             ])
             .arg(f.paths.home.join("index.db"))
             .env("HOME", f.dir.path())
+            .env_remove("CODEX_HOME")
+            .env_remove("CLAUDE_CONFIG_DIR")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(true)

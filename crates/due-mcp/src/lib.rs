@@ -4,7 +4,22 @@ mod profiles;
 mod sessions;
 mod turn;
 
-use std::{collections::BTreeMap, future::Future, path::PathBuf, sync::Arc, time::Duration};
+#[cfg(all(test, unix))]
+#[path = "../tests/support/mod.rs"]
+mod test_support;
+
+#[cfg(all(test, unix))]
+#[path = "../../due-cli/tests/fixtures/assert_stopped.rs"]
+mod fixture_cleanup;
+
+use std::{
+    collections::BTreeMap,
+    env,
+    future::Future,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 pub use profiles::ProfileCatalog;
 
@@ -74,6 +89,31 @@ impl Config {
     }
 }
 
+fn resolve_worker_dir(dir: &Path) -> Result<PathBuf, &'static str> {
+    let cwd = dir
+        .canonicalize()
+        .ok()
+        .filter(|cwd| cwd.is_dir())
+        .ok_or("the server's working directory could not be resolved to a directory")?;
+    let user_home = env::home_dir();
+    for (variable, default) in [("CLAUDE_CONFIG_DIR", ".claude"), ("CODEX_HOME", ".codex")] {
+        let configured = env::var_os(variable)
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from);
+        let default = user_home.as_ref().map(|home| home.join(default));
+        if configured.into_iter().chain(default).any(|home| {
+            home.join("plugins/cache")
+                .canonicalize()
+                .is_ok_and(|cache| cwd.starts_with(cache))
+        }) {
+            return Err(
+                "the server's working directory is in a host plugin cache. Restart due mcp with --cwd pointing to your workspace",
+            );
+        }
+    }
+    Ok(cwd)
+}
+
 struct App {
     engine: Engine,
     config: Config,
@@ -87,14 +127,16 @@ struct App {
 
 impl App {
     fn select_worker(&self, input: &Spawn) -> Result<WorkerOptions, &'static str> {
-        match (&self.profiles, input.provider, input.profile.as_deref()) {
+        let mut worker = match (&self.profiles, input.provider, input.profile.as_deref()) {
             (Some(profiles), None, Some(name)) => {
                 profiles.get(name).cloned().ok_or("unknown worker profile")
             }
             (Some(_), _, _) => Err("supply a profile from the server catalog"),
             (None, Some(provider), None) => Ok(self.config.worker(provider)),
             (None, _, _) => Err("supply a provider when the server has no profile catalog"),
-        }
+        }?;
+        worker.cwd = resolve_worker_dir(&worker.cwd)?;
+        Ok(worker)
     }
 }
 

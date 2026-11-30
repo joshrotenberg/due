@@ -623,6 +623,11 @@ WHAT SETUP DOES:
   selected host CLI. Existing matching marketplace registrations are retained.
   Keep the package directory in place and due on the host's PATH. The caller
   manages Due, provider binaries, and credentials. Setup starts no model work.
+  Installed versions use <base>+due.<hash> for the package files and managed
+  hook commands. Moving a skills-only install keeps the same version.
+  If MCP or a hook uses a versioned path, removing that version breaks the
+  registration. After upgrading, rerun due plugin install with those options.
+  A stable symlink also works where the platform preserves its path.
 
 OPTIONAL INTEGRATIONS:
   --mcp adds plugin/due/.mcp.json and references it from both native plugin
@@ -737,11 +742,13 @@ WHAT STATUS REPORTS:
   enabled state the host reports, and whether the due-local marketplace is
   registered at the managed directory, elsewhere, or absent. For the managed
   directory: whether the package is present, its plugin version, the Due
-  version that wrote it, and update_available when bundled files are missing
-  or the legacy root plugin.json is present.
-  bundled_version is the plugin version in this binary. A host on another
-  version needs `due plugin install`. A selected host whose CLI is not found
-  is reported as unavailable.
+  version that wrote it, and a warning if the recorded path looks versioned.
+  bundled_version is the base version. expected_version is the hashed version
+  this binary would install with the package's options. update_available is
+  true if package.version differs from expected_version, files are missing,
+  or the legacy root plugin.json is present. Run
+  `due plugin install` with the desired options to refresh the package.
+  A selected host whose CLI is not found is reported as unavailable.
   Claude's mcp and hook describe the managed package declarations. Claude
   Code picks up package changes on its next plugin update. For Codex, status
   reads $CODEX_HOME/hooks.json (default ~/.codex/hooks.json) and reports
@@ -1244,6 +1251,10 @@ pub fn mcp() -> String {
     let mut text = String::from(
         r#"GETTING STARTED:
   Configure your MCP client to launch due mcp in the intended directory.
+  If the resolved server directory is at or below plugins/cache in the Claude
+  Code or Codex home, spawn and run return invalid_input. The guard checks
+  ~/.claude, ~/.codex and any homes set by CLAUDE_CONFIG_DIR or CODEX_HOME.
+  Restart with --cwd pointing to your workspace.
 
 EXAMPLES:
   Configure a server command
@@ -1251,6 +1262,16 @@ EXAMPLES:
     due mcp --cwd /path/to/workspace --profiles workers.json
 
 WORKERS:
+  For direct calls and tasks, run defaults to 30 minutes (1800000 ms) and
+  caps timeout_ms at 4 hours (14400000 ms). The result includes the applied
+  timeout_ms and adds timeout_clamped: true only for requests above the cap.
+  The provider's monotonic timer handles ordinary timeouts. Due interrupts an
+  active turn if its wall-time budget expires and wall time is more than two
+  seconds ahead of monotonic elapsed time, as can happen during system sleep.
+  A direct run returns no run reference and leaves nothing to release. Pass
+  its session_id as resume on a later run to continue the conversation. Use
+  spawn followed by wait for follow-ups, live items, or approvals.
+
   Named-profile mode requires a catalog of allowed workers and serves
   neither the session_* nor the recall_* tools.
 "#,

@@ -253,6 +253,16 @@ fn report(output: &Output, exit: i32, status: &str) -> Value {
     value
 }
 
+fn assert_package_version(version: &Value) {
+    let hash = version
+        .as_str()
+        .unwrap()
+        .strip_prefix(concat!(env!("CARGO_PKG_VERSION"), "+due."))
+        .unwrap();
+    assert_eq!(hash.len(), 16);
+    assert!(hash.bytes().all(|b| b.is_ascii_hexdigit()));
+}
+
 #[test]
 fn relocated_dry_run_is_write_free_and_starts_no_host() {
     let f = Fixture::new();
@@ -295,17 +305,14 @@ fn standalone_apply_materializes_both_formats_and_only_native_plugin_commands() 
         fs::read(plugin.join("skills/recall/SKILL.md")).unwrap(),
         include_bytes!("../../../plugin/due/skills/recall/SKILL.md")
     );
-    for file in [".claude-plugin/plugin.json", ".codex-plugin/plugin.json"] {
-        let manifest: Value =
-            serde_json::from_slice(&fs::read(plugin.join(file)).unwrap()).unwrap();
-        assert_eq!(manifest["name"], "due");
-        assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
-    }
+    let codex = read_json(&plugin.join(".codex-plugin/plugin.json"));
+    let claude = read_json(&plugin.join(".claude-plugin/plugin.json"));
+    assert_eq!(claude["name"], "due");
+    assert_eq!(codex["name"], "due");
+    assert_package_version(&codex["version"]);
+    assert_eq!(claude["version"], codex["version"]);
     let portable: Value =
         serde_json::from_str(include_str!("../../../plugin/due/plugin.json")).unwrap();
-    let codex: Value =
-        serde_json::from_slice(&fs::read(plugin.join(".codex-plugin/plugin.json")).unwrap())
-            .unwrap();
     assert_eq!(
         portable["$schema"],
         "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
@@ -328,6 +335,11 @@ fn standalone_apply_materializes_both_formats_and_only_native_plugin_commands() 
     ] {
         let market: Value =
             serde_json::from_slice(&fs::read(f.install.join(path)).unwrap()).unwrap();
+        if path == ".claude-plugin/marketplace.json" {
+            assert_eq!(market["plugins"][0]["version"], codex["version"]);
+        } else {
+            assert!(market["plugins"][0].get("version").is_none());
+        }
         assert_eq!(market["name"], "due-local");
         assert_eq!(market["plugins"][0]["name"], "due");
     }
@@ -461,6 +473,10 @@ fn rerun_refreshes_only_owned_package_and_lock_is_exclusive() {
         manifest["version"] = Value::String("0.1.0".into());
         fs::write(path, serde_json::to_vec(&manifest).unwrap()).unwrap();
     }
+    let stale = report(&f.status(&["--dry-run"]), 0, "planned");
+    assert_eq!(stale["package"]["version"], "0.1.0");
+    assert_package_version(&stale["expected_version"]);
+    assert_eq!(stale["package"]["update_available"], true);
     let again = report(&f.run(&[]), 0, "installed");
     assert!(!legacy.exists());
     assert_eq!(again["files_removed"], serde_json::json!([legacy]));
@@ -487,7 +503,7 @@ fn rerun_refreshes_only_owned_package_and_lock_is_exclusive() {
     ] {
         let manifest: Value =
             serde_json::from_slice(&fs::read(f.install.join(name)).unwrap()).unwrap();
-        assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
+        assert_package_version(&manifest["version"]);
     }
     let calls = fs::read(&f.calls).unwrap();
     fs::write(
@@ -1069,6 +1085,8 @@ fn optional_integrations_matrix() {
         }
 
         let status = report(&f.status(&[]), 0, "reported");
+        assert_eq!(status["package"]["update_available"], false);
+        assert_eq!(status["package"]["version"], status["expected_version"]);
         for name in ["claude", "codex"] {
             assert_eq!(host(&status, name)["mcp"], mcp);
             assert_eq!(host(&status, name)["hook"], hook);
@@ -1211,7 +1229,8 @@ fn single_host_install_preserves_other_options_and_guards_shared_mcp() {
 #[cfg(all(unix, feature = "recall"))]
 #[test]
 fn matching_user_hook_is_reported_and_never_adopted() {
-    let f = Fixture::new();
+    let f = Fixture::with_binary_directory("Cellar/due/1.2.3/bin");
+    let skills_only = report(&f.status(&["--host", "claude", "--dry-run"]), 0, "planned");
     let path = f.create_codex_home().join("hooks.json");
     let preview = report(
         &f.run(&["--host", "codex", "--hook", "--dry-run"]),
@@ -1229,12 +1248,18 @@ fn matching_user_hook_is_reported_and_never_adopted() {
         serde_json::json!(path)
     );
     assert!(installed["plan"]["codex_hooks"].is_null());
+    assert!(installed["plan"].get("binary_warning").is_none());
     let marker = read_json(&f.install.join(".due-install.json"));
     assert!(marker["codex_hook"].is_null());
     assert_eq!(marker["format_version"], 1);
     let status = report(&f.status(&["--host", "codex"]), 0, "reported");
     assert_eq!(host(&status, "codex")["hook"], true);
     assert_eq!(host(&status, "codex")["hook_managed"], false);
+    assert_eq!(
+        status["package"]["version"],
+        skills_only["expected_version"]
+    );
+    assert!(status["package"].get("binary_warning").is_none());
     let output = f
         .plugin_command("status", "text", &f.host, &f.codex_host)
         .args(["--host", "codex"])
@@ -2137,6 +2162,7 @@ fn status_reports_each_host_and_the_package_without_changes() {
     let f = Fixture::new();
     let value = report(&f.status(&[]), 0, "reported");
     assert_eq!(value["bundled_version"], env!("CARGO_PKG_VERSION"));
+    assert_package_version(&value["expected_version"]);
     for name in ["claude", "codex"] {
         let result = host(&value, name);
         assert_eq!(result["state"], "not_installed");
@@ -2164,7 +2190,7 @@ fn status_reports_each_host_and_the_package_without_changes() {
     assert_eq!(codex["marketplace"], "registered");
     assert_eq!(value["package"]["state"], "present");
     assert_eq!(value["package"]["update_available"], false);
-    assert_eq!(value["package"]["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(value["package"]["version"], value["expected_version"]);
     assert_eq!(value["package"]["cli_version"], env!("CARGO_PKG_VERSION"));
     // Status starts only the hosts' listing commands.
     let calls = f.calls();
@@ -2190,11 +2216,12 @@ fn status_reports_each_host_and_the_package_without_changes() {
     assert_eq!(text.status.code(), Some(0));
     let text = String::from_utf8(text.stdout).unwrap();
     let version = env!("CARGO_PKG_VERSION");
+    let expected = value["expected_version"].as_str().unwrap();
     for line in [
         format!("Plugin status: reported (this due bundles plugin {version})"),
         format!("claude: installed {version}, enabled; marketplace registered"),
         format!("codex: installed {version}, disabled; marketplace registered"),
-        format!("plugin {version}, written by due {version}"),
+        format!("plugin {expected}, written by due {version}"),
     ] {
         assert!(text.contains(&line), "missing {line:?} in {text}");
     }
@@ -2215,6 +2242,135 @@ fn status_reports_each_host_and_the_package_without_changes() {
     assert_eq!(value["hosts"].as_array().unwrap().len(), 1);
     assert_eq!(host(&value, "codex")["state"], "installed");
     assert_eq!(f.calls().len(), before + 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn skills_only_install_ignores_the_executable_path() {
+    let mut f = Fixture::with_binary_directory("Cellar/due/1.2.3/bin");
+    let setup = report(&f.run(&[]), 0, "installed");
+    assert!(setup["plan"].get("binary_warning").is_none());
+    let status = report(&f.status(&["--dry-run"]), 0, "planned");
+    assert!(status["package"].get("binary_warning").is_none());
+    let stable = f.temp.path().join("due");
+    fs::rename(&f.binary, &stable).unwrap();
+    f.binary = stable;
+    let moved = report(&f.status(&["--dry-run"]), 0, "planned");
+    assert_eq!(moved["expected_version"], status["package"]["version"]);
+    assert_eq!(moved["package"]["update_available"], false);
+}
+
+#[cfg(all(unix, feature = "mcp-stdio"))]
+#[test]
+fn status_compares_versions_after_relocation_and_warns_about_the_installed_path() {
+    let mut f = Fixture::with_binary_directory("Cellar/due/1.2.3/bin");
+    let setup = report(&f.run(&["--mcp"]), 0, "installed");
+    let warning = &setup["plan"]["binary_warning"];
+    assert!(warning.as_str().unwrap().contains("Cellar/due/1.2.3"));
+    let status = report(&f.status(&["--dry-run"]), 0, "planned");
+    let installed = &status["package"]["version"];
+    assert_package_version(installed);
+    assert_eq!(status["package"]["update_available"], false);
+    let stable = f.temp.path().join("due");
+    fs::rename(&f.binary, &stable).unwrap();
+    f.binary = stable;
+    let moved = report(&f.status(&["--dry-run"]), 0, "planned");
+    assert_eq!(moved["package"]["version"], *installed);
+    assert_package_version(&moved["expected_version"]);
+    assert_ne!(moved["expected_version"], *installed);
+    assert_eq!(moved["package"]["update_available"], true);
+    assert_eq!(moved["package"]["binary_warning"], *warning);
+    let setup = report(&f.run(&["--mcp"]), 0, "installed");
+    assert!(setup["plan"].get("binary_warning").is_none());
+    let updated = report(&f.status(&["--dry-run"]), 0, "planned");
+    assert_eq!(updated["package"]["version"], moved["expected_version"]);
+    assert_eq!(updated["package"]["update_available"], false);
+    assert!(updated["package"].get("binary_warning").is_none());
+}
+
+#[cfg(all(unix, feature = "recall"))]
+#[test]
+fn status_recognizes_the_versioned_binary_in_legacy_hook_only_installs() {
+    for host in ["claude", "codex"] {
+        let f = Fixture::with_binary_directory("Cellar/due/1.2.3/due bin '");
+        f.create_codex_home();
+        let setup = report(&f.run(&["--host", host, "--hook"]), 0, "installed");
+        let marker = f.install.join(".due-install.json");
+        let mut legacy = read_json(&marker);
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("claude_hook_version");
+        if let Some(record) = legacy["codex_hook"].as_object_mut() {
+            record.remove("cli_version");
+        }
+        fs::write(&marker, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let status = report(&f.status(&["--host", host, "--dry-run"]), 0, "planned");
+        assert_eq!(
+            status["package"]["binary_warning"],
+            setup["plan"]["binary_warning"]
+        );
+    }
+}
+
+#[cfg(all(unix, feature = "recall"))]
+#[test]
+fn codex_only_reinstall_hashes_and_checks_the_retained_claude_hook() {
+    let mut f = Fixture::with_binary_directory("Cellar/due/1.2.3/bin");
+    f.create_codex_home();
+    let setup = report(&f.run(&["--hook"]), 0, "installed");
+    let stable = f.temp.path().join("due");
+    fs::rename(&f.binary, &stable).unwrap();
+    f.binary = stable;
+    report(&f.run(&["--host", "codex", "--hook"]), 0, "installed");
+    let partial = report(&f.status(&["--dry-run"]), 0, "planned");
+    assert_eq!(
+        partial["package"]["binary_warning"],
+        setup["plan"]["binary_warning"]
+    );
+    assert_ne!(partial["package"]["version"], partial["expected_version"]);
+    assert_eq!(partial["package"]["update_available"], true);
+    report(&f.run(&["--hook"]), 0, "installed");
+    let complete = report(&f.status(&["--dry-run"]), 0, "planned");
+    assert_eq!(complete["package"]["version"], partial["expected_version"]);
+    assert_eq!(complete["package"]["update_available"], false);
+    assert!(complete["package"].get("binary_warning").is_none());
+}
+
+#[cfg(all(unix, feature = "recall"))]
+#[test]
+fn single_host_reinstalls_remember_the_other_hooks_writing_version() {
+    for host in ["claude", "codex"] {
+        let mut f = Fixture::with_binary_directory("tools/due-0.1.9/bin");
+        f.create_codex_home();
+        report(&f.run(&["--hook"]), 0, "installed");
+        // Model a legacy marker where cli_version was the only version field.
+        let marker = f.install.join(".due-install.json");
+        let mut old = read_json(&marker);
+        old["cli_version"] = "0.1.9".into();
+        old.as_object_mut().unwrap().remove("claude_hook_version");
+        old["codex_hook"]
+            .as_object_mut()
+            .unwrap()
+            .remove("cli_version");
+        fs::write(&marker, serde_json::to_vec(&old).unwrap()).unwrap();
+
+        let stable = f.temp.path().join("due");
+        fs::rename(&f.binary, &stable).unwrap();
+        f.binary = stable;
+        for _ in 0..2 {
+            let setup = report(&f.run(&["--host", host, "--hook"]), 0, "installed");
+            let warning = &setup["plan"]["binary_warning"];
+            assert!(warning.as_str().unwrap().contains("tools/due-0.1.9/bin"));
+            let status = report(&f.status(&["--dry-run"]), 0, "planned");
+            assert_eq!(status["package"]["binary_warning"], *warning);
+            assert_eq!(status["package"]["update_available"], true);
+        }
+        report(&f.run(&["--hook"]), 0, "installed");
+        let status = report(&f.status(&["--dry-run"]), 0, "planned");
+        assert!(status["package"].get("binary_warning").is_none());
+        assert_eq!(status["package"]["update_available"], false);
+    }
 }
 
 #[cfg(unix)]

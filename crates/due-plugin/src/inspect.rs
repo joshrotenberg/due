@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use super::{
     Action, CLAUDE_HOOKS, CODEX_MANIFEST, HOST_TIMEOUT, Host, LEGACY_MANIFEST, MANIFEST,
-    MCP_CONFIG, Metadata, ResolvedHost, Selection, Step, codex_file, directory,
+    MCP_CONFIG, Metadata, PackageInputs, ResolvedHost, Selection, Step, codex_file, directory,
     hooks::{self, HookStatus},
     installed, list_plugins, missing_bundle_files, registration, resolve_hosts, run_host,
     validate_tree,
@@ -30,7 +30,7 @@ pub struct StatusOptions {
     pub claude_bin: Option<PathBuf>,
     /// Override the Codex executable.
     pub codex_bin: Option<PathBuf>,
-    /// Current Due executable, used to recognize a matching user-managed hook.
+    /// Current Due executable for package comparison and hook inspection.
     pub due_binary: Option<PathBuf>,
     /// Version of the Due executable represented by the report.
     pub cli_version: String,
@@ -138,7 +138,10 @@ pub struct PackageStatus {
     pub version: Option<String>,
     /// Version of the Due executable that wrote the package.
     pub cli_version: Option<String>,
-    /// Whether bundled files are missing or the legacy root manifest is present.
+    /// Advisory about the installed package's recorded Due executable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub binary_warning: Option<String>,
+    /// Whether the installed version differs, files are missing or a legacy manifest remains.
     pub update_available: bool,
     /// Why the directory is not a valid Due package.
     pub error: Option<String>,
@@ -153,8 +156,11 @@ pub struct StatusReport {
     /// `planned` when host inspection is skipped, `incomplete` when inspection
     /// failed, `not_ready` or `cancelled`.
     pub status: &'static str,
-    /// Plugin version bundled in this executable.
+    /// Base version in the bundled source manifest.
     pub bundled_version: String,
+    /// Version this executable would install with the package's current options.
+    /// Unknown when the comparison needs an unavailable executable path.
+    pub expected_version: Option<String>,
     /// Managed directory, once its path is resolved.
     pub package: Option<PackageStatus>,
     /// Result for each selected host.
@@ -166,12 +172,16 @@ pub struct StatusReport {
 impl StatusReport {
     /// Build an inspection report for an error encountered before inspection.
     pub fn not_ready(cli_version: &str, error: Option<String>) -> Self {
-        let manifest: Value = serde_json::from_str(MANIFEST).expect("bundled manifest");
         Self {
             schema_version: 1,
             cli_version: cli_version.into(),
             status: "not_ready",
-            bundled_version: manifest["version"].as_str().unwrap_or_default().into(),
+            bundled_version:
+                serde_json::from_str::<Value>(MANIFEST).expect("bundled manifest")["version"]
+                    .as_str()
+                    .expect("bundled version")
+                    .to_owned(),
+            expected_version: None,
             package: None,
             hosts: Vec::new(),
             error,
@@ -179,12 +189,37 @@ impl StatusReport {
     }
 }
 
-fn package_status(install_dir: PathBuf) -> (PackageStatus, Option<Metadata>) {
+fn installed_inputs(root: &Path, metadata: &Metadata) -> PackageInputs {
+    let mcp = metadata
+        .bundle
+        .mcp
+        .then(|| {
+            read_manifest(&root.join(MCP_CONFIG))?["mcpServers"]["due"]["command"]
+                .as_str()
+                .map(PathBuf::from)
+        })
+        .flatten();
+    PackageInputs {
+        mcp,
+        claude_hook: metadata
+            .bundle
+            .claude_hook
+            .then(|| fs::read(root.join(CLAUDE_HOOKS)).ok())
+            .flatten(),
+        codex_hook: metadata
+            .codex_hook
+            .as_ref()
+            .map(|record| record.entry.clone()),
+    }
+}
+
+fn package_status(install_dir: PathBuf, cli_version: &str) -> (PackageStatus, Option<Metadata>) {
     let mut status = PackageStatus {
         install_dir,
         state: "absent",
         version: None,
         cli_version: None,
+        binary_warning: None,
         update_available: false,
         error: None,
     };
@@ -197,6 +232,8 @@ fn package_status(install_dir: PathBuf) -> (PackageStatus, Option<Metadata>) {
             status.cli_version = Some(metadata.cli_version.clone());
             status.version = read_manifest(&root.join(CODEX_MANIFEST))
                 .and_then(|manifest| manifest["version"].as_str().map(str::to_owned));
+            status.binary_warning =
+                installed_inputs(root, &metadata).warning(cli_version, Some(&metadata));
             Some(metadata)
         }
         Ok(None) => None,
@@ -249,8 +286,25 @@ where
             return report;
         }
     };
-    let (package, metadata) = package_status(root.clone());
-    report.package = Some(package);
+    let (mut installed_package, metadata) = package_status(root.clone(), &args.cli_version);
+    let binary = args
+        .due_binary
+        .as_deref()
+        .filter(|path| path.to_str().is_some());
+    let options = metadata.as_ref().map(|m| m.bundle).unwrap_or_default();
+    let codex_hook = metadata.as_ref().is_some_and(|m| m.codex_hook.is_some());
+    let inputs = if options.mcp || options.claude_hook || codex_hook {
+        binary.map(|binary| PackageInputs::current(options, binary, codex_hook))
+    } else {
+        Some(PackageInputs::default())
+    };
+    if let Some(inputs) = inputs {
+        let (version, _) = inputs.package();
+        installed_package.update_available |=
+            metadata.is_some() && installed_package.version.as_ref() != Some(&version);
+        report.expected_version = Some(version);
+    }
+    report.package = Some(installed_package);
     let cancel = if args.dry_run {
         None
     } else {
@@ -375,10 +429,6 @@ where
             let record = metadata
                 .as_ref()
                 .and_then(|metadata| metadata.codex_hook.as_ref());
-            let binary = args
-                .due_binary
-                .as_deref()
-                .filter(|path| path.to_str().is_some());
             match hooks::inspect(record, binary) {
                 Ok(hook) => {
                     let present = !matches!(hook, HookStatus::Absent);
