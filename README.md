@@ -43,6 +43,7 @@ plugin setup, updates, and rollback.
 | --- | --- |
 | `due run` | Run one foreground assignment. Use `--resume ID` to continue saved native history in a later invocation. See the [CLI reference](docs/cli.md). |
 | `due session` | List, inspect, follow, and wait on local Claude Code and Codex sessions. See [Sessions](docs/cli.md#sessions). |
+| `due pilot` | Drive a Claude Code or Codex TUI that a person can watch or take over. Needs the `pilot` feature and tmux. See [Pilot](docs/cli.md#pilot). |
 | `due recall` | Search and read past Claude Code and Codex sessions. See [Recall](docs/cli.md#recall). |
 | `due repl` | Use Due's MCP tools in a terminal with a separate installation of mcp-repl. See [REPL](docs/cli.md#repl). |
 | `due mcp` | Give an MCP client multiple live workers, named profiles, follow-ups, session items, and approval handling over stdio. See the [MCP guide](crates/due-cli/embedded-skills/mcp/SKILL.md). |

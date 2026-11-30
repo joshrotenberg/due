@@ -24,7 +24,7 @@ pub struct WaitArgs {
     timeout: Option<Duration>,
 }
 
-fn parse_timeout(text: &str) -> Result<Duration, String> {
+pub(crate) fn parse_timeout(text: &str) -> Result<Duration, String> {
     let duration = humantime::parse_duration(text).map_err(|error| error.to_string())?;
     if Instant::now().checked_add(duration).is_none() {
         return Err("duration exceeds this platform's scheduling range".to_owned());

@@ -1,0 +1,17 @@
+[package]
+name = "due-pilot"
+version = "0.2.1"
+description = "Drive an interactive Claude Code or Codex session through tmux"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+due-core = { workspace = true, features = ["oneshot"] }
+due-session.workspace = true
+sha2 = "0.11"
+tempfile.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+which.workspace = true

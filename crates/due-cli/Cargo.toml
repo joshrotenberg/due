@@ -28,6 +28,7 @@ required-features = ["recall"]
 default = ["mcp-stdio", "recall"]
 core = ["due-core/resident"]
 mcp-stdio = ["dep:due-mcp"]
+pilot = ["dep:due-pilot"]
 recall = ["dep:due-recall", "tracing-subscriber/ansi", "tracing-subscriber/env-filter"]
 # Enable the router only when testing it against the CLI.
 recall-mcp-tests = ["recall", "due-recall/mcp"]
@@ -36,6 +37,7 @@ rpc = ["core", "dep:tokio-util", "dep:futures-util", "tokio/io-std", "tokio/net"
 [dependencies]
 due-core = { workspace = true, features = ["oneshot"] }
 due-mcp = { workspace = true, optional = true }
+due-pilot = { workspace = true, optional = true }
 due-plugin.workspace = true
 due-recall = { workspace = true, optional = true }
 due-session.workspace = true
@@ -55,6 +57,10 @@ tempfile.workspace = true
 toml.workspace = true
 tower-mcp = { workspace = true, features = ["testing"] }
 zstd.workspace = true
+
+[[test]]
+name = "pilot"
+required-features = ["pilot"]
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

@@ -321,7 +321,10 @@ fn claude_plans_scope_tools_and_filesystem_for_fresh_and_resumed_turns() {
         }
     }
     // An ordinary checkout needs one distinct deny pattern.
-    assert_eq!(git_deny_patterns(&main).unwrap(), [git[2].clone()]);
+    assert_eq!(
+        git_deny_patterns(&main, git_output(&main, GIT_DIRS)).unwrap(),
+        [git[2].clone()]
+    );
 }
 
 fn normalize_output_path(args: &mut [String]) {
