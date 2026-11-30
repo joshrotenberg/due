@@ -298,12 +298,20 @@ impl Backend {
         for argument in &options.native_args {
             builder = builder.arg(argument);
         }
-        let client = builder.build().map_err(|e| e.to_string())?;
+        let start = crate::start::Start::begin().await;
+        let client = builder
+            .on_spawn(std::sync::Arc::new({
+                let start = start.clone();
+                move |_| start.done()
+            }))
+            .build()
+            .map_err(|e| e.to_string())?;
         let server = AppServer::builder(&client)
             .client_info("due", env!("CARGO_PKG_VERSION"))
             .start()
             .await
             .map_err(|e| e.to_string())?;
+        start.done();
         let handle = server.handle();
         let opened = if let Some(id) = fork_source.or(options.resume.as_deref()) {
             let method = if fork_source.is_some() {

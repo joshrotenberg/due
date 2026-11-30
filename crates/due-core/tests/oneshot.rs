@@ -130,6 +130,25 @@ async fn library_run_reports_typed_provider_failure() {
 }
 
 #[tokio::test]
+async fn a_run_cancelled_before_it_starts_never_launches_the_provider() {
+    for provider in PROVIDERS {
+        let fixture = Fixture::new(provider, "block");
+        let result = execute(&fixture.options, PROMPT, Arc::new(()), async {}).await;
+        assert!(matches!(result.status, Status::Cancelled), "{result:?}");
+        assert_eq!(
+            result.error.unwrap().kind,
+            ErrorKind::Cancelled,
+            "{provider}"
+        );
+        // The fixture writes this file before anything else.
+        assert!(
+            !fixture.directory.path().join("stdin").exists(),
+            "{provider}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn cancelling_a_library_run_stops_the_process_group_promptly() {
     for provider in PROVIDERS {
         let fixture = Fixture::new(provider, "block");

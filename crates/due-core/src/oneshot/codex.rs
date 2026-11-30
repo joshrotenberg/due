@@ -140,10 +140,26 @@ where
     if let Some(timeout) = run.timeout {
         builder = builder.timeout(timeout);
     }
-    if progress.enabled() {
+    let report = progress.enabled();
+    let mut cancel = std::pin::pin!(cancel);
+    let Some(start) = crate::start::Start::begin_unless(cancel.as_mut()).await else {
+        // Cancelled while another provider was being started: nothing ran.
+        let cancelled = Error::Cancelled { grace_seconds: 0 };
+        return if report {
+            StreamState::default().fail(cancelled, &output_path)
+        } else {
+            failure(cancelled, &output_path)
+        };
+    };
+    builder = builder.on_spawn(Arc::new({
         let progress = progress.clone();
-        builder = builder.on_spawn(Arc::new(move |info| progress.spawned(info.pid, info.pgid)));
-    }
+        move |info| {
+            start.done();
+            if report {
+                progress.spawned(info.pid, info.pgid);
+            }
+        }
+    }));
     let client = match builder.build() {
         Ok(client) => client,
         Err(error) => return failure(error, &output_path),
