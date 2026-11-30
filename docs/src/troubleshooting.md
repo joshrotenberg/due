@@ -107,8 +107,8 @@ An expired Claude OAuth session currently reports `error.kind: "provider"` rathe
 than `"authentication"` ([#98](https://github.com/joshrotenberg/due/issues/98)).
 Until that is fixed, callers must read `error.message` to identify this failure;
 keep the review pending and follow the same restrictions on automatic actions.
-Use the existing [result checks](cli.md#results-and-errors) and
-[progress and trace checks](cli.md#live-progress) when interpreting the evidence.
+Use the existing [result checks](run/results.md#results-and-errors) and
+[progress and trace checks](run/traces.md#live-progress) when interpreting the evidence.
 
 ## Did native preparation or task permissions fail?
 
@@ -123,7 +123,7 @@ native option values and may contain inline schema data; keep them private.
   needs authorized Git initialization. Native trust checks still apply; do not
   automatically add `--skip-git-repo-check`.
 - **Fresh/resume mismatch:** inspect the planned native argv and installed help.
-  The [persistent profile](cli.md#reusable-codex-workspace-profile) uses config-form
+  The [persistent profile](run/native.md#reusable-codex-workspace-profile) uses config-form
   `sandbox_mode` because `--sandbox` is accepted on fresh Codex `exec` but rejected
   on `exec resume` in the versioned evidence. Current caller help checks on
   0.163.0 retain that distinction; the source evidence remains scoped to 0.162.0.
@@ -133,7 +133,7 @@ native option values and may contain inline schema data; keep them private.
   denial from a model declining to attempt it. Check native tool output and
   unchanged targets when available. An expected denial can coexist with successful
   task execution; trace completeness alone does not prove every denial was emitted
-  ([versioned trace evidence](native-trace-evidence.md)). Keep inherited restrictions.
+  ([versioned trace evidence](internals/native-trace-evidence.md)). Keep inherited restrictions.
   Do not add broad bypass flags, global permission edits or extra writable roots.
 - **Temporary files:** when authorized tests need them, create a directory inside
   the worker checkout and set `TMPDIR` only on those test commands. Due's own
@@ -145,7 +145,7 @@ Native arguments after `--` replace the profile's **entire** list, including
 permissions. Never silently strip incompatible controls. Preserve the full
 intended list in any deliberately revised request; unsupported settings remain
 a blocker. Requested/configured values and observed enforcement are distinct.
-The [control audit](native-control-audit.md) is versioned source evidence, not a
+The [control audit](internals/native-control-audit.md) is versioned source evidence, not a
 current effective tool inventory or universal sandbox guarantee.
 
 ## Was a schema or connection actually rejected?
@@ -155,8 +155,8 @@ diagnostic, versions, result and exit. Due's successful schema JSON preparation
 does not establish native dialect/keyword support. A failed execution remains
 failed even if a partial structured answer validates. Distinguish explicit null
 from missing output using `structured_output_present`; validation, execution and
-domain verdict are separate decisions. The optional [offline validator](../examples/offline-validation/README.md)
-checks saved answers without a provider call. The [schema smoke example](../examples/native-schema-smoke/README.md)
+domain verdict are separate decisions. The optional [offline validator](https://github.com/joshrotenberg/due/blob/main/examples/offline-validation/README.md)
+checks saved answers without a provider call. The [schema smoke example](https://github.com/joshrotenberg/due/blob/main/examples/native-schema-smoke/README.md)
 is an explicitly chosen caller probe, not a retry or schema translator.
 
 Investigate TLS, proxy, DNS or network issues only when actual diagnostics identify

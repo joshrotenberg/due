@@ -1,10 +1,11 @@
-//! Installed help and examples. See docs/help-style.md.
+//! Installed help and examples. See docs/src/internals/help-style.md.
 
 use clap::{Arg, ArgAction, Command};
 
 pub const SHORT: &str = "Use --help for examples and detailed guidance.";
 const SHORT_FLAG: &str = "Print help (use --help for more detail)";
 const LONG_FLAG: &str = "Print detailed help with examples";
+const SITE: &str = "https://joshrotenberg.github.io/due/";
 const DOCS: &str = "https://github.com/joshrotenberg/due";
 
 pub fn configure(mut command: Command) -> Command {
@@ -25,7 +26,7 @@ pub fn configure(mut command: Command) -> Command {
     }
 
     if let Some(appendix) = command.get_after_long_help() {
-        let appendix = format!("{appendix}\n  {DOCS}");
+        let appendix = format!("{appendix}\n  {SITE}\n  {DOCS}");
         command = command.after_long_help(appendix);
     }
 

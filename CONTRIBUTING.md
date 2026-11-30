@@ -58,10 +58,10 @@ The earlier source-trial requirements are retired. Development does not require
 Due-only delegation, reporting every successful call, or periodic A/B runs.
 Follow the current task's authorized tools, provider choices and reporting scope.
 
-Use [installation](docs/install.md) for local setup and
-[dogfooding](docs/dogfooding.md) for issue reports. Keep changes small and include
+Use [installation](docs/src/install.md) for local setup and
+[dogfooding](docs/src/dogfooding.md) for issue reports. Keep changes small and include
 a reproduction or explanation of the behavior they protect.
-Use [troubleshooting](docs/troubleshooting.md) for layer-specific recovery and
+Use [troubleshooting](docs/src/troubleshooting.md) for layer-specific recovery and
 repairing an existing checkout build without updating the installation.
 
 ```sh
@@ -106,8 +106,8 @@ does not run native models. CI installs the optional Python dependencies in its
 own job, retaining the default Rust/MSRV and Node matrices. These examples add
 no runtime dependency, command, feature or workflow engine.
 
-The [native control audit](docs/native-control-audit.md) and
-[trace evidence](docs/native-trace-evidence.md) retain historical, versioned
+The [native control audit](docs/src/internals/native-control-audit.md) and
+[trace evidence](docs/src/internals/native-trace-evidence.md) retain historical, versioned
 caller observations. Extracting them onto this stable branch does not revalidate
 them on current provider versions or replace an installed build automatically.
 
@@ -133,3 +133,20 @@ guide's frontmatter. Feature-gate guides and help routes with their commands.
 The plugin entry skill explains purpose/scope and routes into installed discovery;
 mode-specific procedures belong in the binary. Check examples offline with fake
 providers, and rebuild after any embedded text or plugin package change.
+
+## Build the documentation
+
+From the workspace root, use Python 3.13 and mdbook 0.5.4.
+
+```sh
+cargo build --locked -p due-cli --features pilot,rpc
+python3 docs/generate.py target/debug/due
+mdbook build docs
+python3 docs/check_links.py docs/book
+python3 docs/check_headings.py
+```
+
+Open `docs/book/index.html`. The generator reads installed help, guides, and
+schemas from the built executable. Update their sources in the CLI, then
+regenerate the book. The heading check needs the pre-book revision in the Git
+checkout.

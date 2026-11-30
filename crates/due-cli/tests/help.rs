@@ -164,7 +164,9 @@ mod help_layout {
                 last_heading = Some(heading);
             }
             assert_eq!(last_heading, Some("LEARN MORE"), "{path:?}");
-            assert!(appendix.ends_with("  https://github.com/joshrotenberg/due"));
+            assert!(appendix.ends_with(
+                "  https://joshrotenberg.github.io/due/\n  https://github.com/joshrotenberg/due"
+            ));
             for line in short.lines().chain(long.lines()) {
                 assert!(line.trim_end().chars().count() <= 80, "{path:?}: {line}");
                 assert!(!line.contains('\u{2014}'), "{path:?}: {line}");
@@ -181,6 +183,7 @@ mod help_layout {
                     "  due ",
                     env!("CARGO_PKG_VERSION"),
                     "\n",
+                    "  https://joshrotenberg.github.io/due/\n",
                     "  https://github.com/joshrotenberg/due\n",
                 )));
             }

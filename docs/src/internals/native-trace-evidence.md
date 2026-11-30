@@ -16,7 +16,7 @@ transport including non-UTF-8 bytes, stderr, nonzero exit and exclusive capture.
 This is investigation instrumentation, not a recommended alternate runner.
 
 The two 0.162.0 script turns and inline turn retained the revised
-[eight-setting profile](../examples/codex-workspace-profile.json) policy unchanged.
+[eight-setting profile](https://github.com/joshrotenberg/due/blob/main/examples/codex-workspace-profile.json) policy unchanged.
 The checked-in profile SHA-256 was `e68d1cf569519177243ba43eefb08e14a7e2022bcd2695bdd5ced0d1c836e903`; saved requests matched all eight
 native arguments (cwd/schema/resume were supplied separately). The caller also
 verified actual workspace writes for the script controls. Native contexts exposed

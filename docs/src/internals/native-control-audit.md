@@ -6,7 +6,7 @@ installed Due, wrappers and Rust runtime were unchanged. This stable extraction
 retains that versioned evidence; it is not a new live test or a current effective
 tool inventory. This is guidance and profile evidence, not
 native child lifecycle or accounting acceptance. The source-trial restrictions
-mentioned below are historical; the current [caller policy](caller-policy.md)
+mentioned below are historical; the current [caller policy](../driving/caller-policy.md)
 does not require Due-only delegation or a reporting/A/B cadence.
 
 ## Codex: configuration is not a feature inventory
@@ -35,7 +35,7 @@ For that source version, request both overrides:
 -c agents.enabled=false -c features.multi_agent_v2=false
 ```
 
-The [workspace profile](../examples/codex-workspace-profile.json) now includes
+The [workspace profile](https://github.com/joshrotenberg/due/blob/main/examples/codex-workspace-profile.json) now includes
 both, alongside the original sandbox/approval/network/root controls. Native
 arguments after `--` replace the **entire** profile list; edit a copied profile
 or provide every required argument rather than append a lone override.

@@ -50,7 +50,7 @@ The initial distribution plan is a GitHub Releases tarball for each target.
 The project currently installs from source. The public Rust API question is
 tracked separately in [#95](https://github.com/joshrotenberg/due/issues/95).
 
-The [artifact rehearsal workflow](../.github/workflows/artifact-rehearsal.yml)
+The [artifact rehearsal workflow](https://github.com/joshrotenberg/due/blob/main/.github/workflows/artifact-rehearsal.yml)
 uses pinned `dist` to build `due-cli` once per target and assemble one shell
 installer from both builds. It produces temporary Actions artifacts with the
 tarballs, checksums, and installer. Cargo packages remain private. GitHub release

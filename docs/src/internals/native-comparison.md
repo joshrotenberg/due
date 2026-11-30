@@ -1,7 +1,7 @@
 # Due and native subagents
 
 This historical comparison describes the one-shot CLI before resident RPC.
-For current supervision behavior use [RPC](rpc.md); the feature-freeze decisions
+For current supervision behavior use [RPC](../mcp/rpc.md); the feature-freeze decisions
 below are not current policy.
 
 Snapshot: 2026-10-11, Due 0.1.0 source trial, Claude Code 2.1.296 and Codex
@@ -21,7 +21,7 @@ portable; the provider and caller retain their own execution policies.
 | Deadlines | Claude's SDK documents no total session or per-subagent wall-clock deadline, with a separate output-stall watchdog. [Hosting limitations](https://code.claude.com/docs/en/agent-sdk/hosting#known-limitations) | No execution timeout by default. An explicit `--timeout` is absolute. Keep this default; fix examples that implied a short limit was required. |
 | Liveness | Claude documents a 600,000 ms subagent stall timeout; native settings can change it. This is not a total-runtime limit. [Environment variables](https://code.claude.com/docs/en/env-vars) | Opt-in trace with a 5s heartbeat; no idle watchdog. Heartbeats prove Due liveness, not provider progress. Due does not disable native watchdogs. |
 | Context | Claude SDK subagents normally start without parent history; a fork receives it. [SDK subagents](https://code.claude.com/docs/en/agent-sdk/subagents) | Due does not transfer the calling agent's conversation. Supply the decision, constraints, relevant paths, expected effects and completion criteria explicitly. Native repository instructions/configuration still apply. |
-| Model and effort | Native Codex children normally inherit parent model/effort, subject to spawn, default and custom-agent overrides. [Subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents) | Omitted options inherit the Due request profile, then the newly launched CLI's configuration/defaults—not the calling agent's settings. Native effort values outside `low/medium/high` can use passthrough when the shared option is absent. Requested versus observed metadata remains [#1](https://github.com/joshrotenberg/due/issues/1). |
+| Model and effort | Native Codex children normally inherit parent model/effort, subject to spawn, default and custom-agent overrides. [Subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents) | Omitted options inherit the Due request profile, then the newly launched CLI's configuration/defaults, rather than the calling agent's settings. Native effort values outside `low/medium/high` can use passthrough when the shared option is absent. Requested versus observed metadata remains [#1](https://github.com/joshrotenberg/due/issues/1). |
 | Permissions | Native Codex children inherit the parent's policy, including live overrides. Claude separates tool availability from permission grants. [Codex subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents), [Claude CLI](https://code.claude.com/docs/en/cli-reference) | A separate CLI does not receive the caller's per-turn grants automatically. Set native permissions for the task. Due validates argument conflicts; it is not a sandbox. Existing unattended examples are the right layer. |
 | Nested delegation | Codex enables multi-agent tools by default; an unset concurrency cap uses a Codex-selected default. Claude exposes the Agent tool. [Codex subagents](https://learn.chatgpt.com/docs/agent-configuration/subagents), [Claude subagents](https://code.claude.com/docs/en/sub-agents) | One Due invocation does not guarantee no descendants. Native controls already fit passthrough. Make delegation scope explicit; do not add a scheduler to Due. |
 | Workspaces | Claude supports subagent worktree isolation. [Claude subagents](https://code.claude.com/docs/en/sub-agents) | `--cwd` selects a directory; it does not create an isolated checkout. The caller prepares worktrees and separates concurrent writers. This is intentional. |
@@ -66,7 +66,7 @@ ID is not interchangeable with Due's top-level session ID.
 
 Update guidance and examples now: monitored runs without arbitrary deadlines,
 explicit context handoff, native permission/configuration inheritance, delegation
-scope and persistence choices. See [deadlines and monitoring](cli.md#deadlines-and-monitoring).
+scope and persistence choices. See [deadlines and monitoring](../run/index.md#deadlines-and-monitoring).
 
 Prioritize evidence before adding controls: requested/observed configuration
 ([#1](https://github.com/joshrotenberg/due/issues/1)), reproducible build identity
@@ -76,6 +76,6 @@ attribution ([#8](https://github.com/joshrotenberg/due/issues/8)) without promis
 a complete activity ledger.
 
 Keep queues, concurrency management, retries, worktree creation and session
-storage outside Due. Record real cases for [midstream correction](dogfooding.md)
+storage outside Due. Record real cases for [midstream correction](../dogfooding.md)
 before designing a transport. These are backlog assessments, not approved
 runtime additions.
