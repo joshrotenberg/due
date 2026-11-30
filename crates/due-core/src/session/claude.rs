@@ -103,6 +103,9 @@ impl Backend {
         let mut client = Claude::builder()
             .termination_signal(TerminationSignal::Interrupt)
             .kill_grace(Duration::from_secs(2));
+        for name in crate::environment::session_markers(std::env::vars_os()) {
+            client = client.env_remove(name);
+        }
         if let Some(binary) = &options.binary {
             client = client.binary(binary);
         }

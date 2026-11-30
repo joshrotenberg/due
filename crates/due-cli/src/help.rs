@@ -390,7 +390,8 @@ PLANNING AND NATIVE OPTIONS:
   A plan does not prove authentication, model support or effective native
   permissions. Plans can include native option values and schema content.
   Prompt text is omitted.
-  Without --access, provider settings and permissions apply.
+  Without --access, provider settings and permissions apply. Due still removes
+  calling-session markers and host integration variables from the environment.
   Any retry is the caller's responsibility.
 
 ENVIRONMENT VARIABLES:

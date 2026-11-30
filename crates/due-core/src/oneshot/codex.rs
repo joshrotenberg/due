@@ -134,8 +134,12 @@ where
         // reach. Give its interrupt handler a bounded chance to clean them up.
         .termination_signal(TerminationSignal::Interrupt)
         .termination_grace(Duration::from_secs(2));
-    if let Some(env) = &context.env {
-        builder = builder.clear_env().envs(&env.vars);
+    if let Some(vars) = &context.filtered_vars {
+        builder = builder.clear_env().envs(vars);
+    } else if let Some(env) = &context.env_changes {
+        for name in &env.removed {
+            builder = builder.env_remove(name);
+        }
     }
     if let Some(timeout) = run.timeout {
         builder = builder.timeout(timeout);

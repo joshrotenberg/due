@@ -177,9 +177,9 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
 name = "claude-wrapper"
-version = "0.14.12"
+version = "0.14.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a90888af04d203f305fb05c6c6ef80d7f17083315d29a2e15a8300dbdc0d8966"
+checksum = "71995312cdca4e2814e79e8b8b4132711404dbc1b24ccec50d335abe3175d078"
 dependencies = [
  "libc",
  "serde",
@@ -192,9 +192,9 @@ dependencies = [
 
 [[package]]
 name = "codex-wrapper"
-version = "0.5.0"
+version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1fb9ad2e9f0cf0a3d55e7476b25a387eeecf197c47ecea19d1bc920cf3768ce8"
+checksum = "bd264813e37ccc493faf47034f57d1a5cb9d1a21bbdd2f5fe81c0c69a67d3eae"
 dependencies = [
  "futures-util",
  "libc",

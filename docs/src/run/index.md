@@ -165,10 +165,14 @@ writable in Codex edit mode.
 Put required context in the prompt. The policy disables caller settings,
 hooks, plugins, configured MCP servers, memory and project instruction files.
 Codex still loads `~/.codex/AGENTS.md` and can list standalone user skills.
-Due removes environment markers identifying the calling session. The name
-filter ignores case. It matches `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`,
-`PASSPHRASE`, `CREDENTIAL`, `COOKIE`, `AUTH_CONFIG`, `WEBHOOK`, `API_KEY`,
-`APIKEY`, `ACCESS_KEY` and `PRIVATE_KEY` anywhere in the name. It also matches
+Every worker removes calling-session markers such as `CODEX_THREAD_ID` and
+host integration switches such as `CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH`.
+The full list and matching rules are in `crates/due-core/src/environment.rs`.
+
+Under an access mode, the additional filter for secret-looking names ignores
+case. It matches `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `PASSPHRASE`,
+`CREDENTIAL`, `COOKIE`, `AUTH_CONFIG`, `WEBHOOK`, `API_KEY`, `APIKEY`,
+`ACCESS_KEY` and `PRIVATE_KEY` anywhere in the name. It also matches
 the suffixes `_KEY`, `_PASS`, `_PWD`, `_AUTH`, `_PAT`, `_DSN` and `_SESSION`,
 the prefix `OP_SESSION_`, and the exact name `ANTHROPIC_CUSTOM_HEADERS`.
 `TOKEN` occurrences inside `TOKENS` or `TOKENIZER` are exempt. Names ending
@@ -253,9 +257,12 @@ Use Due's `--net` before `--` to enable networking under either access mode.
 
 Native options unknown to Due pass through. The MCP `run` tool applies the
 same environment filter with `read` or `edit`. Without an access mode, the
-provider gets the caller's whole environment. MCP `run` with `inherit` and
-resident workers started with `spawn` get the MCP server's whole environment.
-Rejecting `env` on MCP `run` does not change those inheritance paths.
+provider inherits every variable except calling-session markers and host
+integration variables. MCP `run` with `inherit` and resident workers started
+with `spawn`, `Engine`, or `due rpc` follow the same rule.
+Resident workers use native settings for memory, background tasks, MCP servers
+and plugins.
+One-shot results and dry runs list removed marker names in `env.removed`.
 
 ### Dry runs
 

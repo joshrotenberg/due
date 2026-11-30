@@ -197,16 +197,17 @@ launch warning mentions outbound hosts, localhost services, and Unix sockets.
 Trace files and JSON stderr contain `network_enabled`. JSON plans and
 results include `access`, `net` and any applicable `net_note`.
 
-Access modes filter calling-session markers and secret-looking environment
-names and values, including URLs with a password in their userinfo. The
-selected provider's own sign-in and endpoint variables skip the value
-checks and can be exposed to commands. Repeat `--env NAME` to pass a caller
-variable through, or set `env` to an array of names in the request. Repeated
-flags replace that array. To clear it, edit the request to omit `env` or
-set it to `[]`. JSON results and plans report removed, passed and missing
-names in `env`. With `--net`, Due removes `TMUX`, `TMUX_PANE`, and
-`SSH_AUTH_SOCK` and refuses them as pass-throughs. Text execution warns before
-launch for missing names. JSON stderr represents these as `env_warning` records.
+All runs remove calling-session markers and host integration variables.
+Access modes also filter secret-looking names and values, including URLs
+with a password in their userinfo. The selected provider's own sign-in and
+endpoint variables skip the value checks and can be exposed to commands.
+Repeat `--env NAME` to pass a caller variable through, or set `env` to an
+array of names in the request. Repeated flags replace that array. To clear
+it, omit `env` or set it to `[]`. JSON results and plans report removed,
+passed and missing names in `env`. With `--net`, Due removes `TMUX`,
+`TMUX_PANE`, and `SSH_AUTH_SOCK` and refuses them as pass-throughs. Text
+execution warns before launch for missing names. JSON stderr represents these
+as `env_warning` records.
 Upgrading a run that relied on an inherited token may require `--env NAME`.
 
 - Claude on Bedrock uses `CLAUDE_CODE_USE_BEDROCK`. For environment access
@@ -226,8 +227,9 @@ were removed. JSON reports include the same hint in `env.cloud_auth`.
 
 By default, the worker starts with the provider's ordinary user, project and
 managed settings for the selected cwd and noninteractive mode, and inherits the
-caller environment. Leave native permission options unset unless the assignment
-calls for explicit controls.
+caller environment except for calling-session markers and host integration
+variables. Leave native permission options unset unless the assignment calls
+for explicit controls.
 Due cannot read the calling session's effective permission mode, temporary
 grants or approvals. Carry the user's authorization into the prompt and state
 whether delegation is allowed. A prompt sets scope but cannot enforce a tool
