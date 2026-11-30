@@ -1234,6 +1234,30 @@ async fn cleanup_failure_remains_sticky_and_does_not_rewrite_a_successful_assign
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_that_has_to_be_stopped_is_a_settlement_failure_even_after_exit_zero() {
+    let fixture = Fixture::new(Provider::Codex);
+    fs::write(fixture.directory.path().join("ignore-close"), "").unwrap();
+    // Shutdown takes about ten seconds here: the wrapper waits a termination
+    // grace before it sends SIGTERM.
+    let mut limits = Limits::default();
+    limits.settlement_timeout = Duration::from_secs(30);
+    let engine = Engine::new(limits).unwrap();
+    let run = engine.spawn(fixture.assignment("first")).await.unwrap();
+    let completed = finished(&engine, &run).await;
+    assert!(matches!(
+        completed.result.as_ref().unwrap().status,
+        Status::Succeeded
+    ));
+
+    // The worker ignores stdin closing, so the wrapper sends SIGTERM and the
+    // worker exits 0. Before codex-wrapper 0.5 that was reported as a clean close.
+    let error = engine.shutdown().await.unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Settlement);
+    assert!(error.message.contains("SIGTERM"), "{error:?}");
+    reaped(fixture.pid()).await;
+}
+
 #[tokio::test]
 async fn hostile_limits_inputs_and_ephemeral_resume_are_rejected_before_execution() {
     fn send_sync<T: Send + Sync>() {}

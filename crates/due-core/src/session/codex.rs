@@ -690,14 +690,7 @@ async fn own(
         control.reject(&message);
     }
     // EOF shutdown lets Codex stop commands it placed in other process groups.
-    let cleanup = server.shutdown().await.map_err(|error| {
-        // shutdown() reports an exit code only after wait() has reaped the child.
-        if error.exit_code().is_some() {
-            CloseError::AbnormalExit(error.to_string())
-        } else {
-            CloseError::Unconfirmed(error.to_string())
-        }
-    });
+    let cleanup = server.shutdown().await.map_err(close_error);
     if let Some(turn) = active.take() {
         let error = match &failure {
             Some((kind, message)) => RunError::new(*kind, message),
@@ -712,6 +705,22 @@ async fn own(
         sink.failed(format!("Codex shutdown failed: {error}"));
     }
     cleanup
+}
+
+/// Map a failed shutdown to whether the server is known to be gone.
+fn close_error(error: codex_wrapper::Error) -> CloseError {
+    match &error {
+        // Both are reported only after the server was reaped. A forced stop is
+        // a failure even when the server then exited 0: it did not exit when
+        // stdin closed, and something had to stop it.
+        codex_wrapper::Error::AppServerForcedShutdown { .. }
+        | codex_wrapper::Error::AppServerSignaled { .. } => {
+            CloseError::AbnormalExit(error.to_string())
+        }
+        // Other errors carry an exit code only after wait() has reaped the child.
+        _ if error.exit_code().is_some() => CloseError::AbnormalExit(error.to_string()),
+        _ => CloseError::Unconfirmed(error.to_string()),
+    }
 }
 
 async fn deadline_elapsed(deadline: Option<tokio::time::Instant>) {
