@@ -25,7 +25,7 @@ worker in its own workspace, check every result, and keep a board and an inbox
 on disk.
 
 The `due:recall` skill searches and reads past Claude Code and Codex sessions.
-It uses `due recall` by default or `recall_search` and `recall_sessions` when
+It uses `due recall` by default or `recall_find`, `recall_search`, and `recall_sessions` when
 the host has them through Due MCP. It requires a build with the `recall` feature.
 
 Use `due plugin install --dry-run`, then `due plugin install` to install for

@@ -6,19 +6,15 @@
   "additionalProperties": false,
   "required": [
     "schema_version",
-    "run_id",
-    "provider",
-    "seq",
-    "elapsed_ms",
-    "timestamp_ms",
-    "idle_ms",
-    "event",
-    "activities_started",
-    "activities_completed",
-    "activities_failed",
-    "messages",
-    "dropped_records"
+    "event"
   ],
+  "if": { "properties": { "event": { "const": "run_error" } } },
+  "else": {
+    "required": [
+      "run_id", "provider", "seq", "elapsed_ms", "timestamp_ms", "idle_ms",
+      "activities_started", "activities_completed", "activities_failed", "messages", "dropped_records"
+    ]
+  },
   "properties": {
     "seq": {
       "type": "integer",
@@ -98,6 +94,8 @@
       "enum": [
         "run_started",
         "prompt_ready",
+        "network_enabled",
+        "env_warning",
         "process_started",
         "session_started",
         "turn_started",
@@ -112,8 +110,13 @@
         "activity_detail",
         "message_completed",
         "heartbeat",
-        "run_finished"
+        "run_finished",
+        "run_error"
       ]
+    },
+    "message": {
+      "type": "string",
+      "description": "Due notice or intake error message. Environment warnings contain variable names only."
     },
     "session_id": {
       "type": "string",
@@ -286,6 +289,24 @@
     }
   },
   "oneOf": [
+    {
+      "required": ["timestamp_ms", "elapsed_ms", "exit_code", "error_kind", "message"],
+      "properties": { "event": { "const": "run_error" } },
+      "propertyNames": {
+        "enum": ["schema_version", "event", "provider", "timestamp_ms", "elapsed_ms", "exit_code", "error_kind", "message"]
+      }
+    },
+    {
+      "required": ["message"],
+      "properties": { "event": { "enum": ["network_enabled", "env_warning"] } },
+      "propertyNames": {
+        "enum": [
+          "schema_version", "event", "provider", "run_id", "seq", "timestamp_ms", "elapsed_ms", "idle_ms",
+          "activities_started", "activities_completed", "activities_failed", "messages", "dropped_records",
+          "pid", "pgid", "session_id", "message"
+        ]
+      }
+    },
     {
       "required": [
         "resumed",

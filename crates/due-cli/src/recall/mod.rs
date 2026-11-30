@@ -24,58 +24,10 @@ enum Command {
     /// Full-text search across every session. Brings the index up to date first, within
     /// DUE_RECALL_INDEX_BUDGET_MS.
     #[command(after_help = crate::help::SHORT, after_long_help = crate::help::RECALL)]
-    Search {
-        /// Words and "quoted phrases", all required.
-        query: String,
-        /// Treat the query as an FTS5 expression.
-        #[arg(long, conflicts_with = "regex")]
-        fts: bool,
-        /// Treat the query as a case-insensitive regular expression.
-        #[arg(long)]
-        regex: bool,
-        #[arg(long)]
-        provider: Option<Provider>,
-        /// Only sessions whose project path contains this text (ASCII case-insensitive).
-        #[arg(long)]
-        project: Option<String>,
-        #[arg(long)]
-        origin: Option<String>,
-        /// Include sessions started by another session; =false hides them. Default:
-        /// DUE_RECALL_INCLUDE_SUBAGENTS, hidden unless set.
-        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
-        include_subagents: Option<bool>,
-        /// Include sessions written in the last few minutes (DUE_RECALL_ACTIVE_WINDOW_S);
-        /// =false hides them. Default: DUE_RECALL_INCLUDE_ACTIVE, hidden unless set.
-        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
-        include_active: Option<bool>,
-        /// Include claude -p and codex exec sessions; =false hides them. Default:
-        /// DUE_RECALL_INCLUDE_AUTOMATED, hidden unless set.
-        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
-        include_automated: Option<bool>,
-        /// Leave out this session id.
-        #[arg(long)]
-        exclude_session: Option<String>,
-        /// Only sessions last written at or after this: 2026-10-01, an RFC 3339 time (Z or numeric offset), or 2d.
-        #[arg(long)]
-        since: Option<String>,
-        /// Only sessions last written before this, in the same forms.
-        #[arg(long)]
-        until: Option<String>,
-        #[arg(long)]
-        limit: Option<usize>,
-        /// Matching sessions to skip, from `next_offset` of the previous page.
-        #[arg(long, default_value_t = 0)]
-        offset: usize,
-        /// true: only Codex sessions from the archived root. false: only sessions not from it.
-        #[arg(long)]
-        archived: Option<bool>,
-        /// Matching records shown per session.
-        #[arg(long)]
-        per_session: Option<usize>,
-        /// Order sessions by most recent instead of best match.
-        #[arg(long)]
-        recent: bool,
-    },
+    Search(SearchArgs),
+    /// Find where something was said. Defaults to 5 sessions and 3 matches per session.
+    #[command(after_help = crate::help::SHORT, after_long_help = crate::help::RECALL)]
+    Find(SearchArgs),
     /// Sessions newest first.
     #[command(after_help = crate::help::SHORT, after_long_help = crate::help::RECALL)]
     List {
@@ -167,6 +119,88 @@ enum Command {
         #[command(subcommand)]
         event: HookCommand,
     },
+}
+
+#[derive(Debug, Args)]
+struct SearchArgs {
+    /// Words and "quoted phrases", all required.
+    query: String,
+    /// Treat the query as an FTS5 expression.
+    #[arg(long, conflicts_with = "regex")]
+    fts: bool,
+    /// Treat the query as a case-insensitive regular expression.
+    #[arg(long)]
+    regex: bool,
+    #[arg(long)]
+    provider: Option<Provider>,
+    /// Only sessions whose project path contains this text (ASCII case-insensitive).
+    #[arg(long)]
+    project: Option<String>,
+    #[arg(long)]
+    origin: Option<String>,
+    /// Include sessions started by another session; =false hides them. Default:
+    /// DUE_RECALL_INCLUDE_SUBAGENTS, hidden unless set.
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    include_subagents: Option<bool>,
+    /// Include sessions written in the last few minutes (DUE_RECALL_ACTIVE_WINDOW_S);
+    /// =false hides them. Default: DUE_RECALL_INCLUDE_ACTIVE, hidden unless set.
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    include_active: Option<bool>,
+    /// Include claude -p and codex exec sessions; =false hides them. Default:
+    /// DUE_RECALL_INCLUDE_AUTOMATED, hidden unless set.
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    include_automated: Option<bool>,
+    /// Leave out this session id.
+    #[arg(long)]
+    exclude_session: Option<String>,
+    /// Only sessions last written at or after this: 2026-10-01, an RFC 3339 time (Z or numeric offset), or 2d.
+    #[arg(long)]
+    since: Option<String>,
+    /// Only sessions last written before this, in the same forms.
+    #[arg(long)]
+    until: Option<String>,
+    #[arg(long)]
+    limit: Option<usize>,
+    /// Matching sessions to skip, from `next_offset` of the previous page.
+    #[arg(long, default_value_t = 0)]
+    offset: usize,
+    /// true: only Codex sessions from the archived root. false: only sessions not from it.
+    #[arg(long)]
+    archived: Option<bool>,
+    /// Matching records shown per session.
+    #[arg(long)]
+    per_session: Option<usize>,
+    /// Order sessions by most recent instead of best match.
+    #[arg(long)]
+    recent: bool,
+}
+
+impl From<SearchArgs> for SearchOpts {
+    fn from(args: SearchArgs) -> Self {
+        Self {
+            query: args.query,
+            fts: args.fts,
+            regex: args.regex,
+            provider: args.provider,
+            project: args.project,
+            origin: args.origin,
+            include_subagents: args.include_subagents,
+            include_active: args.include_active,
+            include_automated: args.include_automated,
+            exclude_session: args.exclude_session,
+            since: args.since,
+            until: args.until,
+            limit: args.limit,
+            offset: args.offset,
+            archived: args.archived,
+            per_session: args.per_session,
+            order: if args.recent {
+                Order::Recent
+            } else {
+                Order::Relevance
+            },
+        }
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -377,53 +411,14 @@ fn run(args: RecallArgs) -> ExitCode {
             Ok(t) => output.print(&t),
             Err(e) => output.session_failure(e),
         },
-        Command::Search {
-            query,
-            fts,
-            regex,
-            provider,
-            project,
-            origin,
-            include_subagents,
-            include_active,
-            include_automated,
-            exclude_session,
-            since,
-            until,
-            limit,
-            offset,
-            archived,
-            per_session,
-            recent,
-        } => {
-            let opts = SearchOpts {
-                query,
-                fts,
-                regex,
-                provider,
-                project,
-                origin,
-                include_subagents,
-                include_active,
-                include_automated,
-                exclude_session,
-                since,
-                until,
-                limit,
-                offset,
-                archived,
-                per_session,
-                order: if recent {
-                    Order::Recent
-                } else {
-                    Order::Relevance
-                },
-            };
-            match sessions::search(&ctx, &opts) {
-                Ok(r) => output.print(&r),
-                Err(e) => output.session_failure(e),
-            }
-        }
+        Command::Search(search) => match sessions::search(&ctx, &search.into()) {
+            Ok(r) => output.print(&r),
+            Err(e) => output.session_failure(e),
+        },
+        Command::Find(search) => match sessions::find(&ctx, &search.into()) {
+            Ok(r) => output.print(&r),
+            Err(e) => output.session_failure(e),
+        },
         Command::Index { rebuild } => match sessions::reindex(&ctx, rebuild) {
             Ok(r) => match sessions::index_status(&ctx) {
                 Ok(index) => output.print(&json!({ "refresh": r, "index": index })),

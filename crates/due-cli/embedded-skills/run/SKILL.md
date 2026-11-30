@@ -174,13 +174,28 @@ them.
 ## Native permissions and options
 
 Select `--access read` to read files and run sandboxed commands, or `--access edit`
-to also allow working-directory changes. Neither mode allows network access from
-commands. Claude denies writes to Git directories. Codex relies on their location
+to also allow working-directory changes. Network access is off by default. Add
+`--net` to request command networking. Claude's macOS settings limit Unix
+sockets to the working directory and permitted temporary directories and
+allow binding and connecting to any service listening on localhost. Claude's
+Linux and WSL2 code ignores the Unix socket path list and confines ports to
+its sandbox network namespace. These settings lack live sandbox verification.
+Codex read networking is unverified. Codex edit's macOS sandbox policy includes
+Unix sockets without directory limits and local port binding. Creating a
+pathname socket still needs a writable directory. Claude denies writes to Git
+directories. Codex relies on their location
 outside its writable roots. Git directories under the caller's `TMPDIR` are
 writable in Codex edit mode. The caller reviews and commits. Include
 required context in the prompt because the policy suppresses caller settings and
 project instruction files. Codex still loads `~/.codex/AGENTS.md`. Use
 `due run --help` for the conflicting native options and sandbox limits.
+
+`--net` requires `--access` or request `access`. It enables the request's
+boolean `net` field even when the request sets it to `false`. To disable an
+inherited `net: true`, omit `net` or set it to `false` in the request. The
+launch warning mentions outbound hosts, localhost services, and Unix sockets.
+Trace files and JSON stderr contain `network_enabled`. JSON plans and
+results include `access`, `net` and any applicable `net_note`.
 
 Access modes filter calling-session markers and secret-looking environment
 names and values, including URLs with a password in their userinfo. The
@@ -189,7 +204,9 @@ checks and can be exposed to commands. Repeat `--env NAME` to pass a caller
 variable through, or set `env` to an array of names in the request. Repeated
 flags replace that array. To clear it, edit the request to omit `env` or
 set it to `[]`. JSON results and plans report removed, passed and missing
-names in `env`. Text execution warns before launch for missing names.
+names in `env`. With `--net`, Due removes `TMUX`, `TMUX_PANE`, and
+`SSH_AUTH_SOCK` and refuses them as pass-throughs. Text execution warns before
+launch for missing names. JSON stderr represents these as `env_warning` records.
 Upgrading a run that relied on an inherited token may require `--env NAME`.
 
 - Claude on Bedrock uses `CLAUDE_CODE_USE_BEDROCK`. For environment access

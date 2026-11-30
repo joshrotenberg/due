@@ -531,6 +531,9 @@ fn start_creates_compatible_state_and_uses_the_claude_tui_policy() {
     let launch = fs::read_to_string(driver.slot.dir.join("launch.sh")).unwrap();
     assert!(launch.contains("'--permission-mode' 'manual'"));
     assert!(launch.contains(r#""allowedDomains":["*"]"#));
+    assert!(!launch.contains("allowUnixSockets"));
+    assert!(!launch.contains("allowAllUnixSockets"));
+    assert!(!launch.contains("allowLocalBinding"));
     assert!(launch.contains(r#""enableWeakerNetworkIsolation":true"#));
     assert!(launch.contains("'--effort' 'medium'"));
     assert!(launch.contains("'--model' 'example:model'"));
@@ -548,13 +551,13 @@ fn a_new_codex_file_is_discovered_only_after_the_first_prompt() {
     assert!(!driver.slot.dir.join("session-file").exists());
     let launch = fs::read_to_string(driver.slot.dir.join("launch.sh")).unwrap();
     for argument in [
-        r#"sandbox_mode="read-only""#,
         r#"default_permissions="pilot-net""#,
         "check_for_update_on_startup=false",
         "--no-alt-screen",
     ] {
         assert!(launch.contains(argument));
     }
+    assert!(!launch.contains("sandbox_mode="));
     assert!(!launch.contains("--ignore-user-config"));
     assert!(!launch.contains("--ignore-rules"));
     let (file, mut records) = codex_turn(&setup, &driver);

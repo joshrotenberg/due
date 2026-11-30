@@ -191,7 +191,14 @@ fn recall_guide_names_only_supported_subcommands_and_flags() {
             );
         }
     }
-    assert_eq!(help.len(), 7, "the guide should show every Recall command");
+    assert_eq!(
+        help.keys().copied().collect::<BTreeSet<_>>(),
+        commands
+            .into_iter()
+            .filter(|&name| name != "help")
+            .collect(),
+        "the guide should show every Recall command"
+    );
     for subcommand_help in help.values() {
         all_flags.extend(help_flags(subcommand_help));
     }
@@ -199,9 +206,17 @@ fn recall_guide_names_only_supported_subcommands_and_flags() {
     success(&plugin_install);
     let plugin_help = String::from_utf8(plugin_install.stdout).unwrap();
     all_flags.extend(help_flags(&plugin_help).filter(|flag| matches!(*flag, "--mcp" | "--hook")));
+    let last = standalone.run(&["session", "last", "--help"]);
+    success(&last);
+    let last = String::from_utf8(last.stdout).unwrap();
+    let last_flags: BTreeSet<_> = help_flags(&last).collect();
+    for flag in ["--turn", "--types", "--chars"] {
+        assert!(last_flags.contains(flag));
+        assert!(guide.contains(flag) && group_help.contains(flag));
+    }
     for flag in flags(&guide) {
-        // This flag belongs to the separately documented `due run --resume ID`.
-        if flag != "--resume" {
+        // Resume belongs to due run.
+        if flag != "--resume" && !last_flags.contains(flag) {
             assert!(all_flags.contains(flag), "unknown Recall flag {flag}");
         }
     }
