@@ -470,6 +470,61 @@ fn list_with_no_arguments_lists_what_was_written_lately_and_has_something_in_it(
 }
 
 #[test]
+fn list_prompt_length_applies_after_redaction_in_text_and_json() {
+    let machine = Machine::new();
+    let prefix = "Summarize the following changes to the command line options and replace ";
+    let secret = "sk-ant-fake-abcdefghijklmnopqrstuvwxyz";
+    let line = format!("{prefix}{secret} before submitting the patch.");
+    let clean = line.replace(secret, "[redacted:anthropic]");
+    let prompt =
+        serde_json::json!({"type":"user","message":{"content":format!("\n{line}\nSecond line.")}});
+    std::fs::write(
+        machine
+            .home()
+            .join(format!("claude/projects/-work-app/{CLAUDE_ID}.jsonl")),
+        prompt.to_string(),
+    )
+    .unwrap();
+    for output in ["text", "json"] {
+        for (chars, preview) in [(None, clean.as_str()), (Some("9"), "Summarize...")] {
+            let mut args = vec!["--output", output];
+            if let Some(chars) = chars {
+                args.extend(["--prompt-chars", chars]);
+            }
+            let result = machine.run("list", &args);
+            assert!(result.status.success(), "{}", stderr(&result));
+            let text = stdout(&result);
+            assert!(text.contains(preview), "{text}");
+            assert!(!text.contains(secret) && !text.contains("Second line"));
+            if output == "json" {
+                let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+                assert!(
+                    doc["sessions"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .all(|row| row.get("file").is_none())
+                );
+            }
+        }
+    }
+    for bad in [["--prompt-chars", "0"], ["--prompt-chars", "256"]] {
+        assert_eq!(machine.run("list", &bad).status.code(), Some(2));
+    }
+}
+
+#[test]
+fn unknown_list_state_reports_the_supported_values() {
+    let result = Machine::new().run("list", &["--state", "busy"]);
+    assert_eq!(result.status.code(), Some(2));
+    let message = stderr(&result);
+    assert!(message.contains("busy"), "{message}");
+    for state in due_session::State::ALL {
+        assert!(message.contains(state.name()), "{message}");
+    }
+}
+
+#[test]
 fn list_here_matches_the_current_directory() {
     let machine = Machine::new();
     let cwd = machine

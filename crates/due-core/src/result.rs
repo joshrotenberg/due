@@ -69,7 +69,7 @@ pub struct RunResult {
     pub net: bool,
     /// Provider-specific limits of the selected network policy, when applicable.
     pub net_note: Option<&'static str>,
-    /// Environment changes recorded when the access policy resolved the child environment.
+    /// Environment changes recorded for the provider launch.
     pub env: Option<InvocationEnv>,
     /// Bounded execution diagnostics.
     pub diagnostics: String,
@@ -306,7 +306,7 @@ pub struct Usage {
     pub total_tokens: Option<u64>,
 }
 
-/// Environment changes for a provider launch under the access policy.
+/// Environment changes for a provider launch.
 #[derive(Debug, Clone, Default, Serialize)]
 #[non_exhaustive]
 pub struct InvocationEnv {

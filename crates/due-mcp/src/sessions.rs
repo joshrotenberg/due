@@ -1,5 +1,6 @@
 use std::{
     io,
+    num::NonZeroU8,
     sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
@@ -8,7 +9,7 @@ use due_session::{
     Holders, Kind, Machine, Query, Roots, SessionError, SessionFile, Wait, find,
     json as session_json, redact::redact_value, sessions, status_of,
 };
-use schemars::JsonSchema;
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tower_mcp::{
@@ -25,7 +26,7 @@ const WAIT_SLICE: Duration = Duration::from_millis(100);
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct List {
-    /// Maximum number of sessions outside pilot. Defaults to 20.
+    /// Maximum matching non-pilot sessions (default 20). Matching pilots are additional.
     n: Option<usize>,
     /// Include sessions written within this many hours. Defaults to 24.
     #[schemars(range(min = 0))]
@@ -33,9 +34,28 @@ struct List {
     /// Only show sessions in the server's working directory.
     #[serde(default)]
     here: bool,
+    /// Match any of these session states. Omit to include every state.
+    #[serde(default)]
+    #[schemars(schema_with = "states_schema")]
+    state: Option<Vec<String>>,
+    /// Omit this exact session ID, for example the caller's own ID.
+    exclude: Option<String>,
+    /// UTF-16 units of redacted prompt text before truncation. Defaults to 160.
+    #[schemars(range(min = 1, max = 255))]
+    prompt_chars: Option<NonZeroU8>,
+    /// Include the transcript file path in each row.
+    #[serde(default)]
+    files: bool,
     /// Include every session file. Omit n and hours when this is true.
     #[serde(default)]
     all: bool,
+}
+
+fn states_schema(_: &mut SchemaGenerator) -> Schema {
+    json_schema!({
+        "type": "array", "minItems": 1,
+        "items": {"type": "string", "enum": due_session::State::ALL.map(due_session::State::name)}
+    })
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -101,7 +121,7 @@ pub(super) fn add_tools(router: McpRouter, app: Arc<App>) -> McpRouter {
     router
         .tool(
             ToolBuilder::new("session_list")
-                .description("List local Claude Code and Codex sessions and their status, including sessions Due did not start. The entire result is redacted. Use session_show for one known session.")
+                .description(format!("List local Claude Code and Codex sessions and their status, including sessions Due did not start. The entire result is redacted. Use session_show for one known session.\n\n{}", due_session::LIST_FIELDS))
                 .read_only()
                 .extractor_handler(app.clone(), |State(app): State<Arc<App>>, context: Context, Json(input): Json<List>| async move {
                     list(&app, context, input).await
@@ -120,7 +140,7 @@ pub(super) fn add_tools(router: McpRouter, app: Arc<App>) -> McpRouter {
                         }
                         let row = status_of(&file, &holders, SystemTime::now())
                             .map_err(|error| unread(&file, &error))?;
-                        Ok(session_json::status(&[row]))
+                        Ok(redacted_status(&[row], true))
                     }).await
                 })
                 .build(),
@@ -166,6 +186,19 @@ async fn list(app: &App, context: Context, input: List) -> tower_mcp::Result<Cal
     let Ok(within) = Duration::try_from_secs_f64(input.hours.unwrap_or(24.0) * 3600.0) else {
         return invalid_input("hours must be a number of hours, zero or more");
     };
+    if input.state.as_ref().is_some_and(Vec::is_empty) {
+        return invalid_input("state must contain at least one session state");
+    }
+    let states = match input
+        .state
+        .unwrap_or_default()
+        .iter()
+        .map(|name| name.parse::<due_session::State>())
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(states) => states,
+        Err(error) => return invalid_input(&error),
+    };
     let cwd = input.here.then(|| app.config.cwd.clone());
     blocking(app, context, move |roots, cancelled| {
         let now = SystemTime::now();
@@ -184,15 +217,30 @@ async fn list(app: &App, context: Context, input: List) -> tower_mcp::Result<Cal
         query.within = (!input.all).then_some(within);
         query.here = here;
         query.every_file = input.all;
+        query.states = states;
+        query.exclude = input.exclude;
+        query.prompt_chars = input.prompt_chars.unwrap_or(Query::DEFAULT_PROMPT_CHARS);
         let holders = holders(roots)?;
         if cancelled() {
             return Ok(Value::Null);
         }
         let rows = sessions(roots, &holders, &query, now)
             .map_err(|error| unread(&error.file, &error.error))?;
-        Ok(session_json::status(&rows))
+        Ok(redacted_status(&rows, input.files))
     })
     .await
+}
+
+fn redacted_status(rows: &[due_session::Status], files: bool) -> Value {
+    let mut document = session_json::list_status(rows, files);
+    // The reader already redacted each preview before truncation. Redacting
+    // an assignment again could expand a partial marker beyond the limit.
+    for row in document["sessions"].as_array_mut().expect("status rows") {
+        let preview = row["last_prompt"].take();
+        redact_value(row);
+        row["last_prompt"] = preview;
+    }
+    document
 }
 
 async fn last(app: &App, context: Context, input: Last) -> tower_mcp::Result<CallToolResult> {
@@ -213,7 +261,9 @@ async fn last(app: &App, context: Context, input: Last) -> tower_mcp::Result<Cal
         options.steps = input.steps;
         options.types = types.as_deref();
         options.no_harness = input.no_harness;
-        Ok(session_json::last(&file, turns, &options))
+        let mut document = session_json::last(&file, turns, &options);
+        redact_value(&mut document);
+        Ok(document)
     })
     .await
 }
@@ -242,7 +292,9 @@ async fn wait(app: &App, context: Context, input: WaitInput) -> tower_mcp::Resul
                 break wait.give_up();
             }
         };
-        Ok(session_json::wait(&file, &done, began.elapsed()))
+        let mut document = session_json::wait(&file, &done, began.elapsed());
+        redact_value(&mut document);
+        Ok(document)
     })
     .await
 }
@@ -268,6 +320,7 @@ async fn by_id(
     .await
 }
 
+/// Run a query that returns a redacted document. Query errors are redacted here.
 async fn blocking(
     app: &App,
     context: Context,
@@ -292,19 +345,14 @@ async fn blocking(
             if cancelled() {
                 return cancelled_query();
             }
-            let (mut document, is_error) = match result {
-                Ok(document) => (document, false),
+            match result {
+                Ok(document) => structured(document),
                 Err(error) => {
                     let mut document = session_json::error(&error);
                     document["kind"] = document["outcome"].clone();
-                    (document, true)
+                    redact_value(&mut document);
+                    tool_error(document)
                 }
-            };
-            redact_value(&mut document);
-            if is_error {
-                tool_error(document)
-            } else {
-                structured(document)
             }
         })
     };

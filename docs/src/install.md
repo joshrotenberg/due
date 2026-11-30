@@ -236,17 +236,18 @@ a fresh session. Codex uses the [official local-plugin workflow](https://develop
 
 ### Updating and recovering setup
 
-Rebuild/install Due, then repeat `due plugin install` with the same host,
-directory and integration options. Package files come from that exact binary, with no runtime checkout reads
-or downloads by Due. A package missing newly bundled files shows an update
-available in `due plugin status` and can still be uninstalled. Verify the
-bundled skills in a fresh host session. On a
-same-version rebuild, Claude Code 2.1.317 reported the plugin was already up
-to date and kept its old cache copy, while a fresh session advertised the
-updated skill from the local marketplace. Codex CLI 0.165.0 refreshed its
-cache and advertised the update in a new app-server process. Both hosts
-advertised the new skill after a version bump. These checks used disposable
-host configurations on macOS.
+After upgrading Due, repeat `due plugin install` with the same host, directory
+and integration options. Due builds the package from files embedded in that
+executable. Both native manifests and the Claude marketplace entry use the
+source plugin version plus build metadata, for example
+`0.2.1+due.0123456789abcdef`. The hash covers the packaged files and any managed
+Codex hook command. Changing a skill or a registered command gives hosts a new
+version to cache. Moving a skills-only installation leaves its version unchanged.
+
+`due plugin status` reports an update when the installed version differs from
+the expected version, a bundled file is missing, or the legacy root manifest
+remains. Older packages can still be uninstalled. After updating, verify the
+bundled skills in a fresh host session.
 
 If a fresh session still shows stale content, use the host's plugin manager
 to inspect and refresh the installation. Binary-only guide changes do not
@@ -442,10 +443,22 @@ and host-reported version and enabled values are unknown. Due infers
 Claude's `mcp` and `hook` from the marker's recorded Claude registration,
 option flags, and the corresponding files. It still reads the Codex hook file.
 
-Status also reports the managed directory's package and
-`bundled_version`, the plugin version in the running binary. It exits 0 when
-every selected host was inspected or is unavailable and the hook inspection
-succeeds. Incomplete inspection exits 1.
+In the status report, `bundled_version` is the base version from the source
+manifest. Compare `package.version` on disk with `expected_version`, the hashed
+version this executable would install with the same integrations.
+`package.update_available` indicates that the managed package needs refreshing.
+
+Install and status warn when an MCP or managed hook command uses a versioned
+executable path, such as a Homebrew Cellar or Nix store path. The registration
+will break when that version is removed. Rerun `due plugin install` with the
+same options after upgrading to register the new executable. Running Due
+through a stable symlink also works where the platform preserves that path.
+On Linux the recorded path is the resolved target, even when Due was invoked
+through a symlink. Check `plan.binary` with
+`due plugin install --dry-run --output json`.
+
+Status exits 0 when each selected host was inspected or is unavailable and
+hook inspection succeeds. Incomplete inspection exits 1.
 
 No background cleanup is installed. For a legacy `due-dev` registration, follow
 the [migration](#migrating-a-checkout-based-installation) instructions instead.

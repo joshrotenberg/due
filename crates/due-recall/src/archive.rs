@@ -579,7 +579,7 @@ pub(crate) fn block_text(content: &Value) -> String {
 
 pub(crate) fn block_text_with(
     content: &Value,
-    render: impl Fn(&str) -> std::borrow::Cow<'_, str>,
+    mut render: impl FnMut(&str) -> std::borrow::Cow<'_, str>,
 ) -> String {
     match content {
         Value::String(s) => render(s).into_owned(),

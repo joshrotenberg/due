@@ -14,6 +14,7 @@
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::num::NonZeroU8;
 
 use serde_json::Value;
 
@@ -45,8 +46,8 @@ impl Turn {
 pub struct End {
     /// `None` when no record in the file decides: the session has no turn.
     pub turn: Option<Turn>,
-    /// The first line of the last prompt, cut to 60 characters. `None` when
-    /// there is none in the last 16 MB of the file.
+    /// The first nonblank line of the last prompt, redacted before truncation.
+    /// `None` when no prompt was found in the last 16 MB of a plain file.
     pub last_prompt: Option<String>,
     /// Claude Code: the directory, from the last records.
     pub cwd: Option<String>,
@@ -72,10 +73,19 @@ pub fn turn_at_end(file: &SessionFile) -> io::Result<Option<Turn>> {
 }
 
 /// The turn and the last prompt of a session file. It reads further back
-/// than [`turn_at_end`], for the prompt.
+/// than [`turn_at_end`], for the prompt. The preview keeps up to 60 UTF-16
+/// units of redacted text, followed by `...` if it was longer.
 /// Returns an error if the file cannot be read.
 pub fn end_of(file: &SessionFile) -> io::Result<End> {
-    read(file, true)
+    end_with_prompt_chars(file, NonZeroU8::new(60).unwrap())
+}
+
+pub(crate) fn end_with_prompt_chars(file: &SessionFile, chars: NonZeroU8) -> io::Result<End> {
+    let mut end = read(file, true)?;
+    end.last_prompt = end.last_prompt.map(|line| {
+        crate::events::cut(&crate::redact::redact_str(&line), usize::from(chars.get()))
+    });
+    Ok(end)
 }
 
 fn read(file: &SessionFile, prompt: bool) -> io::Result<End> {
@@ -284,8 +294,8 @@ impl Rules {
                 self.decide(Turn::Open);
                 // Text in a tag is the CLI's or the harness's, not a
                 // person's.
-                if self.end.last_prompt.is_none() && !start.starts_with('<') {
-                    self.end.last_prompt = Some(head(&text));
+                if self.prompt && self.end.last_prompt.is_none() && !start.starts_with('<') {
+                    self.end.last_prompt = Some(first_line(&text).to_owned());
                 }
             }
             _ => {}
@@ -335,7 +345,7 @@ impl Rules {
                 if text.trim().is_empty() || CODEX_OWN.iter().any(|own| start.starts_with(own)) {
                     return;
                 }
-                self.end.last_prompt = Some(head(&text));
+                self.end.last_prompt = Some(first_line(&text).to_owned());
             }
             _ => {}
         }
@@ -354,14 +364,12 @@ const CODEX_OWN: [&str; 5] = [
     "# AGENTS.md instructions",
 ];
 
-/// The first line of a text that has anything on it, cut to 60 characters.
-pub(crate) fn head(text: &str) -> String {
-    let line = text
-        .lines()
+/// The first nonblank line, before redaction or truncation.
+fn first_line(text: &str) -> &str {
+    text.lines()
         .find(|line| !line.trim().is_empty())
         .unwrap_or("")
-        .trim();
-    crate::events::cut(line, 60)
+        .trim()
 }
 
 /// A flag is set unless it is missing, null or false, as the scripts read
@@ -657,12 +665,9 @@ mod tests {
     }
 
     #[test]
-    fn head_is_the_first_line_with_text_cut_to_sixty_characters() {
-        assert_eq!(head("\n  Fix it.  \nMore"), "Fix it.");
-        assert_eq!(head(""), "");
-        let long = "x".repeat(61);
-        assert_eq!(head(&long), format!("{}...", "x".repeat(60)));
-        assert_eq!(head(&"é".repeat(60)), "é".repeat(60));
+    fn prompt_starts_at_the_first_nonblank_line() {
+        assert_eq!(first_line("\n  Fix it.  \nMore"), "Fix it.");
+        assert_eq!(first_line(""), "");
     }
 
     #[test]
@@ -701,6 +706,26 @@ mod tests {
         let end = codex_end(&[STARTED, CODEX_PROMPT, &long, &long, &long, COMPLETE]);
         assert_eq!(end.turn, Some(Turn::Closed));
         assert_eq!(end.last_prompt.as_deref(), Some("Review the diff."));
+    }
+
+    #[test]
+    fn compressed_prompt_previews_count_utf16_units() {
+        let dir = TestDir::new();
+        let prompt = CODEX_PROMPT.replace("Review the diff.", &"🦀".repeat(130));
+        let file = compressed_file(&dir, &[STARTED, &prompt]);
+        for (end, expected) in [
+            (end_of(&file), format!("{}...", "🦀".repeat(30))),
+            (
+                end_with_prompt_chars(&file, crate::Query::DEFAULT_PROMPT_CHARS),
+                format!("{}...", "🦀".repeat(80)),
+            ),
+            (
+                end_with_prompt_chars(&file, NonZeroU8::MAX),
+                format!("{}?...", "🦀".repeat(127)),
+            ),
+        ] {
+            assert_eq!(end.unwrap().last_prompt, Some(expected));
+        }
     }
 
     #[test]

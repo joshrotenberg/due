@@ -132,6 +132,7 @@ fn plan(args: &UninstallOptions) -> Result<(Plan, Package, Vec<ResolvedHost>)> {
         ready: true,
         install_dir: root.clone(),
         binary: None,
+        binary_warning: None,
         files: Vec::new(),
         files_removed: Vec::new(),
         marker_update: None,

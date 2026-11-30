@@ -24,7 +24,12 @@ connection configured by the host operator.
 Use `due plugin install --mcp` to add `.mcp.json` to the managed plugin and
 reference it from both native manifests. It starts the absolute Due executable
 with `mcp` in the directory chosen by the host. This starting directory bounds
-the `run` tool. With Recall built in, the Recall tools can read every available
+the `run` tool. Codex 0.172.0 starts the server in the session's working
+directory. If the resolved server directory is at or below `plugins/cache`
+in the Claude Code or Codex home, `spawn` and `run` return `invalid_input`.
+Restart with `due mcp --cwd /path/to/workspace`. The guard checks
+`~/.claude` and `~/.codex` as well as any homes set by `CLAUDE_CONFIG_DIR`
+and `CODEX_HOME`. With Recall built in, the Recall tools can read every available
 session on the machine. Add `--hook` to give Recall the current session ID.
 That writes `hooks/hooks.json` to the Claude plugin and adds a SessionStart
 group under `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`) for Codex.
@@ -37,7 +42,7 @@ the plugin and its integrations.
 
 | Tool | Use |
 | --- | --- |
-| `run` | Run one turn with `provider` and `prompt`. An attempted run returns the same result object as `due run --output json`, with the answer as text content. |
+| `run` | Run one turn with `provider` and `prompt`. An attempted run returns the `due run --output json` fields plus the applied `timeout_ms`, with the answer as text content. |
 | `spawn` | Start a fresh worker with `prompt` and the selector in the tool schema. An optional `timeout_ms` sets the assignment deadline. |
 | `inspect` | Read the snapshot for a `run`, including terminal results and pending interactions. |
 | `wait` | Observe one or more `runs`. Use `any: true` to wait for the first to finish, or `timeout_ms: 0` to poll. A wait can return before the runs finish. |
@@ -47,7 +52,7 @@ the plugin and its integrations.
 | `interrupt` | Interrupt the specified active `run` and wait for its outcome. |
 | `release_run` | Free a finished `run` slot and keep the live worker and session journal. |
 | `release_session` | Close an idle or ended `session` and free its session and retained run slots. |
-| `session_list` | List local session status. Defaults to 20 recent sessions within 24 hours. Use `here: true` for the server's working directory or `all: true` for every session file. |
+| `session_list` | List local session status. Matching pilots appear first, then up to 20 matching sessions from the last 24 hours. Use `state: ["working", "waiting"]` to match either state and `exclude` to omit one full session ID. Set `prompt_chars` (1 to 255, default 160) for the redacted preview and `files: true` for transcript paths. Use `here: true` for the server's working directory or `all: true` for files of any age. |
 | `session_show` | Return the status of one local session by `id`. |
 | `session_last` | Read redacted turns by `id`, or select messages with a `types` array containing `prompt`, `answer`, `note`, or `tool`. |
 | `session_wait` | Observe a local session by `id`. The default wait is 1000 ms and the maximum is 10000 ms. Use `timeout_ms: 0` to poll. Expiry returns `end: open`. |
@@ -111,10 +116,13 @@ calling-session markers and secret-looking names and values from the server
 environment. The selected provider's sign-in and endpoint variables skip value
 checks and can be exposed to commands. The tool rejects `env` and has no `net`
 input. Clients cannot enable command networking under `read` or `edit`.
-With `inherit`, or with a resident worker started by `spawn`, the provider
-gets the server's whole environment. This also applies to the caller's
-environment in `due run` when `--access` is omitted. Rejecting `env` on the tool
-does not change those inheritance paths.
+Every worker removes calling-session markers and host integration variables,
+including session IDs, messaging channels and SDK switches. The full list and
+matching rules are in `crates/due-core/src/environment.rs`. MCP `run` with
+`inherit` and resident workers started by `spawn` inherit all other server
+variables. The same rule applies to `due run` without `--access`. The `spawn`
+result has no `env` field to report the removed names. Resident workers use
+native settings for memory, background tasks, MCP servers and plugins.
 
 When upgrading, account for tokens that earlier MCP `run` calls inherited.
 The default `read` access now filters secret-looking names and values.
@@ -128,8 +136,20 @@ worktrees, start the server in a directory that contains them. You can select
 A plain tool call blocks until the provider settles. Check the client's own
 tool-call timeout for a blocking call (`tool_timeout_sec` in Codex or
 `MCP_TOOL_TIMEOUT` in Claude Code). A client that requests an MCP task receives
-a task handle and can retrieve the result later. The optional `timeout_ms`
-sets the provider execution deadline in either mode.
+a task handle and can retrieve the result later. In either mode, `timeout_ms`
+defaults to 30 minutes (1800000 ms). Larger budgets are capped at 4 hours
+(14400000 ms). The result includes the applied `timeout_ms` and adds
+`timeout_clamped: true` only when the request exceeded the maximum.
+The provider's monotonic timer handles ordinary timeouts. If the wall-time
+budget has expired and wall time has advanced more than two seconds beyond
+monotonic elapsed time, Due interrupts the active provider. This accounts for
+system sleep. Both paths return `status: timed_out` and `error.kind: timeout`
+after cleanup.
+
+A direct `run` returns no run reference and leaves nothing to release. Pass
+its `session_id` as `resume` on a later `run` to continue the conversation.
+For multi-turn work that needs follow-ups, live items, or approvals, use
+`spawn` followed by `wait`.
 
 Cancelling the request or its MCP task stops the provider. Server shutdown
 also stops active runs. A failed, timed out, or cancelled turn produces a

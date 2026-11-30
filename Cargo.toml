@@ -28,8 +28,8 @@ due-recall = { path = "crates/due-recall" }
 due-session = { path = "crates/due-session" }
 
 clap = "4.5"
-claude-wrapper = { version = "=0.14.12", default-features = false, features = ["async", "json"] }
-codex-wrapper = "=0.5.0"
+claude-wrapper = { version = "=0.14.13", default-features = false, features = ["async", "json"] }
+codex-wrapper = "=0.5.1"
 futures-util = { version = "0.3", default-features = false }
 humantime = "2"
 libc = "0.2"
@@ -45,7 +45,7 @@ thiserror = "2.0.21"
 tokio = "1"
 tokio-util = "0.7"
 toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
-tower-mcp = { version = "=0.25.0", default-features = false }
+tower-mcp = { version = "=0.30.0", default-features = false }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false }
 uuid = "1"

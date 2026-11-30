@@ -18,6 +18,7 @@ pub use observer::{ActivityKind, ActivityStatus, RunObserver};
 pub use resume::ResumeCheck;
 
 use std::{
+    collections::BTreeMap,
     ffi::OsString,
     future::Future,
     path::{Path, PathBuf},
@@ -26,7 +27,7 @@ use std::{
 };
 
 use crate::{
-    result::{ErrorKind, Invocation, ResumeCheckResult, RunError, RunResult},
+    result::{ErrorKind, Invocation, InvocationEnv, ResumeCheckResult, RunError, RunResult},
     types::{
         Access, Effort, MAX_INPUT, Provider, validate_model, validate_native_id,
         validate_native_input, validate_prompt, validate_timeout,
@@ -128,7 +129,8 @@ struct Context {
     pub binary: PathBuf,
     pub cwd: PathBuf,
     pub schema: Option<Schema>,
-    pub env: Option<access::ChildEnv>,
+    pub filtered_vars: Option<BTreeMap<String, String>>,
+    pub env_changes: Option<InvocationEnv>,
 }
 
 impl Context {
@@ -187,15 +189,25 @@ impl Context {
                 format!("executable {} was not found", binary.display()),
             ));
         }
+        let (filtered_vars, env_changes) = if run.access.is_some() {
+            let mode = if run.net {
+                access::EnvMode::RunWithNet
+            } else {
+                access::EnvMode::Run
+            };
+            let child = access::child_env(run.provider, parent_env(), &run.env, mode);
+            (Some(child.vars), Some(child.changes))
+        } else {
+            let removed = crate::environment::session_markers(parent_env());
+            let changes = (!removed.is_empty()).then_some(InvocationEnv {
+                removed,
+                ..Default::default()
+            });
+            (None, changes)
+        };
         Ok(Self {
-            env: run.access.map(|_| {
-                let mode = if run.net {
-                    access::EnvMode::RunWithNet
-                } else {
-                    access::EnvMode::Run
-                };
-                access::child_env(run.provider, parent_env(), &run.env, mode)
-            }),
+            filtered_vars,
+            env_changes,
             binary,
             cwd,
             schema,
@@ -208,7 +220,7 @@ impl Context {
             cwd: self.cwd.clone(),
             args,
             stdin_bytes: prompt.len(),
-            env: self.env.as_ref().map(|env| env.changes.clone()),
+            env: self.env_changes.clone(),
         }
     }
 }
@@ -282,7 +294,7 @@ where
         Err(error) => return RunResult::new(run.provider).fail(error),
     };
     let mut result = execute_resolved(run, &context, prompt, progress, cancel).await;
-    result.env = context.env.map(|env| env.changes);
+    result.env = context.env_changes;
     result.access = run.access;
     result.net = run.net;
     if run.net {
@@ -330,9 +342,9 @@ where
     C: Future<Output = ()> + Send,
 {
     if !run.dry_run
-        && let Some(env) = &context.env
+        && let Some(env) = &context.env_changes
     {
-        progress.environment(&env.changes);
+        progress.environment(env);
     }
     if !run.dry_run && run.net {
         progress.network_enabled();

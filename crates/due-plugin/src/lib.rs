@@ -20,6 +20,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::io::AsyncReadExt;
 
 const MARKER: &str = ".due-install.json";
@@ -127,6 +128,9 @@ pub struct Plan {
     pub codex_hook_unmanaged: Option<PathBuf>,
     /// Candidate native commands in execution order.
     pub commands: Vec<HostCommand>,
+    /// Advisory about a version-specific Due executable path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub binary_warning: Option<String>,
     /// Preflight diagnostics.
     pub issues: Vec<String>,
 }
@@ -174,6 +178,9 @@ struct Metadata {
     format_version: u32,
     managed_by: String,
     cli_version: String,
+    /// Due version that wrote the Claude hook, which a Codex-only install retains.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    claude_hook_version: Option<String>,
     /// Hosts whose registration uses this directory. Absent in metadata
     /// written before host tracking, where the users are unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -233,16 +240,42 @@ impl InstallOptions {
         })
     }
 
+    fn package_inputs(
+        &self,
+        root: &Path,
+        bundle: BundleOptions,
+        metadata: Option<&Metadata>,
+        hook: Option<&HookPlan>,
+    ) -> Result<PackageInputs> {
+        let mut inputs = PackageInputs::current(bundle, &self.due_binary, false);
+        if self.host == Host::Codex && bundle.claude_hook {
+            inputs.claude_hook = match fs::read(root.join(CLAUDE_HOOKS)) {
+                Ok(bytes) => Some(bytes),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(format!("read retained Claude hook: {error}")),
+            };
+        }
+        let record = match hook {
+            Some(plan) => plan.record.as_ref(),
+            None => metadata.and_then(|m| m.codex_hook.as_ref()),
+        };
+        inputs.codex_hook = record.map(|r| r.entry.clone());
+        Ok(inputs)
+    }
+
     fn codex_hook(&self, root: &Path, metadata: Option<&Metadata>) -> Result<Option<HookPlan>> {
         if self.host == Host::Claude {
             return Ok(None);
         }
-        HookPlan::prepare(
+        let mut plan = HookPlan::prepare(
             root,
             metadata.and_then(|metadata| metadata.codex_hook.as_ref()),
             self.hook.then(|| session_start(&self.due_binary, "codex")),
-        )
-        .map(Some)
+        )?;
+        if let Some(record) = &mut plan.record {
+            record.cli_version = Some(self.cli_version.clone());
+        }
+        Ok(Some(plan))
     }
 }
 
@@ -327,38 +360,41 @@ fn mcp_config(binary: &Path) -> Vec<u8> {
     }))
 }
 
-fn package(options: BundleOptions, binary: &Path) -> Vec<(&'static str, Vec<u8>)> {
-    let portable: Value = serde_json::from_str(MANIFEST).expect("bundled manifest");
+type PackageFile = (&'static str, Vec<u8>);
+
+const ASSETS: &[(&str, &[u8])] = &[
+    (
+        "plugin/due/README.md",
+        include_bytes!("../../../plugin/due/README.md"),
+    ),
+    ("plugin/due/skills/delegate/SKILL.md", SKILL),
+    ("plugin/due/skills/work-loop/SKILL.md", WORK_LOOP_SKILL),
+    (
+        "plugin/due/skills/recall/SKILL.md",
+        include_bytes!("../../../plugin/due/skills/recall/SKILL.md"),
+    ),
+];
+const CLAUDE_MANIFEST: &str = "plugin/due/.claude-plugin/plugin.json";
+const CODEX_MARKET: &str = ".agents/plugins/marketplace.json";
+const CLAUDE_MARKET: &str = ".claude-plugin/marketplace.json";
+
+fn manifests(portable: &Value, mcp: bool, version: &str) -> [PackageFile; 4] {
     let mut native = json!({
-        "name": portable["name"], "version": portable["version"],
+        "name": portable["name"], "version": version,
         "description": portable["description"], "author": portable["author"],
         "license": "MIT OR Apache-2.0"
     });
-    if options.mcp {
+    if mcp {
         native["mcpServers"] = json!("./.mcp.json");
     }
-    // Claude discovers the standard hooks/hooks.json path automatically.
     let mut codex = native.clone();
     codex["skills"] = json!("./skills/");
     codex["interface"] = portable["extensions"]["com.openai"]["interface"].clone();
-    let mut files = vec![
-        (
-            "plugin/due/README.md",
-            include_bytes!("../../../plugin/due/README.md").to_vec(),
-        ),
-        ("plugin/due/skills/delegate/SKILL.md", SKILL.to_vec()),
-        (
-            "plugin/due/skills/work-loop/SKILL.md",
-            WORK_LOOP_SKILL.to_vec(),
-        ),
-        (
-            "plugin/due/skills/recall/SKILL.md",
-            include_bytes!("../../../plugin/due/skills/recall/SKILL.md").to_vec(),
-        ),
-        ("plugin/due/.claude-plugin/plugin.json", json_bytes(&native)),
+    [
+        (CLAUDE_MANIFEST, json_bytes(&native)),
         (CODEX_MANIFEST, json_bytes(&codex)),
         (
-            ".agents/plugins/marketplace.json",
+            CODEX_MARKET,
             json_bytes(&json!({
                 "name":MARKETPLACE,"interface":{"displayName":"Due local"},
                 "plugins":[{"name":"due","source":{"source":"local","path":"./plugin/due"},
@@ -367,33 +403,142 @@ fn package(options: BundleOptions, binary: &Path) -> Vec<(&'static str, Vec<u8>)
             })),
         ),
         (
-            ".claude-plugin/marketplace.json",
+            CLAUDE_MARKET,
             json_bytes(&json!({
                 "name":MARKETPLACE,"owner":{"name":"Josh Rotenberg"},
-            "description":"The Due plugin embedded in the local Due executable",
-                "plugins":[{"name":"due","source":"./plugin/due","version":portable["version"],
+                "description":"The Due plugin embedded in the local Due executable",
+                "plugins":[{"name":"due","source":"./plugin/due","version":version,
                     "description":portable["description"]}]
             })),
         ),
-    ];
-    if options.mcp {
-        files.push((MCP_CONFIG, mcp_config(binary)));
+    ]
+}
+
+fn package_version<'a>(
+    base: &str,
+    codex_hook: Option<&Value>,
+    files: impl Iterator<Item = &'a PackageFile>,
+) -> String {
+    let mut hash = Sha256::new();
+    let mut field = |bytes: &[u8]| {
+        hash.update((bytes.len() as u64).to_be_bytes());
+        hash.update(bytes);
+    };
+    // MCP and Claude hook commands are already among the hashed package files.
+    // The managed Codex hook is stored outside the package.
+    if let Some(entry) = codex_hook {
+        field(b"Codex SessionStart");
+        field(&json_bytes(entry));
     }
-    if options.claude_hook {
-        files.push((
-            CLAUDE_HOOKS,
-            json_bytes(&json!({
-                "hooks": {"SessionStart": [session_start(binary, "claude")]}
-            })),
-        ));
+    let mut files: Vec<_> = files.collect();
+    files.sort_unstable_by_key(|(name, _)| *name);
+    for (name, bytes) in files {
+        field(name.as_bytes());
+        field(bytes);
     }
-    files
+    let digest = hash.finalize();
+    let short = u64::from_be_bytes(digest[..8].try_into().expect("eight digest bytes"));
+    let separator = if base.contains('+') { '.' } else { '+' };
+    format!("{base}{separator}due.{short:016x}")
+}
+
+fn claude_hooks(binary: &Path) -> Vec<u8> {
+    json_bytes(&json!({"hooks": {"SessionStart": [session_start(binary, "claude")]}}))
+}
+
+#[derive(Default)]
+struct PackageInputs {
+    mcp: Option<PathBuf>,
+    claude_hook: Option<Vec<u8>>,
+    codex_hook: Option<Value>,
+}
+
+impl PackageInputs {
+    fn current(bundle: BundleOptions, binary: &Path, codex_hook: bool) -> Self {
+        Self {
+            mcp: bundle.mcp.then(|| binary.to_owned()),
+            claude_hook: bundle.claude_hook.then(|| claude_hooks(binary)),
+            codex_hook: codex_hook.then(|| session_start(binary, "codex")),
+        }
+    }
+
+    fn warning(&self, cli_version: &str, metadata: Option<&Metadata>) -> Option<String> {
+        let versions = [
+            Some(cli_version),
+            metadata.map(|m| m.cli_version.as_str()),
+            metadata.and_then(|m| m.claude_hook_version.as_deref()),
+            metadata.and_then(|m| m.codex_hook.as_ref()?.cli_version.as_deref()),
+        ];
+        let warn = |path: &Path| binary_warning(path, &versions);
+        let hook_warning = |group: &Value| {
+            let command = group.pointer("/hooks/0/command")?.as_str()?;
+            warn(Path::new(shlex::split(command)?.first()?))
+        };
+        self.mcp
+            .as_deref()
+            .and_then(warn)
+            .or_else(|| self.codex_hook.as_ref().and_then(hook_warning))
+            .or_else(|| {
+                let hooks: Value = serde_json::from_slice(self.claude_hook.as_ref()?).ok()?;
+                hook_warning(hooks.pointer("/hooks/SessionStart/0")?)
+            })
+    }
+
+    fn package(self) -> (String, Vec<PackageFile>) {
+        let portable: Value = serde_json::from_str(MANIFEST).expect("bundled manifest");
+        let base = portable["version"].as_str().expect("bundled version");
+        let mut files: Vec<_> = ASSETS
+            .iter()
+            .map(|&(name, bytes)| (name, bytes.to_vec()))
+            .collect();
+        let mcp = self.mcp.is_some();
+        if let Some(binary) = self.mcp {
+            files.push((MCP_CONFIG, mcp_config(&binary)));
+        }
+        if let Some(bytes) = self.claude_hook {
+            files.push((CLAUDE_HOOKS, bytes));
+        }
+        // Hash the generated manifests with their base version to avoid hashing the digest itself.
+        let version = package_version(
+            base,
+            self.codex_hook.as_ref(),
+            files.iter().chain(&manifests(&portable, mcp, base)),
+        );
+        files.extend(manifests(&portable, mcp, &version));
+        (version, files)
+    }
+}
+
+fn binary_warning(binary: &Path, versions: &[Option<&str>]) -> Option<String> {
+    let dirs: Vec<_> = binary.parent()?.iter().collect();
+    let versioned = binary.starts_with("/nix/store")
+        || dirs.iter().filter_map(|dir| dir.to_str()).any(|dir| {
+            versions.iter().flatten().any(|&version| {
+                dir == version
+                    || dir
+                        .strip_suffix(version)
+                        .and_then(|prefix| prefix.strip_suffix('-'))
+                        .is_some_and(|name| !name.is_empty())
+            })
+        })
+        || dirs.windows(3).any(|parts| {
+            parts[0] == "Cellar"
+                && parts[2].to_str().is_some_and(|version| {
+                    version.starts_with(|c: char| c.is_ascii_digit())
+                        || version.starts_with("HEAD-")
+                })
+        });
+    versioned.then(|| format!(
+        "Recorded Due executable path {} looks versioned. The registration will break when that version is removed. Rerun `due plugin install` with the same options after upgrading to fix it. Run Due through a stable symlink where the platform preserves its path.",
+        binary.display()
+    ))
 }
 
 fn package_paths(root: &Path, options: BundleOptions) -> impl Iterator<Item = PathBuf> + '_ {
-    package(BundleOptions::default(), Path::new(""))
-        .into_iter()
-        .map(|(name, _)| name)
+    ASSETS
+        .iter()
+        .map(|&(name, _)| name)
+        .chain([CLAUDE_MANIFEST, CODEX_MANIFEST, CODEX_MARKET, CLAUDE_MARKET])
         .chain(options.files())
         .map(|name| root.join(name))
         .chain([root.join(MARKER)])
@@ -584,6 +729,7 @@ fn plan(args: &InstallOptions) -> Result<Plan> {
     let mut plan = Plan {
         ready: true,
         install_dir: root.clone(),
+        binary_warning: None,
         binary: Some(current_binary),
         files: Vec::new(),
         files_removed: Vec::new(),
@@ -595,7 +741,17 @@ fn plan(args: &InstallOptions) -> Result<Plan> {
     };
     match validate_tree(&root, false) {
         Ok(metadata) => {
-            match args.bundle(&root, metadata.as_ref()) {
+            let bundle = args.bundle(&root, metadata.as_ref());
+            let hook = args.codex_hook(&root, metadata.as_ref());
+            if let (Ok(bundle), Ok(hook)) = (&bundle, &hook) {
+                match args.package_inputs(&root, *bundle, metadata.as_ref(), hook.as_ref()) {
+                    Ok(inputs) => {
+                        plan.binary_warning = inputs.warning(&args.cli_version, metadata.as_ref())
+                    }
+                    Err(error) => plan.issues.push(error),
+                }
+            }
+            match bundle {
                 Ok(bundle) => {
                     let claude_hooks = root.join(CLAUDE_HOOKS);
                     plan.files = package_paths(&root, bundle)
@@ -607,7 +763,7 @@ fn plan(args: &InstallOptions) -> Result<Plan> {
                 }
                 Err(error) => plan.issues.push(error),
             }
-            match args.codex_hook(&root, metadata.as_ref()) {
+            match hook {
                 Ok(Some(hook)) => {
                     plan.codex_hooks = hook.change;
                     plan.codex_hook_unmanaged = hook.unmanaged;
@@ -709,10 +865,13 @@ fn materialize(
     let previous = validate_tree(&plan.install_dir, true)?;
     let bundle = args.bundle(&plan.install_dir, previous.as_ref())?;
     let hook = args.codex_hook(&plan.install_dir, previous.as_ref())?;
+    let inputs =
+        args.package_inputs(&plan.install_dir, bundle, previous.as_ref(), hook.as_ref())?;
     let mut metadata = previous.unwrap_or_else(|| Metadata {
         format_version: 1,
         managed_by: "due".into(),
         cli_version: args.cli_version.clone(),
+        claude_hook_version: None,
         hosts: Some(Vec::new()),
         bundle: BundleOptions::default(),
         codex_hook: None,
@@ -730,11 +889,28 @@ fn materialize(
             Err(error) => return Err(format!("{}: {error}", dir.display())),
         }
     }
+    let (_, files) = inputs.package();
+    metadata.claude_hook_version = bundle.claude_hook.then(|| {
+        if args.host == Host::Codex {
+            metadata
+                .claude_hook_version
+                .take()
+                .unwrap_or_else(|| metadata.cli_version.clone())
+        } else {
+            args.cli_version.clone()
+        }
+    });
+    // Preserve the writing version from older markers before replacing cli_version.
+    if let Some(record) = &mut metadata.codex_hook {
+        record
+            .cli_version
+            .get_or_insert_with(|| metadata.cli_version.clone());
+    }
     metadata.bundle = bundle;
     metadata.cli_version.clone_from(&args.cli_version);
     write_metadata(&plan.install_dir, &mut metadata)?;
     written.push(plan.install_dir.join(MARKER));
-    for (name, bytes) in package(metadata.bundle, &args.due_binary) {
+    for (name, bytes) in files {
         if args.host == Host::Codex && name == CLAUDE_HOOKS {
             continue;
         }
@@ -1211,6 +1387,7 @@ mod tests {
             format_version: 1,
             managed_by: "due".into(),
             cli_version: "test".into(),
+            claude_hook_version: None,
             hosts: Some(vec!["codex".into()]),
             bundle: BundleOptions::default(),
             codex_hook: None,
@@ -1248,6 +1425,85 @@ mod tests {
         assert!(!path.exists());
     }
 
+    #[test]
+    fn package_version_tracks_each_file_and_the_executable_path() {
+        let binary = Path::new("/bin/due");
+        let portable: Value = serde_json::from_str(MANIFEST).unwrap();
+        let base = portable["version"].as_str().unwrap();
+        let full = BundleOptions {
+            mcp: true,
+            claude_hook: true,
+        };
+        let (version, mut inputs) = PackageInputs::current(full, binary, true).package();
+        let codex_hook = session_start(binary, "codex");
+        for (name, bytes) in manifests(&portable, true, base) {
+            inputs.iter_mut().find(|(path, _)| *path == name).unwrap().1 = bytes;
+        }
+        assert_eq!(
+            version,
+            package_version(base, Some(&codex_hook), inputs.iter().rev())
+        );
+        for index in 0..inputs.len() {
+            inputs[index].1[0] ^= 1;
+            assert_ne!(
+                version,
+                package_version(base, Some(&codex_hook), inputs.iter()),
+                "{}",
+                inputs[index].0
+            );
+            inputs[index].1[0] ^= 1;
+        }
+        let other = Path::new("/opt/bin/due");
+        for (mcp, claude_hook, codex_hook) in [
+            (false, false, false),
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            let options = BundleOptions { mcp, claude_hook };
+            let version = |path| {
+                PackageInputs::current(options, path, codex_hook)
+                    .package()
+                    .0
+            };
+            assert_eq!(
+                version(binary) != version(other),
+                mcp || claude_hook || codex_hook
+            );
+        }
+    }
+
+    #[test]
+    fn versioned_executable_warnings_match_directory_components() {
+        let versions = [Some("0.2.1"), Some("0.1.9")];
+        for path in [
+            "/opt/homebrew/Cellar/due/1.2.3_1/bin/due",
+            "/tools/0.2.1/bin/due",
+            "/tools/my-due-0.2.1/bin/due",
+            "/tools/0.1.9/bin/due",
+            "/tools/due-0.1.9/bin/due",
+            "/nix/store/hash-due/bin/due",
+        ] {
+            let warning = binary_warning(Path::new(path), &versions).unwrap();
+            assert!(warning.contains(path) && warning.contains("due plugin install"));
+        }
+        for path in [
+            "/usr/local/bin/due",
+            "/home/user/.cargo/bin/due",
+            "/tools/my0.2.1/bin/due",
+            "/tools/0.2.10/bin/due",
+            "/tools/Cellar/due/bin/due",
+            "/cargo/.cargo/registry/src/bin/due",
+            "/nix/storefront/bin/due",
+            "/tools/due-0.2.1-backup/bin/due",
+        ] {
+            assert!(
+                binary_warning(Path::new(path), &versions).is_none(),
+                "{path}"
+            );
+        }
+    }
+
     /// Source assets other than the input manifest ship byte for byte.
     #[test]
     fn package_copies_source_assets_and_replaces_the_portable_manifest() {
@@ -1277,7 +1533,9 @@ mod tests {
             "plugin/due/.claude-plugin/plugin.json",
             "plugin/due/.codex-plugin/plugin.json",
         ];
-        let mut packaged: Vec<(String, Vec<u8>)> = package(BundleOptions::default(), Path::new(""))
+        let mut packaged: Vec<(String, Vec<u8>)> = PackageInputs::default()
+            .package()
+            .1
             .into_iter()
             .filter(|(path, _)| path.starts_with("plugin/due/") && !generated.contains(path))
             .map(|(path, bytes)| (path.to_owned(), bytes))

@@ -177,9 +177,9 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
 name = "claude-wrapper"
-version = "0.14.12"
+version = "0.14.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a90888af04d203f305fb05c6c6ef80d7f17083315d29a2e15a8300dbdc0d8966"
+checksum = "71995312cdca4e2814e79e8b8b4132711404dbc1b24ccec50d335abe3175d078"
 dependencies = [
  "libc",
  "serde",
@@ -192,9 +192,9 @@ dependencies = [
 
 [[package]]
 name = "codex-wrapper"
-version = "0.5.0"
+version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1fb9ad2e9f0cf0a3d55e7476b25a387eeecf197c47ecea19d1bc920cf3768ce8"
+checksum = "bd264813e37ccc493faf47034f57d1a5cb9d1a21bbdd2f5fe81c0c69a67d3eae"
 dependencies = [
  "futures-util",
  "libc",
@@ -317,9 +317,11 @@ dependencies = [
  "due-core",
  "due-recall",
  "due-session",
+ "libc",
  "schemars",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tower-mcp",
 ]
@@ -344,6 +346,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "shlex",
  "tempfile",
  "tokio",
  "toml",
@@ -1176,9 +1179,9 @@ dependencies = [
 
 [[package]]
 name = "tokio"
-version = "1.53.2"
+version = "1.54.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e95f91fcc7a621e8b030f6aa23c71fe9838ae2fb4d8118b75602a328f5144044"
+checksum = "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3"
 dependencies = [
  "bytes",
  "libc",
@@ -1289,9 +1292,9 @@ checksum = "121c2a6cda46980bb0fcd1647ffaf6cd3fc79a013de288782836f6df9c48780e"
 
 [[package]]
 name = "tower-mcp"
-version = "0.25.0"
+version = "0.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ae0b761c37bed78c90c08b41a6391d1ad59d6f2ab701afd245b25b49b4ef6652"
+checksum = "f69028843bb55e65e6ecfed16cbbd945dd895bdf7ece91de5fc2acb0fd17b558"
 dependencies = [
  "async-trait",
  "base64",
@@ -1315,9 +1318,9 @@ dependencies = [
 
 [[package]]
 name = "tower-mcp-types"
-version = "0.25.1"
+version = "0.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b1d444f0cf1f24675b9b34857803f86fc2aeaef8d32732ccb216b1e72ebc5c76"
+checksum = "9b3c3b4c719f925d0748b37913871ac233ff656f0a8f1991fc55e760b436fbc3"
 dependencies = [
  "base64",
  "indexmap",

@@ -17,6 +17,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
+use std::num::NonZeroU8;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -25,6 +26,32 @@ use crate::holder::{
 };
 use crate::turn::PIECE;
 use crate::{Provider, Roots, SessionFile, Turn, all, end_of};
+
+/// Status labels for the list command and tool help.
+pub const LIST_FIELDS: &str = r#"  state exited  The provider exited but its pilot pane remains.
+  state taken  A person has the keyboard in the pilot pane.
+  state waiting  The provider needs input or the pilot shows a dialog.
+  state working  A busy provider or an open turn held or written recently.
+  state idle  A live holder appears ready or inactive.
+  state cut-off  An unheld turn is open over 30 seconds after its last write.
+  state at-rest  No holder or open turn was found.
+  turn open  The latest turn started and has no recorded end.
+  turn closed  The latest recorded turn finished or was interrupted.
+  turn null  No record establishes the turn state.
+  holder null  No live holder was found.
+  holder.kind pilot  A live pilot pane holds the session.
+  holder.kind tui  A terminal client holds the session.
+  holder.kind desktop  A desktop client holds the session.
+  holder.kind headless  A noninteractive CLI or SDK holds the session.
+  holder.kind server  A Codex app-server has no identified client.
+  holder.kind ?  Claude recorded a holder without an entrypoint.
+  holder.kind <entrypoint>  Claude reports this entrypoint verbatim.
+  refusal turn-open  A turn or headless process already has the session.
+  refusal not-at-prompt  The pilot pane is away from its prompt.
+  refusal taken  A person controls the pilot pane.
+  refusal exited  The provider in the pilot pane has exited.
+  refusal open-elsewhere  Another client holds the session.
+  refusal null  The accepts field names the available driver."#;
 
 /// What a session is doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,7 +73,32 @@ pub enum State {
     AtRest,
 }
 
+impl std::str::FromStr for State {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|state| state.name() == value)
+            .ok_or_else(|| {
+                let valid = Self::ALL.map(Self::name).join(", ");
+                format!("unknown session state {value:?} (valid states: {valid})")
+            })
+    }
+}
+
 impl State {
+    /// States accepted by the list filter.
+    pub const ALL: [Self; 7] = [
+        Self::Exited,
+        Self::Taken,
+        Self::Waiting,
+        Self::Working,
+        Self::Idle,
+        Self::CutOff,
+        Self::AtRest,
+    ];
+
     /// Return the state label used in session documents.
     pub fn name(self) -> &'static str {
         match self {
@@ -328,8 +380,11 @@ struct Read1 {
     written: Option<SystemTime>,
 }
 
-fn read_file(file: SessionFile) -> io::Result<Read1> {
-    let end = end_of(&file)?;
+fn read_file(file: SessionFile, prompt_chars: Option<NonZeroU8>) -> io::Result<Read1> {
+    let end = match prompt_chars {
+        Some(chars) => crate::turn::end_with_prompt_chars(&file, chars)?,
+        None => end_of(&file)?,
+    };
     let marks = marks(&file)?;
     Ok(Read1 {
         // A file that went away while it was read is not there.
@@ -486,7 +541,7 @@ fn finish(
 
 /// The status of one session file.
 pub fn status_of(file: &SessionFile, holders: &Holders, now: SystemTime) -> io::Result<Status> {
-    let read = read_file(file.clone())?;
+    let read = read_file(file.clone(), None)?;
     Ok(finish(
         Some(read),
         holders.pilot_of(&file.path),
@@ -539,8 +594,8 @@ impl std::error::Error for Unread {}
 
 /// A file that went away between the listing and the read is `None`: Codex
 /// compresses and moves its files. Any other error stops the list.
-fn read_listed(file: SessionFile) -> Result<Option<Read1>, Unread> {
-    match read_file(file.clone()) {
+fn read_listed(file: SessionFile, prompt_chars: NonZeroU8) -> Result<Option<Read1>, Unread> {
+    match read_file(file.clone(), Some(prompt_chars)) {
         Ok(read) => Ok(Some(read)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(Unread { file, error }),
@@ -551,7 +606,7 @@ fn read_listed(file: SessionFile) -> Result<Option<Read1>, Unread> {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Query {
-    /// How many sessions that no pilot holds, newest first.
+    /// Maximum matching non-pilot sessions, newest first. Matching pilots are additional.
     pub count: usize,
     /// Only sessions written this lately. `None` for any time.
     pub within: Option<Duration>,
@@ -560,16 +615,28 @@ pub struct Query {
     /// Also files with nothing in them yet and sessions another session
     /// started: every session file there is.
     pub every_file: bool,
+    /// Include sessions in any of these states. An empty filter includes all states.
+    pub states: Vec<State>,
+    /// Omit the session with this exact native ID.
+    pub exclude: Option<String>,
+    /// UTF-16 units of redacted prompt text to show, before the truncation marker.
+    pub prompt_chars: NonZeroU8,
 }
 
 impl Query {
-    /// List up to `count` recent sessions in addition to sessions held by pilot.
+    /// Default length of a list prompt preview in UTF-16 units.
+    pub const DEFAULT_PROMPT_CHARS: NonZeroU8 = NonZeroU8::new(160).unwrap();
+
+    /// List up to `count` matching recent sessions in addition to matching pilot sessions.
     pub fn new(count: usize) -> Self {
         Self {
             count,
             within: None,
             here: None,
             every_file: false,
+            states: Vec::new(),
+            exclude: None,
+            prompt_chars: Self::DEFAULT_PROMPT_CHARS,
         }
     }
 }
@@ -587,29 +654,36 @@ pub fn sessions(
     query: &Query,
     now: SystemTime,
 ) -> Result<Vec<Status>, Unread> {
-    let here = |cwd: Option<&str>| match &query.here {
-        Some(directory) => cwd.is_some_and(|cwd| Path::new(cwd) == directory),
-        None => true,
+    let matches = |status: &Status| {
+        query
+            .here
+            .as_ref()
+            .is_none_or(|dir| status.cwd.as_deref().map(Path::new) == Some(dir.as_path()))
+            && (query.states.is_empty() || query.states.contains(&status.state))
+            && query
+                .exclude
+                .as_ref()
+                .is_none_or(|id| status.id.as_ref() != Some(id))
     };
     let mut list = Vec::new();
     let mut held: Vec<PathBuf> = Vec::new();
     for pilot in holders.pilots.iter().filter(|pilot| pilot.live) {
         let read = match pilot.file.as_ref().and_then(SessionFile::from_path) {
-            Some(file) => read_listed(file)?,
+            Some(file) => read_listed(file, query.prompt_chars)?,
             None => None,
         };
         if let Some(read) = &read {
             held.push(read.file.path.clone());
         }
         let status = finish(read, Some(pilot), holders, now);
-        if here(status.cwd.as_deref()) {
+        if matches(&status) {
             list.push(status);
         }
     }
 
     let mut files: Vec<(SessionFile, SystemTime)> = all(roots)
         .into_iter()
-        .filter(|file| !held.contains(&file.path))
+        .filter(|file| query.exclude.as_ref() != Some(&file.id) && !held.contains(&file.path))
         .filter_map(|file| file.written().map(|written| (file, written)))
         .filter(|(_, written)| {
             query
@@ -623,7 +697,7 @@ pub fn sessions(
         if taken == query.count {
             break;
         }
-        let Some(read) = read_listed(file)? else {
+        let Some(read) = read_listed(file, query.prompt_chars)? else {
             continue;
         };
         let nothing = read.turn.is_none() && read.last_prompt.is_none();
@@ -632,7 +706,7 @@ pub fn sessions(
         }
         let pilot = holders.pilot_of(&read.file.path);
         let status = finish(Some(read), pilot, holders, now);
-        if here(status.cwd.as_deref()) {
+        if matches(&status) {
             list.push(status);
             taken += 1;
         }
@@ -806,10 +880,8 @@ mod tests {
 
     fn query() -> Query {
         Query {
-            count: 20,
             within: Some(Duration::from_secs(86400)),
-            here: None,
-            every_file: false,
+            ..Query::new(20)
         }
     }
 
@@ -975,13 +1047,12 @@ mod tests {
             )
             .says("tmux -L pilot-7a07afe2 capture-pane -p -t %0", "❯ \n");
         let later = SystemTime::now() + Duration::from_secs(2 * 86400);
-        let list = sessions(
-            &roots,
-            &Holders::read(&roots, &host).expect("holders"),
-            &query(),
-            later,
-        )
-        .expect("a list");
+        let holders = Holders::read(&roots, &host).expect("holders");
+        let idle = Query {
+            states: vec![State::Idle],
+            ..query()
+        };
+        let list = sessions(&roots, &holders, &idle, later).expect("a list");
         assert_eq!(list.len(), 1);
         let held = &list[0];
         assert_eq!(held.file.as_ref().map(|file| file.path.clone()), Some(file));
@@ -989,6 +1060,23 @@ mod tests {
         assert_eq!(held.state, State::Idle);
         assert_eq!(held.accepts, Ok(Driver::Tui));
         assert_eq!(held.holder_kind(), Some("pilot"));
+
+        for filter in [
+            Query {
+                exclude: Some(CLAUDE_ID.to_owned()),
+                ..query()
+            },
+            Query {
+                states: vec![State::Working],
+                ..query()
+            },
+        ] {
+            assert!(
+                sessions(&roots, &holders, &filter, later)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
 
         // Stopped, the pilot still marks where the session came from.
         let list = sessions(

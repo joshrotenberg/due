@@ -90,23 +90,24 @@ can print a report with errors and exit 1.
 
 JSON results and errors reported by the command replace recognized secrets
 with `[redacted:<kind>]` by default. The group-level `--no-redact` disables
-that output redaction. The index stores original text by default. Set
-`DUE_RECALL_INDEX_REDACT=1` to redact indexed text and free-text metadata
-before writing. Excerpts and metadata read from that index stay redacted
-with `--no-redact`.
+that output redaction. By default, queries match the original indexed text.
+Searching for a redacted value still finds its session, and regex or FTS prefix
+queries can confirm the value. Set `DUE_RECALL_INDEX_REDACT=1` to redact
+recognized secrets before indexing and prevent those matches. Excerpts and
+metadata read from that index stay redacted with `--no-redact`.
 
-Find and search read excerpts from SQLite and redact them by pattern only. Unlike
-trovador, `transcript` and `text` also redact structured tool arguments and
-results by JSON key. Key redaction applies to parsed JSON and to tool strings
-that parse as a whole JSON object or array. Key names match case-insensitively
-when they end in `token`, `secret`, `password`, `passwd`, `api_key`,
+Find and search read excerpts from SQLite. At index time, Recall applies the
+same JSON key redaction as `transcript` and `text` to tool arguments and
+results, Claude structured output attachments, and unrecognized records. This
+includes strings that parse as a whole JSON object or array. Key names match
+case-insensitively when they end in `token`, `secret`, `password`, `passwd`, `api_key`,
 `access_key`, `private_key`, or their plurals. The key endings with an
 underscore also accept a hyphen or no separator. A string under a matching
 key, including within a nested array or object, is replaced if it has at least
 six characters, contains no whitespace, is more than ASCII digits alone, and
 does not already start with `[redacted:`. This can hide ordinary values such
 as a `nextPageToken` cursor or design tokens. Use `--no-redact` to see the
-original transcript and text content within the usual output limits.
+original content within the usual output limits when available.
 
 ### Index and settings
 

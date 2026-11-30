@@ -45,6 +45,7 @@ mod help_layout {
         "SCOPE",
         "SEARCH AND FILTERS",
         "SELECTION",
+        "STATUS FIELDS",
         "STREAMING AND LIFETIME",
         "STRUCTURED ANSWERS",
         "UNKNOWN SOURCE METADATA",

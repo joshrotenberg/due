@@ -38,7 +38,9 @@ enum Created {
 #[derive(Clone, Deserialize, PartialEq, Serialize)]
 pub(super) struct HookRecord {
     path: PathBuf,
-    entry: Value,
+    pub(super) entry: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) cli_version: Option<String>,
     created: Created,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     file_evidence: Option<FileEvidence>,
@@ -407,6 +409,7 @@ impl HookPlan {
         plan.record = desired.filter(|_| !unmanaged).map(|entry| HookRecord {
             path,
             entry,
+            cli_version: None,
             created,
             file_evidence: None,
         });

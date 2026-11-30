@@ -47,8 +47,8 @@ pub use last::{
 pub use provider::{Provider, UnknownProvider};
 pub use query_error::SessionError;
 pub use status::{
-    Driver, Holders, Origin, Query, Refusal, State, Status, Unread, sessions, status_of,
-    status_of_checked,
+    Driver, Holders, LIST_FIELDS, Origin, Query, Refusal, State, Status, Unread, sessions,
+    status_of, status_of_checked,
 };
 pub use turn::{End, Turn, end_of, turn_at_end};
 pub use wait::{Wait, Waited};

@@ -199,12 +199,13 @@ FIND A SESSION:
   24 hours, newest first. The -n limit counts only other sessions.
   Use --here to filter by working directory and --all to include every
   session file. Show accepts a full ID, a unique prefix, or a session file.
-  It prints the same columns as list.
+  Show keeps up to 60 UTF-16 units of the last prompt after redaction.
 
 READ HISTORY AND LIVE TURNS:
   Last prints one turn by default. Select message kinds with --types
   prompt,answer,note,tool. History from last redacts recognized secrets unless
-  you pass --no-redact. Other session commands print content as recorded.
+  you pass --no-redact. List and show redact recognized secrets only in the
+  last prompt. Follow and wait print session content without redaction.
   Follow prints answers to stdout and events to stderr in text mode. A live
   follow waits for the file of a possible ID to appear. During an open turn,
   --quiet-after SECS reports silence every SECS seconds (default 30). Use
@@ -389,7 +390,8 @@ PLANNING AND NATIVE OPTIONS:
   A plan does not prove authentication, model support or effective native
   permissions. Plans can include native option values and schema content.
   Prompt text is omitted.
-  Without --access, provider settings and permissions apply.
+  Without --access, provider settings and permissions apply. Due still removes
+  calling-session markers and host integration variables from the environment.
   Any retry is the caller's responsibility.
 
 ENVIRONMENT VARIABLES:
@@ -621,6 +623,11 @@ WHAT SETUP DOES:
   selected host CLI. Existing matching marketplace registrations are retained.
   Keep the package directory in place and due on the host's PATH. The caller
   manages Due, provider binaries, and credentials. Setup starts no model work.
+  Installed versions use <base>+due.<hash> for the package files and managed
+  hook commands. Moving a skills-only install keeps the same version.
+  If MCP or a hook uses a versioned path, removing that version breaks the
+  registration. After upgrading, rerun due plugin install with those options.
+  A stable symlink also works where the platform preserves its path.
 
 OPTIONAL INTEGRATIONS:
   --mcp adds plugin/due/.mcp.json and references it from both native plugin
@@ -735,11 +742,13 @@ WHAT STATUS REPORTS:
   enabled state the host reports, and whether the due-local marketplace is
   registered at the managed directory, elsewhere, or absent. For the managed
   directory: whether the package is present, its plugin version, the Due
-  version that wrote it, and update_available when bundled files are missing
-  or the legacy root plugin.json is present.
-  bundled_version is the plugin version in this binary. A host on another
-  version needs `due plugin install`. A selected host whose CLI is not found
-  is reported as unavailable.
+  version that wrote it, and a warning if the recorded path looks versioned.
+  bundled_version is the base version. expected_version is the hashed version
+  this binary would install with the package's options. update_available is
+  true if package.version differs from expected_version, files are missing,
+  or the legacy root plugin.json is present. Run
+  `due plugin install` with the desired options to refresh the package.
+  A selected host whose CLI is not found is reported as unavailable.
   Claude's mcp and hook describe the managed package declarations. Claude
   Code picks up package changes on its next plugin update. For Codex, status
   reads $CODEX_HOME/hooks.json (default ~/.codex/hooks.json) and reports
@@ -903,14 +912,23 @@ pub const SESSION_OUTPUT: &str = r#"  --output json prints JSON objects on stdou
      For due session, the lookup found no matching ID or several matches.
   124 means wait timed out on an open turn."#;
 
-pub const SESSION_LIST: &str = r#"EXAMPLES:
+pub fn session_list() -> String {
+    let detail = format!(
+        "{SESSION_LIST}\n\nSTATUS FIELDS:\n{}",
+        due_session::LIST_FIELDS
+    );
+    session(&detail, SESSION_LIST_OUTPUT)
+}
+
+const SESSION_LIST: &str = r#"EXAMPLES:
   Find recent or local sessions
     due session list --here -n 10
-    due session list --all --output json
+    due session list --state working --state waiting
+    due session list --all --files --output json
 
 SELECTION:
   List pilot sessions first, then up to 20 other sessions from the last
-  24 hours, newest first. The -n limit counts only non-pilot sessions."#;
+  24 hours, newest first. Only matching non-pilot sessions count toward -n."#;
 
 pub const SESSION_SHOW: &str = r#"EXAMPLES:
   Inspect a session by ID or file
@@ -926,8 +944,7 @@ pub const SESSION_LAST: &str = r#"EXAMPLES:
     due session last --types prompt,answer 019ac2f4
 
 HISTORY:
-  History redacts recognized secrets unless you pass --no-redact. Other
-  session commands print content as recorded."#;
+  History redacts recognized secrets unless you pass --no-redact."#;
 
 pub const SESSION_FOLLOW: &str = r#"EXAMPLES:
   Replay a file or follow the next turn
@@ -948,10 +965,11 @@ WAITING:
   Wait prints the open turn's answer when it ends. With no open turn it
   prints the last turn's answer immediately."#;
 
-pub const SESSION_LIST_OUTPUT: &str = r#"  Text lists sessions in a table. JSON writes a session list to stdout.
+const SESSION_LIST_OUTPUT: &str = r#"  Text lists sessions in a table. JSON writes a session list to stdout.
   0 means success, 1 means an operation failed and 2 means an argument error."#;
 
-pub const SESSION_SHOW_OUTPUT: &str = r#"  Text uses the same columns as list. JSON writes a status object.
+pub const SESSION_SHOW_OUTPUT: &str = r#"  Text displays one status row. JSON includes the transcript path.
+  Only the last prompt preview is redacted, then limited to 60 UTF-16 units.
   0 means success, 1 means failure and 2 means an argument error.
   3 means the lookup found no matching ID or several matches."#;
 
@@ -1210,7 +1228,10 @@ const RECALL_ENV: &str = r#"  For settings other than DUE_RECALL_HOME, use TROVA
   DUE_RECALL_INCLUDE_ACTIVE       Show active sessions by default in search.
   DUE_RECALL_INCLUDE_AUTOMATED    Include automated sessions by default.
   DUE_RECALL_INCLUDE_SUBAGENTS    Include subagent sessions by default.
-  DUE_RECALL_INDEX_REDACT         Redact recognized secrets in the index.
+  DUE_RECALL_INDEX_REDACT         By default, queries match original text. A
+                                  redacted value still finds its session, and
+                                  regex or FTS prefix queries can confirm it.
+                                  Set to 1 to prevent those matches.
   DUE_RECALL_PROGRESS             Set stderr progress (default: TTY only).
   DUE_RECALL_LOG                  Diagnostic filter (default: warn).
   TROVADOR_HOME                   Protect the old index directory from reuse.
@@ -1230,6 +1251,10 @@ pub fn mcp() -> String {
     let mut text = String::from(
         r#"GETTING STARTED:
   Configure your MCP client to launch due mcp in the intended directory.
+  If the resolved server directory is at or below plugins/cache in the Claude
+  Code or Codex home, spawn and run return invalid_input. The guard checks
+  ~/.claude, ~/.codex and any homes set by CLAUDE_CONFIG_DIR or CODEX_HOME.
+  Restart with --cwd pointing to your workspace.
 
 EXAMPLES:
   Configure a server command
@@ -1237,6 +1262,16 @@ EXAMPLES:
     due mcp --cwd /path/to/workspace --profiles workers.json
 
 WORKERS:
+  For direct calls and tasks, run defaults to 30 minutes (1800000 ms) and
+  caps timeout_ms at 4 hours (14400000 ms). The result includes the applied
+  timeout_ms and adds timeout_clamped: true only for requests above the cap.
+  The provider's monotonic timer handles ordinary timeouts. Due interrupts an
+  active turn if its wall-time budget expires and wall time is more than two
+  seconds ahead of monotonic elapsed time, as can happen during system sleep.
+  A direct run returns no run reference and leaves nothing to release. Pass
+  its session_id as resume on a later run to continue the conversation. Use
+  spawn followed by wait for follow-ups, live items, or approvals.
+
   Named-profile mode requires a catalog of allowed workers and serves
   neither the session_* nor the recall_* tools.
 "#,

@@ -1,5 +1,9 @@
 #![cfg(all(unix, feature = "mcp-stdio"))]
 
+#[path = "fixtures/assert_stopped.rs"]
+mod cleanup;
+use cleanup::assert_stopped;
+
 #[path = "mcp/recall.rs"]
 mod recall;
 #[cfg(feature = "recall")]
@@ -33,6 +37,16 @@ fn due_binary() -> PathBuf {
     }
 }
 
+fn due_command(root: &Path) -> Command {
+    let mut command = Command::new(due_binary());
+    command
+        .env_clear()
+        .env("PATH", env::var_os("PATH").unwrap_or_default())
+        .env("TMPDIR", root);
+    session_roots(&mut command, root);
+    command
+}
+
 struct Peer {
     child: Child,
     input: ChildStdin,
@@ -52,7 +66,7 @@ impl Peer {
     ) -> Self {
         let cwd = root.join("worker-cwd");
         fs::create_dir(&cwd).unwrap();
-        let mut command = Command::new(due_binary());
+        let mut command = due_command(root);
         command
             .args(["mcp", "--cwd"])
             .arg(&cwd)
@@ -235,6 +249,9 @@ fn fake_provider(directory: &Path) -> std::path::PathBuf {
         &executable,
         r#"#!/bin/sh
 export DUE_SESSION_FIXTURE_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
+if [ -f "$DUE_SESSION_FIXTURE_DIR/capture-names" ]; then
+    /bin/bash -c 'compgen -e' > "$DUE_SESSION_FIXTURE_DIR/variable-names"
+fi
 exec /bin/bash "$DUE_SESSION_FIXTURE_DIR/native" "$@"
 "#,
     )
@@ -311,21 +328,6 @@ async fn started_runs(root: &Path, n: usize) -> Vec<PathBuf> {
     .expect("provider did not start")
 }
 
-fn assert_stopped(run: &Path) {
-    assert_eq!(
-        fs::read_to_string(run.join("interrupt")).unwrap(),
-        "SIGINT\n"
-    );
-    for pid in fs::read_to_string(run.join("pids")).unwrap().lines() {
-        let status = std::process::Command::new("/bin/kill")
-            .args(["-0", pid])
-            .stderr(Stdio::null())
-            .status()
-            .unwrap();
-        assert!(!status.success(), "provider process {pid} is still alive");
-    }
-}
-
 #[tokio::test]
 async fn stdio_negotiates_only_the_original_protocol_versions() {
     for (requested, expected) in [
@@ -376,7 +378,20 @@ async fn new_tools_advertise_their_input_schemas() {
             ],
             vec!["provider", "prompt"],
         ),
-        ("session_list", vec!["n", "hours", "here", "all"], vec![]),
+        (
+            "session_list",
+            vec![
+                "n",
+                "hours",
+                "here",
+                "all",
+                "state",
+                "exclude",
+                "files",
+                "prompt_chars",
+            ],
+            vec![],
+        ),
         ("session_show", vec!["id"], vec!["id"]),
         (
             "session_last",
@@ -407,6 +422,37 @@ async fn new_tools_advertise_their_input_schemas() {
         } else {
             assert_eq!(schema["required"], json!(required));
         }
+        if name == "session_list" {
+            let description = tool["description"].as_str().unwrap();
+            let states = due_session::State::ALL
+                .map(due_session::State::name)
+                .join(" ");
+            for (field, values) in [
+                ("state", states.as_str()),
+                ("turn", "open closed null"),
+                ("holder", "null"),
+                (
+                    "holder.kind",
+                    "pilot tui desktop headless server ? <entrypoint>",
+                ),
+                (
+                    "refusal",
+                    "turn-open not-at-prompt taken exited open-elsewhere null",
+                ),
+            ] {
+                for value in values.split_whitespace() {
+                    assert!(
+                        description.lines().any(|line| {
+                            let mut words = line.split_whitespace();
+                            words.next() == Some(field)
+                                && words.next() == Some(value)
+                                && words.next().is_some()
+                        }),
+                        "missing definition for {field} {value}"
+                    );
+                }
+            }
+        }
         if name == "run" {
             assert_eq!(tool["execution"]["taskSupport"], "optional");
             assert_eq!(
@@ -429,7 +475,60 @@ async fn new_tools_advertise_their_input_schemas() {
 }
 
 #[tokio::test]
-async fn run_read_access_filters_caller_environment_and_reports_removed_names() {
+async fn resident_workers_inherit_only_non_marker_variables() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    let mut peer = Peer::start_with(root, None, |command| {
+        command
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", root)
+            .env("TMPDIR", root)
+            .env("DUE_MCP_CLAUDE_BINARY", root.join("claude/provider"))
+            .env("DUE_MCP_CODEX_BINARY", root.join("codex/provider"))
+            .env("RAW_SETTING", OsStr::from_bytes(b"\xff"))
+            .env("CLAUDE_CODE_CUSTOM_BRIDGE_URL", "fixture-marker")
+            .env("CLAUDE_CODE_TERMINAL_MCP_TOOLS", "fixture-switch")
+            .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
+            .env("CODEX_THREAD_ID", "fixture-marker")
+            .env("CUSTOM_TOKEN", "fixture-token")
+            .env("TMUX_PANE", "fixture-pane");
+    });
+    peer.initialize().await;
+    for provider in ["claude", "codex"] {
+        fs::write(root.join(provider).join("capture-names"), []).unwrap();
+        let started = peer
+            .tool("spawn", json!({"provider":provider,"prompt":"first"}))
+            .await;
+        let done = peer
+            .tool("wait", json!({"runs":[started["run"]],"timeout_ms":10000}))
+            .await;
+        assert_eq!(done["runs"][0]["result"]["text"], "turn 1", "{done}");
+        let names = fs::read_to_string(root.join(provider).join("variable-names")).unwrap();
+        for absent in [
+            "CLAUDE_CODE_CUSTOM_BRIDGE_URL",
+            "CODEX_THREAD_ID",
+            "CLAUDE_CODE_TERMINAL_MCP_TOOLS",
+        ] {
+            assert!(!names.lines().any(|name| name == absent));
+        }
+        for kept in [
+            "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+            "CUSTOM_TOKEN",
+            "TMUX_PANE",
+            "RAW_SETTING",
+        ] {
+            assert!(names.lines().any(|name| name == kept));
+        }
+        peer.tool("release_session", json!({"session":started["session"]}))
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn run_reports_removed_names_for_read_and_inherit_access() {
     let workspace = tempfile::tempdir().unwrap();
     let root = workspace.path();
     let binary = root.join("fixture-provider");
@@ -439,7 +538,10 @@ async fn run_read_access_filters_caller_environment_and_reports_removed_names() 
         command
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
+            .env("HOME", root)
             .env("TMPDIR", root)
+            .env("HOME", root)
+            .env("CODEX_SESSION_ID", "fixture-session")
             .env("DUE_MCP_CLAUDE_BINARY", &binary)
             .env("DUE_TEST_DIR", root)
             .env("DUE_TEST_PROVIDER", "claude")
@@ -461,7 +563,11 @@ async fn run_read_access_filters_caller_environment_and_reports_removed_names() 
     assert_eq!(result["status"], "succeeded");
     assert_eq!(
         result["env"]["removed"],
-        json!(["AWS_BEARER_TOKEN_BEDROCK", "DATABASE_URL"])
+        json!([
+            "AWS_BEARER_TOKEN_BEDROCK",
+            "CODEX_SESSION_ID",
+            "DATABASE_URL"
+        ])
     );
     assert_eq!(
         result["env"]["cloud_auth"],
@@ -469,11 +575,30 @@ async fn run_read_access_filters_caller_environment_and_reports_removed_names() 
     );
     let names = fs::read_to_string(root.join("variable-names")).unwrap();
     assert!(names.lines().any(|name| name == "MAX_THINKING_TOKENS"));
-    for absent in ["DATABASE_URL", "AWS_BEARER_TOKEN_BEDROCK"] {
+    for absent in [
+        "DATABASE_URL",
+        "AWS_BEARER_TOKEN_BEDROCK",
+        "CODEX_SESSION_ID",
+    ] {
         assert!(!names.lines().any(|name| name == absent));
     }
     for value in ["fixture-password", "fixture-cloud-token"] {
         assert!(!response.to_string().contains(value));
+    }
+
+    let response = peer.call("tools/call", json!({
+        "name":"run", "arguments":{"provider":"claude","prompt":"Do one turn.","access":"inherit"}
+    })).await;
+    let result = &response["structuredContent"];
+    assert_eq!(result["status"], "succeeded");
+    assert_eq!(
+        result["env"],
+        json!({"set":{}, "removed":["CODEX_SESSION_ID"]})
+    );
+    let names = fs::read_to_string(root.join("variable-names")).unwrap();
+    assert!(!names.lines().any(|name| name == "CODEX_SESSION_ID"));
+    for kept in ["DATABASE_URL", "AWS_BEARER_TOKEN_BEDROCK"] {
+        assert!(names.lines().any(|name| name == kept));
     }
 }
 
@@ -491,21 +616,24 @@ async fn run_returns_the_answer_and_applies_the_requested_access_and_cwd() {
     let absolute = absolute.canonicalize().unwrap();
 
     let mut seen = Vec::new();
-    for (options, expected_cwd, policy) in [
+    for (options, expected_cwd, policy, timeout_ms) in [
         (
             json!({}),
             cwd.as_path(),
             Some(r#"sandbox_mode="read-only""#),
+            1_800_000,
         ),
         (
-            json!({"access":"edit","cwd":"relative"}),
+            json!({"access":"edit","cwd":"relative","timeout_ms":14_400_001}),
             relative.as_path(),
             Some(r#"sandbox_mode="workspace-write""#),
+            14_400_000,
         ),
         (
-            json!({"access":"inherit","cwd":absolute}),
+            json!({"access":"inherit","cwd":absolute,"timeout_ms":1_200_000}),
             absolute.as_path(),
             None,
+            1_200_000,
         ),
     ] {
         let mut args = json!({"provider":"codex","prompt":"Do one turn."});
@@ -522,8 +650,13 @@ async fn run_returns_the_answer_and_applies_the_requested_access_and_cwd() {
         );
         let result = &response["structuredContent"];
         assert_eq!(result["status"], "succeeded");
+        assert_eq!(result["timeout_ms"], timeout_ms);
         assert_eq!(result["provider"], "codex");
         assert_eq!(result["text"], "FINAL ANSWER");
+        assert_eq!(
+            result.get("timeout_clamped"),
+            (timeout_ms == 14_400_000).then_some(&Value::Bool(true))
+        );
         assert_eq!(result["session_id"], "codex-test-thread");
         assert_eq!(result["usage"]["input_tokens"], 120);
         assert_eq!(result["error"], Value::Null);
@@ -596,6 +729,73 @@ async fn run_returns_the_answer_and_applies_the_requested_access_and_cwd() {
         );
     }
     assert_eq!(fixture_runs(root).len(), seen.len());
+}
+
+#[tokio::test]
+async fn worker_tools_refuse_only_resolved_host_plugin_caches() {
+    let workspace = tempfile::tempdir().unwrap();
+    let home = workspace.path();
+    const CLAUDE: (&str, &str) = ("CLAUDE_CONFIG_DIR", "custom-claude");
+    const CODEX: (&str, &str) = ("CODEX_HOME", "custom-codex");
+    for (i, (parent, overrides, blocked)) in [
+        (".claude/plugins/cache", &[][..], true),
+        (".codex/plugins/cache", &[], true),
+        (".claude/plugins/cache", &[CLAUDE, CODEX], true),
+        (".codex/plugins/cache", &[CLAUDE, CODEX], true),
+        ("custom-claude/plugins/cache", &[CLAUDE], true),
+        ("custom-codex/plugins/cache", &[CODEX], true),
+        ("custom-claude/plugins/cache", &[CODEX], false),
+        ("custom-codex/plugins/cache", &[CLAUDE], false),
+        ("custom-codex/plugins/cache-backup", &[CODEX], false),
+        ("project/plugins/cache", &[CLAUDE, CODEX], false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let install = home.join(parent).join(format!("plugin/version-{i}"));
+        fs::create_dir_all(&install).unwrap();
+        let root = home.join(format!("workspace-{i}"));
+        symlink(&install, &root).unwrap();
+        let mut peer = oneshot_peer_with(&root, "codex", "success", |command| {
+            command
+                .env("HOME", home)
+                .env_remove(CLAUDE.0)
+                .env_remove(CODEX.0);
+            for (var, dir) in overrides {
+                command.env(var, home.join(dir));
+            }
+        });
+        peer.initialize().await;
+        let run = peer.call("tools/call", json!({
+            "name":"run", "arguments":{"provider":"codex","prompt":"Review.","access":"edit"}
+        })).await;
+        if blocked {
+            let spawn = peer
+                .call(
+                    "tools/call",
+                    json!({
+                        "name":"spawn", "arguments":{"provider":"claude","prompt":"Review."}
+                    }),
+                )
+                .await;
+            for response in [run, spawn] {
+                assert_eq!(response["isError"], true);
+                let result = &response["structuredContent"];
+                assert!(result.get("status").is_none());
+                assert_eq!(result["error"]["kind"], "invalid_input");
+                assert!(
+                    result["error"]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("--cwd")
+                );
+            }
+            assert!(fixture_runs(&root).is_empty());
+            assert!(!root.join("claude/argv").exists());
+        } else {
+            assert_eq!(run["structuredContent"]["status"], "succeeded");
+        }
+    }
 }
 
 #[tokio::test]
@@ -716,7 +916,7 @@ async fn run_provider_timeout_returns_the_full_tool_result() {
             "tools/call",
             json!({
                 "name":"run",
-                "arguments":{"provider":"codex","prompt":"Wait for the deadline.","timeout_ms":200}
+                "arguments":{"provider":"codex","prompt":"Wait for the deadline.","timeout_ms":1000}
             }),
         )
         .await;
@@ -724,7 +924,69 @@ async fn run_provider_timeout_returns_the_full_tool_result() {
     let result = &response["structuredContent"];
     assert_eq!(result["provider"], "codex");
     assert_eq!(result["status"], "timed_out");
+    assert_eq!(result["timeout_ms"], 1000);
+    assert_eq!(
+        result["error"]["message"],
+        "Codex exceeded its execution timeout (1s)"
+    );
     assert_eq!(result["error"]["kind"], "timeout");
+}
+
+// Linux only: on hosted macOS runners the provider never starts while the
+// injected clock library is loaded, although the test passes on a local Mac.
+// The unit tests in due-mcp cover the wall-clock decision on every platform.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn wall_clock_timeout_settles_provider_processes_for_direct_calls_and_tasks() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    let clock = root.join("wall-clock.so");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wall-clock.c");
+    let (library_flag, loader) = ("-shared", "LD_PRELOAD");
+    let mut compiler = Command::new("cc");
+    session_roots(&mut compiler, root);
+    assert!(
+        compiler
+            .args([library_flag, "-fPIC", "-o"])
+            .arg(&clock)
+            .arg(source)
+            .status()
+            .await
+            .unwrap()
+            .success()
+    );
+
+    for task in [false, true] {
+        let dir = tempfile::tempdir_in(root).unwrap();
+        let jump = dir.path().join("wake");
+        let mut peer = oneshot_peer_with(dir.path(), "codex", "interruptible", |command| {
+            command.env(loader, &clock).env("DUE_TEST_WALL_JUMP", &jump);
+        });
+        peer.initialize().await;
+        let mut args = json!({"name":"run","arguments":{"provider":"codex","prompt":"Wait."}});
+        if task {
+            args["task"] = json!({});
+        }
+        let request = peer.request("tools/call", args).await;
+        let runs = started_runs(dir.path(), 1).await;
+        fs::write(jump, "").unwrap();
+        let frame = peer.receive().await;
+        assert_eq!(frame["id"], request);
+        let response = if task {
+            task_result(&mut peer, &frame["result"]["task"]["taskId"]).await
+        } else {
+            frame["result"].clone()
+        };
+        assert_eq!(response["isError"], true);
+        let result = &response["structuredContent"];
+        assert_eq!(result["status"], "timed_out");
+        assert_eq!(result["error"]["kind"], "timeout");
+        assert_eq!(
+            result["error"]["message"],
+            "run exceeded its wall-clock deadline (1800000 ms)"
+        );
+        assert_stopped(&runs[0]);
+    }
 }
 
 #[tokio::test]
@@ -972,21 +1234,33 @@ async fn run_as_a_task_returns_the_answer() {
     let workspace = tempfile::tempdir().unwrap();
     let mut peer = oneshot_peer(workspace.path(), "claude", "success");
     peer.initialize().await;
-    let started = peer
-        .call(
-            "tools/call",
-            json!({
-                "name":"run","arguments":{"provider":"claude","prompt":"Do one turn."},
-                "task":{}
-            }),
-        )
-        .await;
-    let id = &started["task"]["taskId"];
-    assert!(id.is_string(), "{started}");
-    let result = task_result(&mut peer, id).await;
-    assert_ne!(result["isError"], true, "{result}");
-    assert_eq!(result["structuredContent"]["status"], "succeeded");
-    assert_eq!(result["content"][0]["text"], "FINAL ANSWER");
+    for (requested_ms, expected_ms, clamped) in [
+        (None, 1_800_000, false),
+        (Some(14_400_000), 14_400_000, false),
+        (Some(14_400_001), 14_400_000, true),
+    ] {
+        let mut args = json!({"provider":"claude","prompt":"Do one turn."});
+        if let Some(ms) = requested_ms {
+            args["timeout_ms"] = json!(ms);
+        }
+        let started = peer
+            .call(
+                "tools/call",
+                json!({"name":"run", "arguments":args, "task":{}}),
+            )
+            .await;
+        let id = &started["task"]["taskId"];
+        assert!(id.is_string(), "{started}");
+        let result = task_result(&mut peer, id).await;
+        assert_ne!(result["isError"], true, "{result}");
+        assert_eq!(result["structuredContent"]["status"], "succeeded");
+        assert_eq!(result["structuredContent"]["timeout_ms"], expected_ms);
+        assert_eq!(
+            result["structuredContent"].get("timeout_clamped"),
+            clamped.then_some(&Value::Bool(true))
+        );
+        assert_eq!(result["content"][0]["text"], "FINAL ANSWER");
+    }
 }
 
 #[tokio::test]
@@ -1016,15 +1290,14 @@ async fn cancelling_run_task_stops_the_provider_and_preserves_its_result() {
 
 fn session_roots(command: &mut Command, root: &Path) {
     command
+        .env("HOME", root)
         .env("CLAUDE_CONFIG_DIR", root.join("claude-config"))
         .env("CODEX_HOME", root.join("codex-home"))
         .env("PILOT_STATE_DIR", root.join("pilot-state"));
 }
 
 async fn cli_session(root: &Path, args: &[&str], exit_code: i32) -> Value {
-    let mut command = Command::new(due_binary());
-    session_roots(&mut command, root);
-    let output = command
+    let output = due_command(root)
         .current_dir(root.join("worker-cwd"))
         .arg("session")
         .args(args)
@@ -1045,7 +1318,7 @@ async fn cli_session(root: &Path, args: &[&str], exit_code: i32) -> Value {
 async fn session_tools_match_the_cli_and_report_refusals_and_open_turns() {
     let workspace = tempfile::tempdir().unwrap();
     let root = workspace.path();
-    let mut peer = Peer::start_with(root, None, |command| session_roots(command, root));
+    let mut peer = Peer::start(root, None);
     let cwd = root.join("worker-cwd").canonicalize().unwrap();
     let project = root.join("claude-config/projects/-work");
     fs::create_dir_all(&project).unwrap();
@@ -1054,14 +1327,16 @@ async fn session_tools_match_the_cli_and_report_refusals_and_open_turns() {
     let secret = "sk-ant-fake-abcdefghijklmnopqrstuvwxyz";
     let prompt = json!({
         "type": "user", "cwd": cwd, "timestamp": "2026-11-28T10:00:00.000Z",
-        "message": {"content": format!("Handle {secret}.")}
+        "message": {"content": format!("TOKEN={secret}.")}
     });
     let answer = json!({
         "type": "assistant", "cwd": cwd, "timestamp": "2026-11-28T10:00:03.000Z",
         "message": {"id": "m1", "stop_reason": "end_turn", "content": [{"type": "text","text": format!("Done with {secret}.")}]}
     });
+    // The bare key crosses show's 60-unit cut. Its redaction fits exactly.
+    let prefix = "Investigate the failure using this key: ";
     let open_prompt = json!({
-        "type": "user", "cwd": "/other", "message": {"content": "Still working."}
+        "type": "user", "cwd": "/other", "message": {"content": format!("{prefix}{secret}")}
     });
     // Future mtimes keep the reported age stable across the CLI and MCP calls.
     let future = SystemTime::now() + Duration::from_secs(3600);
@@ -1097,6 +1372,7 @@ async fn session_tools_match_the_cli_and_report_refusals_and_open_turns() {
             json!({"id":"aaaa1111"}),
             vec!["show", "aaaa1111"],
         ),
+        ("session_show", json!({"id":open_id}), vec!["show", open_id]),
         (
             "session_last",
             json!({"id":closed_id}),
@@ -1132,15 +1408,13 @@ async fn session_tools_match_the_cli_and_report_refusals_and_open_turns() {
         let actual = peer.tool(tool, input).await;
         let mut expected = cli_session(root, &command, 0).await;
         match tool {
-            "session_list" | "session_show" => {
-                let row = expected["sessions"]
-                    .as_array_mut()
-                    .unwrap()
-                    .iter_mut()
-                    .find(|row| row["session_id"] == closed_id)
-                    .unwrap();
-                assert_eq!(row["last_prompt"], format!("Handle {secret}."));
-                row["last_prompt"] = json!("Handle [redacted:anthropic].");
+            "session_show" => {
+                let preview = &expected["sessions"][0]["last_prompt"];
+                if command[1] == open_id {
+                    assert_eq!(preview, &format!("{prefix}[redacted:anthropic]"));
+                } else {
+                    assert_eq!(preview, "TOKEN=[redacted:anthropic].");
+                }
             }
             "session_wait" => {
                 assert_eq!(expected["text"], format!("Done with {secret}."));
@@ -1156,6 +1430,80 @@ async fn session_tools_match_the_cli_and_report_refusals_and_open_turns() {
             assert_eq!(actual["sessions"].as_array().unwrap().len(), 1);
             assert_eq!(actual["sessions"][0]["session_id"], closed_id);
         }
+    }
+
+    for (input, flags, ids) in [
+        (
+            json!({"state":["at-rest"],"n":1}),
+            vec!["--state", "at-rest", "-n", "1"],
+            vec![closed_id],
+        ),
+        (
+            json!({"state":["working","at-rest"],"exclude":"aaaa"}),
+            vec![
+                "--state",
+                "working",
+                "--state",
+                "at-rest",
+                "--exclude",
+                "aaaa",
+            ],
+            vec![open_id, closed_id],
+        ),
+        (
+            json!({"state":["working","at-rest"],"exclude":open_id,"files":true,"prompt_chars":12}),
+            vec![
+                "--state",
+                "working",
+                "--state",
+                "at-rest",
+                "--exclude",
+                open_id,
+                "--files",
+                "--prompt-chars",
+                "12",
+            ],
+            vec![closed_id],
+        ),
+    ] {
+        let files = input["files"] == true;
+        let actual = peer.tool("session_list", input).await;
+        let mut command = vec!["list"];
+        command.extend(flags);
+        assert_eq!(actual, cli_session(root, &command, 0).await);
+        let rows = actual["sessions"].as_array().unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|row| row["session_id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ids
+        );
+        for row in rows {
+            if files {
+                assert_eq!(
+                    row["file"],
+                    json!(project.join(format!("{closed_id}.jsonl")))
+                );
+                // The cut falls inside the redaction marker following TOKEN=.
+                assert_eq!(row["last_prompt"], "TOKEN=[redac...");
+            } else {
+                assert!(row.get("file").is_none());
+            }
+        }
+    }
+    for input in [
+        json!({"state":[]}),
+        json!({"state":["busy"]}),
+        json!({"prompt_chars":0}),
+        json!({"prompt_chars":256}),
+    ] {
+        let result = peer
+            .call(
+                "tools/call",
+                json!({"name":"session_list","arguments":input}),
+            )
+            .await;
+        assert_eq!(result["isError"], true, "{input}: {result}");
     }
 
     for id in ["missing-id", "aaaa", secret] {
@@ -1203,7 +1551,7 @@ async fn session_tools_match_the_cli_and_report_refusals_and_open_turns() {
 async fn session_tools_reject_paths_in_ids() {
     let workspace = tempfile::tempdir().unwrap();
     let root = workspace.path();
-    let mut peer = Peer::start_with(root, None, |command| session_roots(command, root));
+    let mut peer = Peer::start(root, None);
     let file = root.join("outside.jsonl");
     fs::write(
         &file,
@@ -1254,7 +1602,6 @@ exit 1
     let paths = std::iter::once(ps_dir.clone())
         .chain(env::split_paths(&env::var_os("PATH").unwrap()).collect::<Vec<_>>());
     let mut peer = Peer::start_with(root, None, |command| {
-        session_roots(command, root);
         command
             .env("PATH", env::join_paths(paths).unwrap())
             .env("DUE_TEST_PS_DIR", &ps_dir);
@@ -2130,9 +2477,12 @@ async fn profile_selection_freezes_native_options_across_follow_up() {
     );
     assert!(schema["properties"].get("provider").is_none());
     assert_eq!(tool_names(&listed), RESIDENT_TOOLS);
-    let templates = peer.call("resources/templates/list", json!({})).await;
-    assert_eq!(templates["resourceTemplates"], json!([]));
     assert!(initialized["capabilities"].get("resources").is_none());
+    // Without the resources capability, listing templates is not a method.
+    let id = peer.request("resources/templates/list", json!({})).await;
+    let templates = peer.receive().await;
+    assert_eq!(templates["id"], id, "{templates}");
+    assert_eq!(templates["error"]["code"], -32601, "{templates}");
 
     for (name, arguments) in [
         (
@@ -2284,7 +2634,7 @@ async fn invalid_catalog_is_rejected_before_mcp_startup() {
         .unwrap();
         let output = timeout(
             DEADLINE,
-            Command::new(due_binary())
+            due_command(root.path())
                 .arg("mcp")
                 .arg("--profiles")
                 .arg(&catalog)
