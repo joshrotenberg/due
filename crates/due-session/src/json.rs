@@ -37,8 +37,13 @@ pub fn iso(time: SystemTime) -> String {
     )
 }
 
-/// The document for a session list or a single session status.
+/// Full session status with transcript paths, as returned by show.
 pub fn status(rows: &[Status]) -> Value {
+    list_status(rows, true)
+}
+
+/// The list document, optionally including each transcript path.
+pub fn list_status(rows: &[Status], files: bool) -> Value {
     let sessions: Vec<Value> = rows
         .iter()
         .map(|row| {
@@ -47,7 +52,6 @@ pub fn status(rows: &[Status]) -> Value {
                 "session_id": row.id,
                 "provider": row.provider.map(|provider| provider.name()),
                 "cwd": row.cwd,
-                "file": file.map(|file| file.path.to_string_lossy()),
                 "origin": row.origin.name(),
                 "state": row.state.name(),
                 "turn": row.turn.map(Turn::name),
@@ -63,6 +67,9 @@ pub fn status(rows: &[Status]) -> Value {
                 "compressed": file.is_some_and(|file| file.compressed),
                 "archived": file.is_some_and(|file| file.archived),
             });
+            if files {
+                session["file"] = json!(file.map(|file| file.path.to_string_lossy()));
+            }
             if let Some(live) = &row.live {
                 session["waiting_for"] = json!(live.waiting_for);
             }

@@ -36,7 +36,7 @@ pub struct SessionArgs {
 #[derive(Debug, Subcommand)]
 enum SessionCommand {
     /// List local Claude Code and Codex sessions
-    #[command(after_long_help = crate::help::session(crate::help::SESSION_LIST, crate::help::SESSION_LIST_OUTPUT))]
+    #[command(after_long_help = crate::help::session_list())]
     List(sessions::ListArgs),
     /// Show the status of one session
     #[command(after_long_help = crate::help::session(crate::help::SESSION_SHOW, crate::help::SESSION_SHOW_OUTPUT))]

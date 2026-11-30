@@ -376,7 +376,20 @@ async fn new_tools_advertise_their_input_schemas() {
             ],
             vec!["provider", "prompt"],
         ),
-        ("session_list", vec!["n", "hours", "here", "all"], vec![]),
+        (
+            "session_list",
+            vec![
+                "n",
+                "hours",
+                "here",
+                "all",
+                "state",
+                "exclude",
+                "files",
+                "prompt_chars",
+            ],
+            vec![],
+        ),
         ("session_show", vec!["id"], vec!["id"]),
         (
             "session_last",
@@ -406,6 +419,37 @@ async fn new_tools_advertise_their_input_schemas() {
             assert!(schema.get("required").is_none(), "{schema}");
         } else {
             assert_eq!(schema["required"], json!(required));
+        }
+        if name == "session_list" {
+            let description = tool["description"].as_str().unwrap();
+            let states = due_session::State::ALL
+                .map(due_session::State::name)
+                .join(" ");
+            for (field, values) in [
+                ("state", states.as_str()),
+                ("turn", "open closed null"),
+                ("holder", "null"),
+                (
+                    "holder.kind",
+                    "pilot tui desktop headless server ? <entrypoint>",
+                ),
+                (
+                    "refusal",
+                    "turn-open not-at-prompt taken exited open-elsewhere null",
+                ),
+            ] {
+                for value in values.split_whitespace() {
+                    assert!(
+                        description.lines().any(|line| {
+                            let mut words = line.split_whitespace();
+                            words.next() == Some(field)
+                                && words.next() == Some(value)
+                                && words.next().is_some()
+                        }),
+                        "missing definition for {field} {value}"
+                    );
+                }
+            }
         }
         if name == "run" {
             assert_eq!(tool["execution"]["taskSupport"], "optional");
@@ -1054,14 +1098,16 @@ async fn session_tools_match_the_cli_and_report_refusals_and_open_turns() {
     let secret = "sk-ant-fake-abcdefghijklmnopqrstuvwxyz";
     let prompt = json!({
         "type": "user", "cwd": cwd, "timestamp": "2026-11-28T10:00:00.000Z",
-        "message": {"content": format!("Handle {secret}.")}
+        "message": {"content": format!("TOKEN={secret}.")}
     });
     let answer = json!({
         "type": "assistant", "cwd": cwd, "timestamp": "2026-11-28T10:00:03.000Z",
         "message": {"id": "m1", "stop_reason": "end_turn", "content": [{"type": "text","text": format!("Done with {secret}.")}]}
     });
+    // The bare key crosses show's 60-unit cut. Its redaction fits exactly.
+    let prefix = "Investigate the failure using this key: ";
     let open_prompt = json!({
-        "type": "user", "cwd": "/other", "message": {"content": "Still working."}
+        "type": "user", "cwd": "/other", "message": {"content": format!("{prefix}{secret}")}
     });
     // Future mtimes keep the reported age stable across the CLI and MCP calls.
     let future = SystemTime::now() + Duration::from_secs(3600);
@@ -1097,6 +1143,7 @@ async fn session_tools_match_the_cli_and_report_refusals_and_open_turns() {
             json!({"id":"aaaa1111"}),
             vec!["show", "aaaa1111"],
         ),
+        ("session_show", json!({"id":open_id}), vec!["show", open_id]),
         (
             "session_last",
             json!({"id":closed_id}),
@@ -1132,15 +1179,13 @@ async fn session_tools_match_the_cli_and_report_refusals_and_open_turns() {
         let actual = peer.tool(tool, input).await;
         let mut expected = cli_session(root, &command, 0).await;
         match tool {
-            "session_list" | "session_show" => {
-                let row = expected["sessions"]
-                    .as_array_mut()
-                    .unwrap()
-                    .iter_mut()
-                    .find(|row| row["session_id"] == closed_id)
-                    .unwrap();
-                assert_eq!(row["last_prompt"], format!("Handle {secret}."));
-                row["last_prompt"] = json!("Handle [redacted:anthropic].");
+            "session_show" => {
+                let preview = &expected["sessions"][0]["last_prompt"];
+                if command[1] == open_id {
+                    assert_eq!(preview, &format!("{prefix}[redacted:anthropic]"));
+                } else {
+                    assert_eq!(preview, "TOKEN=[redacted:anthropic].");
+                }
             }
             "session_wait" => {
                 assert_eq!(expected["text"], format!("Done with {secret}."));
@@ -1156,6 +1201,80 @@ async fn session_tools_match_the_cli_and_report_refusals_and_open_turns() {
             assert_eq!(actual["sessions"].as_array().unwrap().len(), 1);
             assert_eq!(actual["sessions"][0]["session_id"], closed_id);
         }
+    }
+
+    for (input, flags, ids) in [
+        (
+            json!({"state":["at-rest"],"n":1}),
+            vec!["--state", "at-rest", "-n", "1"],
+            vec![closed_id],
+        ),
+        (
+            json!({"state":["working","at-rest"],"exclude":"aaaa"}),
+            vec![
+                "--state",
+                "working",
+                "--state",
+                "at-rest",
+                "--exclude",
+                "aaaa",
+            ],
+            vec![open_id, closed_id],
+        ),
+        (
+            json!({"state":["working","at-rest"],"exclude":open_id,"files":true,"prompt_chars":12}),
+            vec![
+                "--state",
+                "working",
+                "--state",
+                "at-rest",
+                "--exclude",
+                open_id,
+                "--files",
+                "--prompt-chars",
+                "12",
+            ],
+            vec![closed_id],
+        ),
+    ] {
+        let files = input["files"] == true;
+        let actual = peer.tool("session_list", input).await;
+        let mut command = vec!["list"];
+        command.extend(flags);
+        assert_eq!(actual, cli_session(root, &command, 0).await);
+        let rows = actual["sessions"].as_array().unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|row| row["session_id"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ids
+        );
+        for row in rows {
+            if files {
+                assert_eq!(
+                    row["file"],
+                    json!(project.join(format!("{closed_id}.jsonl")))
+                );
+                // The cut falls inside the redaction marker following TOKEN=.
+                assert_eq!(row["last_prompt"], "TOKEN=[redac...");
+            } else {
+                assert!(row.get("file").is_none());
+            }
+        }
+    }
+    for input in [
+        json!({"state":[]}),
+        json!({"state":["busy"]}),
+        json!({"prompt_chars":0}),
+        json!({"prompt_chars":256}),
+    ] {
+        let result = peer
+            .call(
+                "tools/call",
+                json!({"name":"session_list","arguments":input}),
+            )
+            .await;
+        assert_eq!(result["isError"], true, "{input}: {result}");
     }
 
     for id in ["missing-id", "aaaa", secret] {
