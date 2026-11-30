@@ -6,9 +6,10 @@ description: Find earlier work in past Claude Code and Codex sessions on this ma
 # Recall earlier sessions
 
 `due recall` searches the local Claude Code and Codex archives. Command
-results are one JSON document. Recall keeps its own search index and makes no
-model calls. Exit status 0 means success, 1 means an operation failed, and 2
-means an argument error or refusal to use trovador's index directory.
+results default to one JSON document. Recall keeps its own search index and
+makes no model calls. Exit status 0 means success, 1 means an operation
+failed, and 2 means an argument error or refusal to use trovador's index
+directory.
 
 Use `due recall --help` to check the CLI. Use the CLI by default or use
 `recall_find`, `recall_search`, and `recall_sessions` when the host offers them. If neither
@@ -33,10 +34,10 @@ Repeat setup with only the options you want to keep, or use
 Recall caches its index at `~/.cache/due/recall/index.db`, or
 `$XDG_CACHE_HOME/due/recall/index.db` when `XDG_CACHE_HOME` is absolute.
 Set `DUE_RECALL_HOME` to override the cache directory. You can safely
-delete the Recall cache directory. The next `due recall find`, `due recall search`, or
-`due recall index` rebuilds it. The `DUE_RECALL_*` settings take precedence
-over matching `TROVADOR_*` tunables. Recall uses `TROVADOR_HOME` only
-to reject a cache path that points to trovador's home.
+delete the Recall cache directory. The next `due recall find`,
+`due recall search`, or `due recall index` rebuilds it. The `DUE_RECALL_*`
+settings take precedence over matching `TROVADOR_*` tunables. Recall uses
+`TROVADOR_HOME` only to reject a cache path that points to trovador's home.
 
 On an empty cache, the first `due recall find` or `due recall search` builds
 the index before printing its JSON result. The `DUE_RECALL_INDEX_BUDGET_MS` setting defaults
@@ -85,10 +86,11 @@ Find and search return one page of sessions. When the result has `next_offset`, 
 `--offset` with the same other inputs to get the next page. The last page has no
 `next_offset`. An empty later page never proves absence.
 
-The response budget defaults to about 40,000 characters. `--limit` and `--per-session` have
-ceilings. When a page was cut short, `truncated_by` says why and `next_offset` goes on
-from there. `--per-session` defaults to three. `match_count` says how many records
-matched.
+The response budget defaults to about 40,000 characters. Both `--limit` and
+`--per-session` have ceilings. When a page is cut short, `truncated_by` says
+why and `next_offset` continues from there. `--per-session` defaults to three.
+`match_count` gives the number of matching records. Each `match_offsets` entry
+gives the start and exclusive end in UTF-8 bytes of the plain excerpt.
 
 `due recall list` browses sessions newest first, with the same project, provider
 and time filters. Use `next_offset` and `--offset` to page through them.
@@ -103,21 +105,29 @@ at K. The default text limit is 4000 UTF-16 units. Use `--chars 0` for
 uncut text. Add `--types note,tool` to read notes
 and tool calls in the message view through turn K. Check each message's
 turn and increase `-n N` if needed. For any other record type, including
-tool output, reasoning, system, attachment, and compaction records, open
-the transcript at the match's `index`. An unplaced match gives a
-machine-readable `reason`.
+tool output, reasoning, system, attachment, and compaction records, use
+the transcript instructions below. An unplaced match gives a machine-readable
+`reason`.
 
 `DUE_RECALL_FIND_BUDGET_MS` gives find 3000 ms by default for turn placement
 across the page after the index query. If it runs out, remaining matches
 have `reason: budget` and the result includes a note.
 
-Each hit has `matches[].index`. Open the transcript with
-`due recall transcript ID --offset N --limit 20`. Start a few records before
-the index and follow `next_offset` as far as you need. Transcript, text, and
-show accept a full session ID or an unambiguous prefix.
-Find and search can match text deeper in tool output than a transcript shows: a tool record's text is
-cut at a few hundred characters (it ends in `...[truncated]`), so a match deep in a file
-read or test log may not be on the page. Its excerpt is then the evidence; quote that.
+Open a hit with `due recall transcript ID --offset N` or `recall_sessions`
+with `action=transcript` and `offset=N`, using the hit's `matches[].index`
+for N. An explicit offset returns that exact record first, including noise
+marked `noise: true`. Transcript pages otherwise skip omitted attachments,
+output-style reminders, and data-flow records. `skipped_noise` counts the
+projected records skipped on that page. To see surrounding noise too, use
+`--all-records` or MCP `include_noise: true`. For the session's `open_with`,
+`resource`, and recorded `pull_requests`, use `--detail` or MCP `detail: true`
+on search or find. Follow `next_offset` for the next transcript page.
+
+Transcript, text, and show accept a full session ID or an unambiguous prefix.
+Find and search can match text deeper in tool output than a transcript shows.
+A tool record's text is cut at a few hundred characters and ends in
+`...[truncated]`. If a match falls beyond that point, quote the excerpt.
+
 A record of type `omitted` is something known with nothing to read. A record of type
 `unrecognized` has the provider's type in `name` and a shortened copy of the raw JSON
 in `text`. Read it as potentially partial data.

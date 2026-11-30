@@ -58,7 +58,11 @@ fn a_word_deep_in_a_tool_result_is_found_with_an_excerpt_around_it() {
     assert_eq!(r.sessions_matched, 1);
     let m = &r.hits[0].matches[0];
     assert_eq!(m.kind, "tool_result");
-    assert!(m.excerpt.contains(&format!("[{NEEDLE}]")), "{}", m.excerpt);
+    assert!(
+        &m.excerpt[m.match_offsets[0].clone()] == NEEDLE,
+        "{}",
+        m.excerpt
+    );
     assert!(m.excerpt.len() < 400, "an excerpt, not the record");
 }
 

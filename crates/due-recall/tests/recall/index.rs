@@ -296,7 +296,7 @@ fn an_old_build_title_backfill_still_indexes_bytes_appended_after_its_checkpoint
     assert_custom_title_on_both_doors(&ctx, "typed");
     let found = search(&ctx, "continued");
     assert_eq!(found.hits.len(), 1);
-    assert_eq!(found.hits[0].matches[0].excerpt, "[continued] needle");
+    assert_eq!(found.hits[0].matches[0].excerpt, "continued needle");
     assert_eq!(refresh(&ctx).unchanged, 1);
 }
 
@@ -719,7 +719,8 @@ fn a_uuid_and_a_snake_case_name_match_as_written() {
     assert_eq!(r.hits[0].matches[0].index, 0);
     let excerpt = &r.hits[0].matches[0].excerpt;
     assert!(
-        excerpt.contains("[550e8400-e29b-41d4-a716-446655440000]"),
+        &excerpt[r.hits[0].matches[0].match_offsets[0].clone()]
+            == "550e8400-e29b-41d4-a716-446655440000",
         "{excerpt}"
     );
 
@@ -756,7 +757,7 @@ fn every_term_is_required_unless_fts_syntax_says_otherwise() {
 }
 
 #[test]
-fn a_regex_searches_raw_text_and_brackets_the_match() {
+fn a_regex_searches_raw_text_and_locates_the_match() {
     let f = corpus();
     let ctx = f.ctx();
     let r = sessions::search(
@@ -771,7 +772,8 @@ fn a_regex_searches_raw_text_and_brackets_the_match() {
     assert_eq!(r.sessions_matched, 2);
     // Regex results are ordered by recency.
     assert_eq!(r.hits[0].row.session_id, ID_B);
-    assert!(r.hits[0].matches[0].excerpt.contains("[idempotency key]"));
+    let m = &r.hits[0].matches[0];
+    assert_eq!(&m.excerpt[m.match_offsets[0].clone()], "idempotency key");
     let bad = sessions::search(
         &ctx,
         &SearchOpts {
