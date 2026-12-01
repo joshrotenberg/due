@@ -27,8 +27,8 @@ remain valid.
 the file. Explicit CLI execution flags replace file values; omitted flags inherit.
 Provider (`claude` or `codex`) and a non-whitespace prompt must exist after merging,
 or use `--stdin` for the prompt. Optional file fields are `model`, `effort`,
-`access`, `net`, `env`, `cwd`, `timeout`, `schema`, `resume`, `resume_check`,
-`ephemeral`, and `native_args`.
+`access`, `net`, `env_mode`, `env`, `cwd`, `timeout`, `schema`, `resume`,
+`resume_check`, `ephemeral`, and `native_args`.
 
 ```sh
 due run --request - --prompt 'Summarize without changing files.' --output json <<'JSON'
@@ -39,7 +39,9 @@ JSON
 Malformed JSON, unknown/duplicate keys, unsupported versions, and bad JSON types
 fail even if CLI flags would replace them. Semantic checks follow merging: an
 invalid duration string can be replaced with `--timeout 5m`. Provider/prompt may
-be omitted but not null. Nullable optional fields mean absent; model/resume must
+be omitted but not null. This also applies to `env_mode`, which accepts
+`filter` or `allowlist` and requires a merged access mode when supplied.
+Nullable optional fields mean absent; model/resume must
 be nonempty. Effort is low/medium/high; timeout is a positive duration. Due has
 no default timeout; omitting `--timeout` inherits a file value, so remove the
 field or set it null to run without that deadline.

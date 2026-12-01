@@ -57,7 +57,8 @@ result and the start of a trace to your caller's records.
 | `--access read\|edit` | Apply the provider's isolated sandbox policy for this run. Omission inherits the profile, then native defaults. |
 | `--net` | Allow command network and local socket access under `--access` or request `access`, subject to provider sandbox limits. |
 | `--no-net` | Turn off networking granted by the profile. Conflicts with `--net`. |
-| `--env NAME` | Repeat to pass caller variables through the access filter. Requires `--access` or request `access`. |
+| `--env-mode filter\|allowlist` | Override the profile's environment policy. Defaults to `filter`. Requires `--access` or request `access`. |
+| `--env NAME` | Repeat to pass caller variables through the environment policy. Requires `--access` or request `access`. |
 | `--no-env` | Clear the profile's environment pass-through list. Conflicts with `--env`. |
 | `-C, --cwd DIR` | Child working directory, resolved from the caller's cwd. |
 | `--timeout 30s` | Absolute execution limit; supports durations such as `5m`. No default. See [deadlines and monitoring](#deadlines-and-monitoring). |
@@ -211,8 +212,9 @@ Every worker removes calling-session markers such as `CODEX_THREAD_ID` and
 host integration switches such as `CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH`.
 The full list and matching rules are in `crates/due-core/src/environment.rs`.
 
-Under an access mode, the additional filter for secret-looking names ignores
-case. It matches `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `PASSPHRASE`,
+Under an access mode, `filter` is the default environment policy. Its check
+for secret-looking names ignores case. It matches `TOKEN`, `SECRET`,
+`PASSWORD`, `PASSWD`, `PASSPHRASE`,
 `CREDENTIAL`, `COOKIE`, `AUTH_CONFIG`, `WEBHOOK`, `API_KEY`, `APIKEY`,
 `ACCESS_KEY` and `PRIVATE_KEY` anywhere in the name. It also matches
 the suffixes `_KEY`, `_PASS`, `_PWD`, `_AUTH`, `_PAT`, `_DSN` and `_SESSION`,
@@ -226,8 +228,30 @@ a recognized session-redaction pattern or a URL with a password in its userinfo,
 such as `scheme://user:password@host`. URLs with a username alone or a host port
 can pass this check. The policy drops a name or value that is invalid UTF-8. A
 requested name with an invalid UTF-8 value appears under `removed`.
-An ordinary `SSH_AUTH_SOCK` path is kept as a capability. A command can use
-the agent only if the sandbox allows it to connect to the socket.
+In `filter` mode, an ordinary `SSH_AUTH_SOCK` path is kept as a capability
+when networking is off. A command can use the agent only if the sandbox allows
+it to connect to the socket.
+
+Set `--env-mode allowlist` or request `env_mode` to `allowlist` to keep only
+the fixed baseline, selected provider variables, explicit pass-through names,
+and Due-set variables. The baseline covers system, locale, terminal, XDG,
+proxy and TLS trust variables. The locale categories are `LC_ALL`, `LC_CTYPE`,
+`LC_COLLATE`, `LC_MESSAGES`, `LC_MONETARY`, `LC_NUMERIC`, `LC_TIME`,
+`LC_ADDRESS`, `LC_IDENTIFICATION`, `LC_MEASUREMENT`, `LC_NAME`, `LC_PAPER`
+and `LC_TELEPHONE`. Baseline values still undergo the value check. Pass a
+proxy with a password explicitly using `--env NAME`. See the
+[full allowlist](../spec/access.md#allowlist).
+
+Claude keeps `CLAUDE_CONFIG_DIR`. Its cloud routing allowlist covers only
+Bedrock (`CLAUDE_CODE_USE_BEDROCK`, `AWS_REGION`, `AWS_DEFAULT_REGION`,
+`AWS_PROFILE`, `AWS_CONFIG_FILE`) and Vertex (`CLAUDE_CODE_USE_VERTEX`,
+`CLOUD_ML_REGION`, `ANTHROPIC_VERTEX_PROJECT_ID`). Pass other routing names
+and cloud credential variables explicitly with `--env`. Codex keeps
+`CODEX_HOME` and `CODEX_CA_CERTIFICATE`.
+
+An explicit policy selection requires an access mode, and the flag overrides
+the request field. JSON results and dry-run plans report the selected policy
+in `env.mode` and removed names in `env.removed`.
 
 Claude drops the caller's model and effort environment overrides, disables
 background tasks and refuses messages from other Claude sessions.
@@ -235,10 +259,11 @@ background tasks and refuses messages from other Claude sessions.
 Due keeps the selected provider's own sign-in and endpoint variables. Claude
 keeps `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`
 and `ANTHROPIC_BASE_URL`. Codex keeps `OPENAI_API_KEY`, `CODEX_API_KEY`,
-`CODEX_ACCESS_TOKEN` and `OPENAI_BASE_URL`. The selected provider's variables
-skip the value checks. Due filters those variables from the other provider's
-environment by default. These values are available to the provider and can
-be exposed to the commands it runs. The filter covers the launch environment.
+`CODEX_ACCESS_TOKEN` and `OPENAI_BASE_URL`. In `filter` mode, the selected
+provider's variables skip value checks. In `allowlist` mode, a URL password
+requires explicit pass-through even in a provider variable. Due filters these
+variables from the other provider's environment by default. Commands the
+provider runs can see kept values. The filter covers the launch environment.
 A command with `--net` can still read files the sandbox exposes, including
 credentials on disk, and use variables or local services it can access.
 
@@ -264,7 +289,8 @@ For cloud or custom sign-in under an access mode:
   use `--env AWS_BEARER_TOKEN_BEDROCK` for bearer-token sign-in.
 - For Claude on Vertex, enable `CLAUDE_CODE_USE_VERTEX` and configure
   Google Application Default Credentials. An ordinary
-  `GOOGLE_APPLICATION_CREDENTIALS` file path passes the name check.
+  `GOOGLE_APPLICATION_CREDENTIALS` file path passes the name check in
+  `filter` mode. In `allowlist` mode, pass this name explicitly.
   If using an explicit token, pass `--env GOOGLE_OAUTH_ACCESS_TOKEN`.
 - For a Claude gateway that needs custom headers, add
   `--env ANTHROPIC_CUSTOM_HEADERS`.

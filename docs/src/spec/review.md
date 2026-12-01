@@ -59,7 +59,7 @@ specification now states each of them. None has an issue yet.
 | Behavior | Where specified | Status |
 | --- | --- | --- |
 | Pilot increments the worker depth but does not apply the maximum, and `--net` does not exclude `SSH_AUTH_SOCK` there. | [Pilot access](pilot.md#access) | Open |
-| The request schema is stricter than the request reader for `access`. | [Request file](run.md#request-file) | Open |
+| The request schema is stricter than the request reader for `access` and `env_mode`. | [Request file](run.md#request-file) | Open |
 | The Recall MCP tools ignore unknown input fields. Every other tool rejects them. | [MCP tools](surfaces.md#mcp-tools) | Open |
 | A stale journal cursor is an error over MCP and a flag over RPC. | [Journal](workers.md#journal) | Open |
 | Resident Codex verification accepts a policy report that omits network access, the `/tmp` exclusion or the writable roots. | [Workers access](workers.md#access) | Open |

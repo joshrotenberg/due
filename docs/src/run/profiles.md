@@ -38,6 +38,7 @@ are examples. There is no profile search path, inheritance chain, or config stor
 | `effort` | `low`, `medium`, `high`, or null. |
 | `access` | `read` or `edit`, for `due run` only. Remove the field from the profile to clear it. |
 | `net` | Boolean, default false. True enables networking and requires a merged access mode. |
+| `env_mode` | `filter` (default) or `allowlist`, for `due run` only. An explicit value requires a merged access mode. `--env-mode` overrides it. |
 | `env` | Array of caller variable names to pass through, default empty. Requires a merged access mode. Repeated `--env NAME` replaces the entire list. |
 | `cwd` | Working directory string or null; defaults to the caller's directory. |
 | `timeout` | Positive duration string such as `30s` or `5m`, or null for no deadline. Omitting `--timeout` inherits it. |
@@ -74,8 +75,8 @@ Due does not silently discard options.
 
 Repeated `--env NAME` flags replace the entire `env` list. Use `--no-env` to
 clear it for one run. The two options conflict. With neither option, the run
-inherits the profile's list. To clear a profile's access mode, omit its
-`access` field.
+inherits the profile's list. To use native access defaults, omit `access`
+and `env_mode` from the profile and clear any pass-through or network grants.
 
 `--prompt` or `--stdin` replaces the profile prompt. `--editor` uses it as
 the initial text. `--request -` reads all stdin as JSON and can be combined

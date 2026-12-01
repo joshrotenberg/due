@@ -86,6 +86,11 @@ impl OpenInput {
         if profile.net {
             return Err("request profile contains net, which is supported only by due run".into());
         }
+        if profile.env_mode.is_some() {
+            return Err(
+                "request profile contains env_mode, which is supported only by due run".into(),
+            );
+        }
         if !profile.env.is_empty() {
             return Err("request profile contains env, which is supported only by due run".into());
         }

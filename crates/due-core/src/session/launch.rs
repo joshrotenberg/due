@@ -57,7 +57,13 @@ impl Launch {
                 },
             ),
         };
-        let child = access::child_env(provider, parent, &[], access::EnvMode::Run, child_depth);
+        let child = access::child_env(
+            provider,
+            parent,
+            &[],
+            access::ChildEnvMode::Run(crate::types::EnvMode::Filter),
+            child_depth,
+        );
         Ok(Self {
             args,
             vars: Some(child.vars),

@@ -323,6 +323,7 @@ PROFILES AND RESUME:
 
   Explicit execution flags override profile values. Omitted flags inherit.
   --net enables networking and --no-net turns it off. They conflict.
+  --env-mode overrides the profile's environment policy.
   Repeat --env NAME to replace the profile's pass-through list. --no-env
   clears the list and conflicts with --env.
   --no-ephemeral overrides profile true. Native options after -- replace the
@@ -352,14 +353,18 @@ ACCESS:
   Supply required context in the prompt. The child skips caller settings,
   hooks, plugins, configured MCP servers, memory and project instruction
   files. Codex still loads ~/.codex/AGENTS.md and can list standalone user
-  skills. Due filters calling-session markers and secret-looking names and
-  values. The selected provider's sign-in and endpoint variables skip value
-  checks and can be exposed to commands. Repeat --env NAME to pass variables
-  through. This requires --access or request access. JSON output reports
-  removed, passed and missing names. Text execution warns before launch for
-  requested names that were not set.
+  skills. Due removes calling-session markers. The default environment policy,
+  filter, removes secret-looking names and values. With --env-mode allowlist,
+  Due keeps a fixed system baseline, selected provider variables and explicitly
+  passed names. Baseline values still undergo secret checks. The selected
+  provider's sign-in and endpoint variables skip value checks in filter mode.
+  Allowlist mode checks those variables for URL passwords. Repeat --env NAME
+  to pass caller variables through.
+  Both options require --access or request access. JSON output reports the
+  policy and removed, passed and missing names. Text execution warns before
+  launch for requested names that were not set.
 
-  Either mode rejects these native options, including attached values:
+  Both access modes reject these native options and their attached values.
     Claude  --permission-mode, --permission-prompts, --settings,
             --setting-sources,
             --tools, --allowedTools, --allowed-tools, --disallowedTools,
