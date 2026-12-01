@@ -28,7 +28,43 @@ non-whitespace prompt through the request or CLI flags.
 The [request schema](../generated/schemas/request.md) describes the profile's
 structural shape; `due schema request` exports the installed version offline.
 The [full request](https://github.com/joshrotenberg/due/blob/main/examples/run-request.json) and [profile](https://github.com/joshrotenberg/due/blob/main/examples/profile.json)
-are examples. There is no profile search path, inheritance chain, or config store.
+are examples.
+
+## Named profiles
+
+Save the same JSON as `review.json` in the profile directory to run the
+following commands.
+
+```sh
+due run --list-profiles
+due run --profile review --stdin --dry-run --output json < task.txt
+```
+
+Due selects one directory using the first applicable source below.
+
+1. `DUE_PROFILES_DIR`, when set. Its value must be an absolute path.
+2. `$XDG_CONFIG_HOME/due/profiles`, when `XDG_CONFIG_HOME` is set. Its value
+   must be an absolute path.
+3. `$HOME/.config/due/profiles`.
+
+A relative or empty value for either override fails with `invalid_input`.
+A missing profile fails with `invalid_input` (exit 2) and reports the attempted
+filename and up to 20 available names from the selected directory.
+
+Names have 1 to 64 ASCII letters, digits, underscores or hyphens. Use the name
+without the `.json` extension. `--profile` conflicts with `--request` and uses
+the same schema, merge rules and validation. Relative `cwd` and `schema`
+paths resolve from the caller's directory.
+
+`--list-profiles` prints the directory followed by sorted names, one per line.
+With `--output json` it prints an object such as
+`{"dir":"/home/me/.config/due/profiles","profiles":["review"]}`. A missing or
+empty directory produces an empty list. Listing starts no provider.
+
+A named profile appears as `invocation.profile` in the JSON dry-run plan,
+`profile: NAME` in the text plan, and `profile` on the `run_started` trace
+record. For execution results, see `provenance.requested` for the resolved model
+and effort.
 
 | Field | Accepted final value or default |
 | --- | --- |

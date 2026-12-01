@@ -12,6 +12,8 @@ use tempfile::TempDir;
 
 #[path = "request/editor.rs"]
 mod editor;
+#[path = "request/profiles.rs"]
+mod profiles;
 
 struct Fixture {
     root: TempDir,

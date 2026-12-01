@@ -8,6 +8,7 @@ mod mcp;
 #[cfg(feature = "pilot")]
 mod pilot;
 mod plugin;
+mod profiles;
 #[cfg(feature = "recall")]
 mod recall;
 #[cfg(all(unix, feature = "mcp-stdio"))]
@@ -63,6 +64,9 @@ async fn main() -> ExitCode {
 }
 
 async fn run_command(mut input: RunCommand) -> ExitCode {
+    if input.list_profiles {
+        return list_profiles(input.output);
+    }
     let mut start = Instant::now();
     let reservation = input
         .result_file
@@ -234,12 +238,11 @@ async fn run_command(mut input: RunCommand) -> ExitCode {
         .with_schema_requested(run.schema.is_some());
     result.duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
     result.run_id = progress.run_id().map(str::to_owned);
-    if let Some(env) = result
-        .invocation
-        .as_ref()
-        .and_then(|plan| plan.env.as_ref())
-    {
-        progress.environment_warnings(env, false);
+    if let Some(plan) = &mut result.invocation {
+        plan.profile = run.profile;
+        if let Some(env) = &plan.env {
+            progress.environment_warnings(env, false);
+        }
     }
     progress.finished(&result);
     if let Some(guard) = guard {
@@ -260,6 +263,56 @@ async fn run_command(mut input: RunCommand) -> ExitCode {
         file.save(editor_json);
     }
     exit
+}
+
+fn list_profiles(format: Output) -> ExitCode {
+    let listing = profiles::directory().and_then(|dir| {
+        let names = profiles::list(&dir).map_err(|error| {
+            RunError::invalid(format!(
+                "cannot list profiles in {}: {error}",
+                dir.display()
+            ))
+        })?;
+        Ok((dir, names))
+    });
+    let (dir, names) = match listing {
+        Ok(listing) => listing,
+        Err(error) => {
+            let output = RunOutput {
+                format,
+                reservation: None,
+                correlation_id: None,
+                trace_json: false,
+            };
+            return finish_output(&output, &mut RunResult::rejected(error), true);
+        }
+    };
+    let write_listing = || -> io::Result<()> {
+        let mut stdout = io::stdout().lock();
+        match format {
+            Output::Text => {
+                writeln!(stdout, "{}", dir.display())?;
+                for name in names {
+                    writeln!(stdout, "{name}")?;
+                }
+            }
+            Output::Json => {
+                let listing = serde_json::json!({"dir": dir.to_string_lossy(), "profiles": names});
+                serde_json::to_writer(&mut stdout, &listing)?;
+                writeln!(stdout)?;
+            }
+        }
+        stdout.flush()
+    };
+    match write_listing() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            if error.kind() != io::ErrorKind::BrokenPipe {
+                editor::write_stderr_notice(format!("due: failed to write output: {error}"));
+            }
+            ExitCode::from(1)
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -410,6 +463,9 @@ fn render(
         Output::Text => {
             if let Some(invocation) = &result.invocation {
                 writeln!(stdout, "cwd: {}", invocation.cwd.display())?;
+                if let Some(profile) = &invocation.profile {
+                    writeln!(stdout, "profile: {profile}")?;
+                }
                 if let Some(access) = result.access {
                     writeln!(stdout, "access: {}", access.as_str())?;
                 }

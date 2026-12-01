@@ -29,6 +29,8 @@ line.
 | Ephemeral | `--ephemeral`, `--no-ephemeral` | `ephemeral` | boolean | `false` |
 | Native arguments | tokens after `--`, `--clear-native-args` | `native_args` | array of strings | empty |
 | Request file | `--request FILE\|-` | none | path | none |
+| Named profile | `--profile NAME` | none | name | none |
+| List profiles | `--list-profiles` | none | flag | off |
 | Resume check | `--resume-check enforce\|require\|skip`, `--no-resume-check` | `resume_check` | string | `enforce` |
 | Output format | `--output text\|json` | none | choice | `text` |
 | Result file | `--result-file PATH` | none | path | none |
@@ -55,9 +57,10 @@ The following rules are checked while parsing arguments. A violation is a
 usage error: the message goes to stderr, nothing goes to stdout, and the exit
 code is 2, in both output formats.
 
-- `--provider` is required unless `--request` is present.
-- One of `--prompt`, `--stdin` or `--editor` is required unless `--request` is
-  present. At most one of the three may be given.
+- `--provider` and one prompt source are required unless `--request`,
+  `--profile` or `--list-profiles` is present. At most one of `--prompt`,
+  `--stdin` and `--editor` may be given.
+- `--request`, `--profile` and `--list-profiles` are mutually exclusive.
 - `--resume` conflicts with `--ephemeral`. `--ephemeral` conflicts with
   `--no-ephemeral`.
 - `--no-resume-check` is shorthand for `--resume-check skip` and conflicts
@@ -102,6 +105,27 @@ Relative `cwd` and `schema` paths in a request file resolve from the caller's
 working directory, not from the directory of the file.
 
 `due schema request` MUST print a JSON Schema for this document.
+
+### Named profiles and discovery
+
+`--profile NAME` reads `NAME.json` from the selected profile directory and
+then applies the request file schema, merging and validation rules. The
+directory is the first of `DUE_PROFILES_DIR`, `$XDG_CONFIG_HOME/due/profiles`
+or `$HOME/.config/due/profiles` with its base variable set.
+`DUE_PROFILES_DIR` and `XDG_CONFIG_HOME`, when selected, MUST be absolute.
+Names MUST match `[A-Za-z0-9_-]{1,64}`. Relative `cwd` and `schema` paths
+resolve from the caller's directory.
+
+Invalid names, invalid directory configuration and missing profiles MUST
+report `invalid_input` with exit 2. A missing profile message names the
+attempted file and reports up to 20 available names in sorted order when the
+directory can be listed.
+
+`--list-profiles` runs no provider. It lists regular files (including
+symlinks to regular files) with valid names and the `.json` extension, sorted
+by name and shown without the extension. A missing directory is an empty list.
+Text output gives the directory first, then one name per line. JSON output
+is `{"dir": "...", "profiles": [...]}`.
 
 The printed schema specifies allowed values for `access` and `env_mode`.
 Overriding an unknown string in either field can produce a valid merged run
@@ -373,6 +397,7 @@ authentication, model support or effective provider permissions.
 - The resume check runs and can refuse the plan.
 
 The result has `status: "planned"`, exit code 0, and an `invocation` object.
+If `--profile` was supplied, `invocation.profile` contains the name.
 See [results](results.md#result-envelope) for the JSON fields. Prompt text is
 omitted. Native option values and an inline Claude schema are shown as given.
 When Claude deny rules were imported, the `--settings` value in the plan is
@@ -383,6 +408,7 @@ Text output for a plan consists of these lines on stdout, in order:
 | Line | When |
 | --- | --- |
 | `cwd: PATH` | Always. |
+| `profile: NAME` | A named profile was used. |
 | `access: read\|edit` | Access set. |
 | `net: true` | Net on. |
 | The network note | The provider has one. See [networking](access.md#networking). |

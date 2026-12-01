@@ -50,8 +50,9 @@ on the idle session for another turn or `release_session` when finished.
 
 When the tools are unavailable, run
 `due run --provider codex --access read --cwd . -p 'Summarize README.md' --output json`.
-Select the assignment's provider and access. Use `--resume ID` for a saved
-follow-up. Check the exit code, result status and actual effects even after
+Select the assignment's provider and access, and size its model and effort to
+the work. A tier can be a named profile, such as `--profile review`, that
+supplies those defaults. Use `--resume ID` for a saved follow-up. Check the exit code, result status and actual effects even after
 failure or timeout. If an earlier call may have started the work, resolve its
 outcome before retrying.
 

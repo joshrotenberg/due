@@ -56,6 +56,10 @@ fn env_names<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, 
 }
 
 fn read_request(input: &RunCommand) -> Result<Request, RunError> {
+    if let Some(name) = &input.profile {
+        let (path, source) = crate::profiles::read(name)?;
+        return decode_from(&source, &format!("profile file {}", path.display()));
+    }
     let Some(path) = &input.request else {
         return Ok(Request::default());
     };
@@ -77,8 +81,12 @@ fn read_request(input: &RunCommand) -> Result<Request, RunError> {
 
 /// Parse the existing versioned profile before any caller-specific overlay.
 pub(crate) fn decode(source: &str) -> Result<Request, RunError> {
+    decode_from(source, "--request")
+}
+
+fn decode_from(source: &str, label: &str) -> Result<Request, RunError> {
     let request: Request = serde_json::from_str(source)
-        .map_err(|error| RunError::invalid(format!("invalid --request JSON: {error}")))?;
+        .map_err(|error| RunError::invalid(format!("invalid {label} JSON: {error}")))?;
     if request.schema_version != 1 {
         return Err(RunError::invalid(format!(
             "unsupported request schema_version {}; expected 1",
@@ -206,6 +214,7 @@ pub fn resolve(
         input.native_args
     };
     Ok(RunArgs {
+        profile: input.profile,
         provider,
         prompt,
         model,

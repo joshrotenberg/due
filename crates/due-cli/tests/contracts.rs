@@ -357,6 +357,11 @@ fn actual_success_failure_and_trace_records_match_exported_contracts() {
             fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
             let answer_schema = dir.path().join("answer.json");
             fs::write(&answer_schema, "true").unwrap();
+            fs::write(
+                dir.path().join("schema-check.json"),
+                json!({"schema_version": 1, "provider": provider}).to_string(),
+            )
+            .unwrap();
             let output = Command::new(env!("CARGO_BIN_EXE_due"))
                 .env_clear()
                 .env(
@@ -367,11 +372,13 @@ fn actual_success_failure_and_trace_records_match_exported_contracts() {
                 .env("PATH", "/usr/bin:/bin")
                 .env("TMPDIR", dir.path())
                 .env("HOME", dir.path())
+                .env("XDG_CONFIG_HOME", dir.path())
+                .env("DUE_PROFILES_DIR", dir.path())
                 .env("FIXTURE_TOKEN", "synthetic")
                 .args([
                     "run",
-                    "--provider",
-                    provider,
+                    "--profile",
+                    "schema-check",
                     "--prompt",
                     "hello",
                     "--output",
@@ -410,9 +417,13 @@ fn actual_success_failure_and_trace_records_match_exported_contracts() {
                 assert!(matches(&trace_schema, &record, &trace_schema), "{record}");
                 if record["event"] == "run_started" {
                     assert_eq!(record["correlation_id"], "schema-check");
+                    assert_eq!(record["profile"], "schema-check");
                 } else {
                     let mut misplaced = record.clone();
                     misplaced["correlation_id"] = json!("schema-check");
+                    assert!(!matches(&trace_schema, &misplaced, &trace_schema));
+                    let mut misplaced = record.clone();
+                    misplaced["profile"] = json!("schema-check");
                     assert!(!matches(&trace_schema, &misplaced, &trace_schema));
                 }
                 let mut leaked = record;
@@ -583,6 +594,8 @@ fn request_access_and_planned_environment_have_version_one_schemas() {
     let result = exported("result");
     let schema = &result["properties"]["invocation"];
     let mut invocation = json!({"args":[], "binary":"claude", "cwd":"/", "stdin_bytes":2});
+    assert!(matches(schema, &invocation, &result));
+    invocation["profile"] = json!("review_FAST-1");
     assert!(matches(schema, &invocation, &result));
     invocation["env"] =
         json!({"set":{"CLAUDE_CODE_DISABLE_AUTO_MEMORY":"1"}, "removed":["CLAUDECODE"]});
