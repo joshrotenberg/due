@@ -16,8 +16,8 @@ and [Pilot](pilot.md#access) state where they differ.
 | `read` | `--access read`, request `access: "read"` | File reads and sandboxed commands, with no file changes in the working directory. |
 | `edit` | `--access edit`, request `access: "edit"` | As `read`, plus changes inside the working directory. |
 
-`net` and pass-through names are valid only with `read` or `edit`. Either one
-without an access mode is invalid input.
+`net`, an explicit `env_mode`, and pass-through names are valid only with
+`read` or `edit`.
 
 These are requests to the provider. What Due can confirm about them is in
 [requested, verified and unknown](#requested-verified-and-unknown). A result
@@ -104,8 +104,9 @@ Without an access mode the worker inherits every other variable unchanged.
 
 ### Filtered environment
 
-With `read` or `edit` the worker starts from an empty environment. Each
-variable of Due's own environment is considered once, in this order:
+With `read` or `edit` the worker starts from an empty environment. The
+default policy is `filter`. For either policy, each variable of Due's own
+environment is considered once, in this order:
 
 | Step | Condition | Outcome |
 | --- | --- | --- |
@@ -118,8 +119,9 @@ variable of Due's own environment is considered once, in this order:
 | 7 | The name is a requested pass-through name. | Kept and reported as passed. |
 | 8 | The name is a [provider variable](#provider-variables) of the selected provider. | Kept. |
 | 9 | The name is a provider variable of the other provider. | Removed. |
-| 10 | The name is [secret-looking](#secret-looking-names), or the value fails the [value check](#value-check). | Removed. |
-| 11 | Otherwise. | Kept. |
+| 10 | In `filter`, the name is [secret-looking](#secret-looking-names). In `allowlist`, the name is outside the [allowlist](#allowlist). | Removed. |
+| 11 | The value fails the [value check](#value-check). | Removed. |
+| 12 | Otherwise. | Kept. |
 
 Variables Due sets for the worker:
 
@@ -139,6 +141,23 @@ Variables Due sets for the worker:
 
 The selected provider's variables skip the name and value checks. They are
 available to the provider and can be exposed to the commands it runs.
+
+### Allowlist
+
+`--env-mode allowlist` or request `env_mode: "allowlist"` admits this baseline
+and the selected provider's extra names at step 10. Step 11 still checks their
+values. Use explicit pass-through for a proxy URL that contains a password
+or for Claude's cloud credential variables.
+
+| Group | Names |
+| --- | --- |
+| System | `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `TZ` |
+| Locale and terminal | `LANG`, `LANGUAGE`, names starting with `LC_`, `TERM`, `COLORTERM` |
+| XDG directories | `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR` |
+| Proxies | `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` and their lowercase forms |
+| TLS trust | `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS` |
+| Claude | `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `AWS_REGION`, `AWS_PROFILE`, `CLOUD_ML_REGION`, `ANTHROPIC_VERTEX_PROJECT_ID` |
+| Codex | `CODEX_HOME` |
 
 ### Secret-looking names
 
@@ -167,7 +186,8 @@ holds:
 
 ### Pass-through names
 
-`--env NAME` or request `env` restores a variable that step 10 would remove.
+`--env NAME` or request `env` can restore a variable removed by either policy
+in steps 9 through 11.
 Names are checked in two stages.
 
 Name checks, applied to a request file's list when it is read and to the
@@ -192,6 +212,7 @@ reported except for the variables Due sets.
 
 | Key | Content |
 | --- | --- |
+| `mode` | `filter` or `allowlist` for a run under an access mode. Omitted under inherited access. |
 | `set` | Map of names Due sets to their values. |
 | `removed` | Sorted names removed from the worker's environment. |
 | `passed` | Sorted requested names that were present and kept. Omitted when empty. |
@@ -202,8 +223,8 @@ Without an access mode, `set` holds `DUE_WORKER_DEPTH` and `removed` lists the
 markers that were present.
 
 A `cloud_auth` entry is produced for Claude when a routing switch is on and
-the filter removed credentials that route can use. A switch is on when its
-value, trimmed and lowercased, is `1`, `true`, `yes` or `on`. Each entry has
+the environment policy removed credentials that route can use. A switch is
+on when its value, trimmed and lowercased, is `1`, `true`, `yes` or `on`. Each entry has
 `switch` and `pass`, the removed names to pass explicitly.
 
 | Switch | Credential names |

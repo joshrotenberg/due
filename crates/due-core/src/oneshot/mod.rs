@@ -14,6 +14,7 @@ pub use crate::access::{
     interactive_env, interactive_env_with, validate_env_names,
 };
 pub use crate::deny::managed_settings_path;
+pub use crate::types::EnvMode;
 use crate::{access, deny, provenance, require_utf8_path};
 pub use observer::{ActivityKind, ActivityStatus, RunObserver};
 pub use resume::ResumeCheck;
@@ -78,6 +79,8 @@ pub struct RunOptions {
     pub managed_settings: Option<PathBuf>,
     /// Caller environment variable names to pass through when using an access policy.
     pub env: Vec<String>,
+    /// Environment inheritance policy when using an access policy. Defaults to filtering.
+    pub env_mode: EnvMode,
     /// Working directory. None uses the caller's current directory.
     pub cwd: Option<PathBuf>,
     /// Optional provider execution budget. It must be positive and fit the monotonic clock.
@@ -109,6 +112,7 @@ impl RunOptions {
             net: false,
             managed_settings: managed_settings_path(),
             env: Vec::new(),
+            env_mode: EnvMode::default(),
             cwd: None,
             timeout: None,
             schema: None,
@@ -126,8 +130,13 @@ impl RunOptions {
         policy::native_args(self)
     }
 
-    /// Return an error if the requested environment pass-through is invalid.
+    /// Return an error if the requested environment policy or pass-through is invalid.
     pub fn validate_env(&self) -> Result<(), RunError> {
+        if self.access.is_none() && self.env_mode == EnvMode::Allowlist {
+            return Err(RunError::invalid(
+                "the environment allowlist requires an access mode",
+            ));
+        }
         validate_env_names(&self.env)?;
         if self.net {
             access::validate_net_env_names(&self.env)?;
@@ -229,18 +238,19 @@ impl Context {
             } else {
                 deny::DenyRules::default()
             };
-            let mode = if run.net {
-                access::EnvMode::RunWithNet
+            let launch = if run.net {
+                access::ChildEnvMode::RunWithNet(run.env_mode)
             } else {
-                access::EnvMode::Run
+                access::ChildEnvMode::Run(run.env_mode)
             };
-            let child = access::child_env(
+            let mut child = access::child_env(
                 run.provider,
                 parent.iter().cloned(),
                 &run.env,
-                mode,
+                launch,
                 depth.child(),
             );
+            child.changes.mode = Some(run.env_mode);
             (Some(child.vars), child.changes, denies)
         } else {
             let changes = access::inherited_env(parent.iter().cloned(), depth.child());
@@ -434,6 +444,20 @@ where
 mod tests {
     use super::*;
     use crate::result::Status;
+
+    #[test]
+    fn validate_env_requires_an_access_mode_for_the_allowlist() {
+        let mut options = RunOptions::new(Provider::Codex);
+        assert_eq!(options.env_mode, EnvMode::Filter);
+        options.validate_env().unwrap();
+        options.env_mode = EnvMode::Allowlist;
+        assert_eq!(
+            options.validate_env().unwrap_err().kind,
+            ErrorKind::InvalidInput
+        );
+        options.access = Some(Access::Read);
+        options.validate_env().unwrap();
+    }
 
     #[test]
     fn validate_net_requires_an_access_mode_only_when_enabled() {

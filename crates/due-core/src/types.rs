@@ -111,6 +111,31 @@ impl fmt::Display for Access {
     }
 }
 
+/// Environment inheritance policy for a one-shot run with sandboxed access.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EnvMode {
+    /// Remove secret-looking names and values.
+    #[default]
+    Filter,
+    /// Keep a fixed baseline and selected provider variables.
+    Allowlist,
+}
+
+impl FromStr for EnvMode {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "filter" => Ok(Self::Filter),
+            "allowlist" => Ok(Self::Allowlist),
+            _ => Err(format!(
+                "invalid environment mode {value:?}, expected filter or allowlist"
+            )),
+        }
+    }
+}
+
 /// Shared requested effort; native support depends on provider and model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

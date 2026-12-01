@@ -61,7 +61,7 @@ fn child_environment_filters_session_names_and_preserves_provider_inputs() {
                 .chain(["CLAUDE_CODE_DISABLE_AUTO_MEMORY"])
                 .map(|key| (key.into(), "original".into())),
             &[],
-            EnvMode::Run,
+            ChildEnvMode::Run(EnvMode::Filter),
             1,
         );
         let mut removed = markers.to_vec();
@@ -105,7 +105,7 @@ fn child_environment_drops_non_utf8_entries() {
             ("BAD_VALUE".into(), invalid),
         ],
         &["BAD_VALUE".into()],
-        EnvMode::Run,
+        ChildEnvMode::Run(EnvMode::Filter),
         1,
     );
     assert_eq!(
@@ -175,7 +175,12 @@ fn userinfo_passwords_and_recognized_values_are_filtered_even_for_exempt_names()
         r#"proxy="https://test:abc%40123@proxy.invalid:8080""#,
     ] {
         assert!(url_has_password(value));
-        assert!(filtered(Provider::Codex, "SECRET_PATH", value));
+        assert!(filtered(
+            Provider::Codex,
+            "SECRET_PATH",
+            value,
+            EnvMode::Filter
+        ));
     }
     for value in [
         "https://test@host.invalid",
@@ -185,18 +190,176 @@ fn userinfo_passwords_and_recognized_values_are_filtered_even_for_exempt_names()
         "https://test:@host.invalid",
     ] {
         assert!(!url_has_password(value));
-        assert!(!filtered(Provider::Codex, "SECRET_FILE", value));
+        assert!(!filtered(
+            Provider::Codex,
+            "SECRET_FILE",
+            value,
+            EnvMode::Filter
+        ));
     }
     assert!(filtered(
         Provider::Codex,
         "GOOGLE_APPLICATION_CREDENTIALS",
         "sk-abcdefghijklmnopqrstuvwxyz",
+        EnvMode::Filter,
     ));
     assert!(!filtered(
         Provider::Codex,
         "OPENAI_BASE_URL",
         "https://test:opaque@proxy.invalid:8080",
+        EnvMode::Filter,
     ));
+}
+
+#[test]
+fn allowlist_keeps_baseline_names_and_checks_their_values() {
+    let baseline = [
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "TMPDIR",
+        "TZ",
+        "LANG",
+        "LANGUAGE",
+        "LC_CTYPE",
+        "LC_MESSAGES",
+        "TERM",
+        "COLORTERM",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_RUNTIME_DIR",
+        "HTTP_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+    ];
+    let parent = || {
+        baseline
+            .into_iter()
+            .map(|name| (name, "fixture"))
+            .chain([
+                ("CUSTOM_SETTING", "ordinary"),
+                ("CODEX_THREAD_ID", "caller"),
+                ("SOME_SECRET_FILE", "/fixture/secret"),
+                ("LCUSTOM", "ordinary"),
+                ("HTTPS_PROXY", "https://test:opaque@proxy.invalid:8080"),
+                ("NODE_EXTRA_CA_CERTS", "sk-abcdefghijklmnopqrstuvwxyz"),
+                ("DUE_WORKER_DEPTH", "42"),
+            ])
+            .map(|(name, value)| (name.into(), value.into()))
+    };
+    let launch = ChildEnvMode::Run(EnvMode::Allowlist);
+    let env = child_env(Provider::Codex, parent(), &[], launch, 1);
+    for name in baseline {
+        assert_eq!(env.vars[name], "fixture");
+    }
+    assert_eq!(env.vars[WORKER_DEPTH], "1");
+    assert_eq!(
+        env.changes.removed,
+        [
+            "CODEX_THREAD_ID",
+            "CUSTOM_SETTING",
+            "HTTPS_PROXY",
+            "LCUSTOM",
+            "NODE_EXTRA_CA_CERTS",
+            "SOME_SECRET_FILE",
+        ]
+    );
+    assert!(
+        env.changes
+            .removed
+            .iter()
+            .all(|name| !env.vars.contains_key(name))
+    );
+
+    let env = child_env(
+        Provider::Codex,
+        parent(),
+        &["CUSTOM_SETTING".into(), "HTTPS_PROXY".into()],
+        launch,
+        1,
+    );
+    assert_eq!(env.changes.passed, ["CUSTOM_SETTING", "HTTPS_PROXY"]);
+    assert_eq!(env.vars["CUSTOM_SETTING"], "ordinary");
+    assert_eq!(
+        env.vars["HTTPS_PROXY"],
+        "https://test:opaque@proxy.invalid:8080"
+    );
+}
+
+#[test]
+fn allowlist_keeps_only_the_selected_providers_settings_and_hints_at_cloud_credentials() {
+    let claude = [
+        ("ANTHROPIC_API_KEY", "sk-abcdefghijklmnopqrstuvwxyz"),
+        ("ANTHROPIC_AUTH_TOKEN", "fixture"),
+        ("ANTHROPIC_BASE_URL", "https://test:opaque@gateway.invalid"),
+        ("CLAUDE_CODE_OAUTH_TOKEN", "fixture"),
+        ("CLAUDE_CONFIG_DIR", "/fixture/claude"),
+        ("CLAUDE_CODE_USE_BEDROCK", "1"),
+        ("CLAUDE_CODE_USE_VERTEX", "yes"),
+        ("AWS_REGION", "us-east-1"),
+        ("AWS_PROFILE", "fixture"),
+        ("CLOUD_ML_REGION", "us-central1"),
+        ("ANTHROPIC_VERTEX_PROJECT_ID", "fixture"),
+    ];
+    let codex = [
+        ("OPENAI_API_KEY", "sk-abcdefghijklmnopqrstuvwxyz"),
+        ("CODEX_API_KEY", "fixture"),
+        ("CODEX_ACCESS_TOKEN", "fixture"),
+        ("OPENAI_BASE_URL", "https://test:opaque@gateway.invalid"),
+        ("CODEX_HOME", "/fixture/codex"),
+    ];
+    for (provider, kept, excluded) in [
+        (Provider::Claude, &claude[..], &codex[..]),
+        (Provider::Codex, &codex[..], &claude[..]),
+    ] {
+        let env = child_env(
+            provider,
+            kept.iter()
+                .chain(excluded)
+                .copied()
+                .chain([
+                    ("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "/fixture"),
+                    ("GOOGLE_APPLICATION_CREDENTIALS", "/fixture/adc.json"),
+                ])
+                .map(|(name, value)| (name.into(), value.into())),
+            &[],
+            ChildEnvMode::Run(EnvMode::Allowlist),
+            1,
+        );
+        for &(name, value) in kept {
+            assert_eq!(env.vars[name], value);
+        }
+        for &(name, _) in excluded {
+            assert!(!env.vars.contains_key(name));
+        }
+        for name in [
+            "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+        ] {
+            assert!(!env.vars.contains_key(name));
+            assert!(env.changes.removed.iter().any(|removed| removed == name));
+        }
+        if provider == Provider::Claude {
+            let hints = &env.changes.cloud_auth;
+            assert_eq!(hints.len(), 2);
+            assert_eq!(hints[0].switch, "CLAUDE_CODE_USE_BEDROCK");
+            assert_eq!(hints[0].pass, ["AWS_CONTAINER_CREDENTIALS_RELATIVE_URI"]);
+            assert_eq!(hints[1].switch, "CLAUDE_CODE_USE_VERTEX");
+            assert_eq!(hints[1].pass, ["GOOGLE_APPLICATION_CREDENTIALS"]);
+        } else {
+            assert!(env.changes.cloud_auth.is_empty());
+        }
+    }
 }
 
 #[test]
@@ -216,7 +379,13 @@ fn cloud_hints_list_only_removed_credentials_for_enabled_claude_routes() {
         .map(|(name, value)| (name.into(), value.into()))
     };
     let names = ["AWS_SECRET_ACCESS_KEY".into()];
-    let env = child_env(Provider::Claude, parent(), &names, EnvMode::Run, 1);
+    let env = child_env(
+        Provider::Claude,
+        parent(),
+        &names,
+        ChildEnvMode::Run(EnvMode::Filter),
+        1,
+    );
     let hints = &env.changes.cloud_auth;
     assert_eq!(hints.len(), 2);
     assert_eq!(hints[0].switch, "CLAUDE_CODE_USE_BEDROCK");
@@ -232,20 +401,32 @@ fn cloud_hints_list_only_removed_credentials_for_enabled_claude_routes() {
     assert_eq!(hints[1].pass, ["GOOGLE_OAUTH_ACCESS_TOKEN"]);
     assert!(env.vars.contains_key("GOOGLE_APPLICATION_CREDENTIALS"));
     assert!(
-        child_env(Provider::Codex, parent(), &[], EnvMode::Run, 1)
-            .changes
-            .cloud_auth
-            .is_empty()
+        child_env(
+            Provider::Codex,
+            parent(),
+            &[],
+            ChildEnvMode::Run(EnvMode::Filter),
+            1
+        )
+        .changes
+        .cloud_auth
+        .is_empty()
     );
     let disabled = [
         ("CLAUDE_CODE_USE_BEDROCK".into(), "false".into()),
         ("AWS_SESSION_TOKEN".into(), "opaque".into()),
     ];
     assert!(
-        child_env(Provider::Claude, disabled, &[], EnvMode::Run, 1)
-            .changes
-            .cloud_auth
-            .is_empty()
+        child_env(
+            Provider::Claude,
+            disabled,
+            &[],
+            ChildEnvMode::Run(EnvMode::Filter),
+            1
+        )
+        .changes
+        .cloud_auth
+        .is_empty()
     );
 }
 
@@ -301,7 +482,7 @@ fn recognized_values_are_filtered_and_provider_inputs_are_scoped() {
             provider,
             parent.map(|(name, value)| (name.into(), value.into())),
             &[],
-            EnvMode::Run,
+            ChildEnvMode::Run(EnvMode::Filter),
             1,
         );
         for name in kept.iter().copied().chain(["FORMAT", "SSH_AUTH_SOCK"]) {
@@ -353,7 +534,7 @@ fn explicit_names_are_reported_and_never_restore_calling_session_markers() {
         Provider::Codex,
         parent(),
         &["CLAUDE_CODE_OTHER_SOCKET".into()],
-        EnvMode::Run,
+        ChildEnvMode::Run(EnvMode::Filter),
         1,
     );
     assert!(!env.vars.contains_key("CLAUDE_CODE_OTHER_SOCKET"));

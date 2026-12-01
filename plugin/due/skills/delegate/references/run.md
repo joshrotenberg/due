@@ -207,13 +207,23 @@ Trace files and JSON stderr contain `network_enabled`. JSON plans and
 results include `access`, `net` and any applicable `net_note`.
 
 All runs remove calling-session markers and host integration variables.
-Access modes also filter secret-looking names and values, including URLs
-with a password in their userinfo. The selected provider's own sign-in and
+With an access mode, the default environment policy is `filter`, which
+removes secret-looking names and values. Use `--env-mode allowlist` or
+request `env_mode: "allowlist"` to keep only a fixed system baseline, the
+selected provider's variables, explicit pass-throughs and Due-set variables.
+The baseline includes locale, terminal, XDG, proxy and TLS trust variables.
+A baseline value containing a password URL or a recognized secret pattern
+still needs explicit pass-through. The selected provider's sign-in and
 endpoint variables skip the value checks and can be exposed to commands.
+Claude's configuration directory and cloud routing settings pass the
+allowlist, as does Codex's `CODEX_HOME` when using Codex. Pass any cloud
+credential variables explicitly with the allowlist. The flag overrides the
+request field, and either requires an access mode.
 Repeat `--env NAME` to pass a caller variable through, or set `env` to an
 array of names in the request. Repeated flags replace that array. To clear
 it, omit `env` or set it to `[]`. JSON results and plans report removed,
-passed and missing names in `env`. With `--net`, Due removes `TMUX`,
+passed and missing names in `env` and the selected policy in `env.mode`
+under an access mode. With `--net`, Due removes `TMUX`,
 `TMUX_PANE`, and `SSH_AUTH_SOCK` and refuses them as pass-throughs. Text
 execution warns before launch for missing names. JSON stderr represents these
 as `env_warning` records.
@@ -225,8 +235,9 @@ Upgrading a run that relied on an inherited token may require `--env NAME`.
   sign-in, use `--env AWS_BEARER_TOKEN_BEDROCK`.
 - Claude on Vertex uses `CLAUDE_CODE_USE_VERTEX` and Google Application
   Default Credentials. An ordinary `GOOGLE_APPLICATION_CREDENTIALS` file
-  path passes the name filter. Pass `--env GOOGLE_OAUTH_ACCESS_TOKEN` if
-  using an explicit token.
+  path passes the name check in `filter` mode. With `allowlist`, pass
+  `--env GOOGLE_APPLICATION_CREDENTIALS`. Pass `--env GOOGLE_OAUTH_ACCESS_TOKEN`
+  if using an explicit token.
 - For a Claude gateway that requires custom headers, pass
   `--env ANTHROPIC_CUSTOM_HEADERS`. For a Codex model provider using Azure
   or a custom key, pass `--env AZURE_OPENAI_API_KEY` or the configured name.

@@ -27,6 +27,8 @@ pub(crate) struct Request {
     pub(crate) access: Option<String>,
     #[serde(default)]
     pub(crate) net: bool,
+    #[serde(default, deserialize_with = "present_string")]
+    pub(crate) env_mode: Option<String>,
     #[serde(default, deserialize_with = "env_names")]
     pub(crate) env: Vec<String>,
     pub(crate) cwd: Option<PathBuf>,
@@ -168,6 +170,25 @@ pub fn resolve(
             .transpose()
             .map_err(|error| RunError::invalid(format!("invalid request access: {error}")))?,
     };
+    let env_mode = match input.env_mode {
+        Some(mode) => Some(mode),
+        None => request
+            .env_mode
+            .as_deref()
+            .map(str::parse)
+            .transpose()
+            .map_err(|error| RunError::invalid(format!("invalid request env_mode: {error}")))?,
+    };
+    if access.is_none() && env_mode.is_some() {
+        let source = if input.env_mode.is_some() {
+            "--env-mode on the command line"
+        } else {
+            "request field env_mode"
+        };
+        return Err(RunError::invalid(format!(
+            "{source} requires --access or the request's access field"
+        )));
+    }
     let timeout = match input.timeout {
         Some(timeout) => Some(timeout),
         None => request
@@ -191,6 +212,7 @@ pub fn resolve(
         effort,
         access,
         net: input.net || (!input.no_net && request.net),
+        env_mode: env_mode.unwrap_or_default(),
         env: if input.no_env {
             Vec::new()
         } else if input.env.is_empty() {

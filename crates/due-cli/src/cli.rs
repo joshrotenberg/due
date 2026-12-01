@@ -3,7 +3,7 @@ use std::{path::PathBuf, time::Duration};
 use clap::{
     ArgGroup, ArgMatches, Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum,
 };
-use due_core::oneshot::ResumeCheck;
+use due_core::oneshot::{EnvMode, ResumeCheck};
 
 pub const NAME: &str = "due";
 
@@ -316,9 +316,18 @@ pub struct RunCommand {
     #[arg(long, conflicts_with = "net", help_heading = "Execution")]
     pub no_net: bool,
 
+    /// Environment.
+    #[arg(
+        long_help = "Choose the worker environment policy. Filter is the default and removes \
+        secret-looking names and values. Allowlist keeps a fixed baseline and selected \
+        provider variables. This option overrides request env_mode and requires an access mode."
+    )]
+    #[arg(long, value_name = "MODE", value_parser = env_mode_parser(), help_heading = "Execution")]
+    pub env_mode: Option<EnvMode>,
+
     /// Pass an environment variable.
     #[arg(
-        long_help = "Pass a caller variable through the access filter. An access policy is \
+        long_help = "Pass a caller variable through the environment policy. An access policy is \
         required. Repeat --env NAME to pass more variables."
     )]
     #[arg(long, value_name = "NAME", help_heading = "Execution")]
@@ -476,6 +485,7 @@ pub struct RunArgs {
     pub effort: Option<Effort>,
     pub access: Option<Access>,
     pub net: bool,
+    pub env_mode: EnvMode,
     pub env: Vec<String>,
     pub cwd: Option<PathBuf>,
     pub timeout: Option<Duration>,
@@ -500,6 +510,7 @@ impl RunArgs {
         options.effort = self.effort;
         options.access = self.access;
         options.net = self.net;
+        options.env_mode = self.env_mode;
         options.env = self.env.clone();
         options.cwd = self.cwd.clone();
         options.timeout = self.timeout;
@@ -523,6 +534,12 @@ fn access_parser() -> impl clap::builder::TypedValueParser<Value = Access> {
     use clap::builder::TypedValueParser;
     clap::builder::PossibleValuesParser::new(["read", "edit"])
         .map(|value| value.parse().expect("validated access"))
+}
+
+fn env_mode_parser() -> impl clap::builder::TypedValueParser<Value = EnvMode> {
+    use clap::builder::TypedValueParser;
+    clap::builder::PossibleValuesParser::new(["filter", "allowlist"])
+        .map(|value| value.parse().expect("validated environment mode"))
 }
 
 fn effort_parser() -> impl clap::builder::TypedValueParser<Value = Effort> {

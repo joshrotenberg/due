@@ -32,7 +32,8 @@ the invocation at the limit.
 | `--access read\|edit` | Apply the provider's isolated sandbox policy for this run. Omission inherits the profile, then native defaults. |
 | `--net` | Allow command network and local socket access under `--access` or request `access`, subject to provider sandbox limits. |
 | `--no-net` | Turn off networking granted by the profile. Conflicts with `--net`. |
-| `--env NAME` | Repeat to pass caller variables through the access filter. Requires `--access` or request `access`. |
+| `--env-mode filter\|allowlist` | Override the profile's environment policy. Defaults to `filter`. Requires `--access` or request `access`. |
+| `--env NAME` | Repeat to pass caller variables through the environment policy. Requires `--access` or request `access`. |
 | `--no-env` | Clear the profile's environment pass-through list. Conflicts with `--env`. |
 | `-C, --cwd DIR` | Child working directory, resolved from the caller's cwd. |
 | `--timeout 30s` | Absolute execution limit; supports durations such as `5m`. No default. See [deadlines and monitoring](#deadlines-and-monitoring). |
@@ -184,8 +185,9 @@ Every worker removes calling-session markers such as `CODEX_THREAD_ID` and
 host integration switches such as `CLAUDE_CODE_SDK_HAS_HOST_AUTH_REFRESH`.
 The full list and matching rules are in `crates/due-core/src/environment.rs`.
 
-Under an access mode, the additional filter for secret-looking names ignores
-case. It matches `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`, `PASSPHRASE`,
+Under an access mode, `filter` is the default environment policy. Its check
+for secret-looking names ignores case. It matches `TOKEN`, `SECRET`,
+`PASSWORD`, `PASSWD`, `PASSPHRASE`,
 `CREDENTIAL`, `COOKIE`, `AUTH_CONFIG`, `WEBHOOK`, `API_KEY`, `APIKEY`,
 `ACCESS_KEY` and `PRIVATE_KEY` anywhere in the name. It also matches
 the suffixes `_KEY`, `_PASS`, `_PWD`, `_AUTH`, `_PAT`, `_DSN` and `_SESSION`,
@@ -199,8 +201,20 @@ a recognized session-redaction pattern or a URL with a password in its userinfo,
 such as `scheme://user:password@host`. URLs with a username alone or a host port
 can pass this check. The policy drops a name or value that is invalid UTF-8. A
 requested name with an invalid UTF-8 value appears under `removed`.
-An ordinary `SSH_AUTH_SOCK` path is kept as a capability. A command can use
-the agent only if the sandbox allows it to connect to the socket.
+In `filter` mode, an ordinary `SSH_AUTH_SOCK` path is kept as a capability
+when networking is off. A command can use the agent only if the sandbox allows
+it to connect to the socket.
+
+Set `--env-mode allowlist` or request `env_mode` to `allowlist` to keep only
+the [fixed baseline](../spec/access.md#allowlist), selected provider variables,
+explicit pass-through names, and Due-set variables. The baseline covers system,
+locale, terminal, XDG, proxy and TLS trust variables. Baseline values still
+undergo the value check. Pass a proxy with a password explicitly using
+`--env NAME`. Claude keeps `CLAUDE_CONFIG_DIR` and its cloud routing names.
+Codex keeps `CODEX_HOME`. Cloud credential variables require explicit
+pass-through in this mode. An explicit policy selection requires an access
+mode, and the flag overrides the request field. JSON results and dry-run plans
+report the selected policy in `env.mode` and removed names in `env.removed`.
 
 Claude drops the caller's model and effort environment overrides, disables
 background tasks and refuses messages from other Claude sessions.
@@ -237,7 +251,8 @@ For cloud or custom sign-in under an access mode:
   use `--env AWS_BEARER_TOKEN_BEDROCK` for bearer-token sign-in.
 - For Claude on Vertex, enable `CLAUDE_CODE_USE_VERTEX` and configure
   Google Application Default Credentials. An ordinary
-  `GOOGLE_APPLICATION_CREDENTIALS` file path passes the name check.
+  `GOOGLE_APPLICATION_CREDENTIALS` file path passes the name check in
+  `filter` mode. In `allowlist` mode, pass this name explicitly.
   If using an explicit token, pass `--env GOOGLE_OAUTH_ACCESS_TOKEN`.
 - For a Claude gateway that needs custom headers, add
   `--env ANTHROPIC_CUSTOM_HEADERS`.
