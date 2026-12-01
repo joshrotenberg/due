@@ -3,11 +3,16 @@ use std::{collections::BTreeMap, ffi::OsString, path::Path, process::Command};
 use due_session::redact::redact_str;
 use serde::Serialize;
 
+#[cfg(feature = "oneshot")]
+use crate::environment::WorkerDepth;
 use crate::{
     Access, Provider,
-    environment::{CLAUDE_EFFORT, WORKER_DEPTH, WorkerDepth, calling_session, platform_name},
+    environment::{CLAUDE_EFFORT, WORKER_DEPTH, calling_session, platform_name},
     result::{CloudAuthHint, InvocationEnv, RunError},
 };
+
+pub(crate) const CLAUDE_PERMISSION_MODE: &str = "dontAsk";
+pub(crate) const CODEX_APPROVAL_POLICY: &str = "never";
 
 const CLAUDE_ENV_SET: &[(&str, &str)] = &[
     ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1"),
@@ -132,6 +137,7 @@ fn provider_env(name: &str) -> Option<Provider> {
 }
 
 /// Validate the names in a request to pass caller variables through the access policy.
+#[cfg(feature = "oneshot")]
 pub fn validate_env_names(names: &[String]) -> Result<(), RunError> {
     for name in names {
         if name.is_empty() || name.contains(['=', '\0']) {
@@ -159,6 +165,7 @@ pub fn validate_env_names(names: &[String]) -> Result<(), RunError> {
     Ok(())
 }
 
+#[cfg(feature = "oneshot")]
 pub(super) fn validate_net_env_names(names: &[String]) -> Result<(), RunError> {
     if let Some(name) = names
         .iter()
@@ -176,6 +183,17 @@ pub(super) enum EnvMode {
     Run,
     RunWithNet,
     Pilot,
+}
+
+pub(super) fn inherited_env(
+    parent: impl IntoIterator<Item = (OsString, OsString)>,
+    child_depth: u64,
+) -> InvocationEnv {
+    InvocationEnv {
+        set: BTreeMap::from([(WORKER_DEPTH.into(), child_depth.to_string())]),
+        removed: crate::environment::session_markers(parent),
+        ..Default::default()
+    }
 }
 
 pub(super) fn child_env(
@@ -389,13 +407,41 @@ const GIT_DIRS: &[&str] = &[
     "--git-common-dir",
 ];
 
+#[cfg(feature = "oneshot")]
 pub(super) fn claude_args(
     mode: Access,
     cwd: &Path,
     net: bool,
     deny: &[String],
 ) -> Result<Vec<String>, RunError> {
-    claude_policy(mode, cwd, "dontAsk", true, net, &git_output, deny)
+    claude_policy(
+        mode,
+        cwd,
+        CLAUDE_PERMISSION_MODE,
+        true,
+        net,
+        &git_output,
+        deny,
+    )
+    .map(|(args, _)| args)
+}
+
+#[cfg(feature = "resident")]
+pub(crate) fn resident_claude_args(
+    mode: Access,
+    cwd: &Path,
+    deny: &[String],
+) -> Result<(Vec<String>, bool), RunError> {
+    // Duplex already supplies its stdio permission handler.
+    claude_policy(
+        mode,
+        cwd,
+        CLAUDE_PERMISSION_MODE,
+        false,
+        false,
+        &git_output,
+        deny,
+    )
 }
 
 fn git_output(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
@@ -409,6 +455,7 @@ fn git_output(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
 
 /// Claude access policy for a TUI. `git` probes for linked Git directories
 /// and returns stdout on success.
+#[cfg(feature = "oneshot")]
 pub fn interactive_claude_args(
     mode: Access,
     cwd: &Path,
@@ -427,12 +474,13 @@ pub fn interactive_claude_args(
         net,
         git,
         config.as_ref(),
-        super::managed_settings_path().as_deref(),
+        super::deny::managed_settings_path().as_deref(),
     )
     .map(|(args, _)| args)
 }
 
 /// Build interactive policy with host-selected settings locations and return its source report.
+#[cfg(feature = "oneshot")]
 pub fn interactive_claude_args_with_settings(
     mode: Access,
     cwd: &Path,
@@ -449,8 +497,12 @@ pub fn interactive_claude_args_with_settings(
         let _ = (config, managed);
         super::deny::DenyRules::default()
     };
-    let permission = if manual { "manual" } else { "dontAsk" };
-    let args = claude_policy(mode, cwd, permission, false, net, git, &denies.rules)?;
+    let permission = if manual {
+        "manual"
+    } else {
+        CLAUDE_PERMISSION_MODE
+    };
+    let (args, _) = claude_policy(mode, cwd, permission, false, net, git, &denies.rules)?;
     Ok((args, denies.files))
 }
 
@@ -464,7 +516,7 @@ fn claude_policy(
     net: bool,
     git: GitProbe<'_>,
     deny: &[String],
-) -> Result<Vec<String>, RunError> {
+) -> Result<(Vec<String>, bool), RunError> {
     let uid = user_id()?;
     let scope = claude_directory_pattern(&cwd.to_string_lossy())?;
     let git = git_deny_patterns(cwd, git(cwd, GIT_DIRS))?;
@@ -516,6 +568,7 @@ fn claude_policy(
             enable_weaker_network_isolation: net.then_some(true),
         },
     };
+    let sandbox_enabled = settings.sandbox.enabled;
     let settings = serde_json::to_string(&settings).expect("settings contain only JSON values");
     // Keep the serialized argument, including its NUL, within the Linux
     // per-argument limit on a system with 4 KiB pages.
@@ -563,9 +616,10 @@ fn claude_policy(
         args.push("--disallowedTools".into());
         args.extend(git.iter().map(|path| format!("Edit({path})")));
     }
-    Ok(args)
+    Ok((args, sandbox_enabled))
 }
 
+#[cfg(feature = "oneshot")]
 const CODEX_READ_NET: &[&str] = &[
     "-c",
     r#"default_permissions="pilot-net""#,
@@ -573,43 +627,51 @@ const CODEX_READ_NET: &[&str] = &[
     r#"permissions.pilot-net={extends=":read-only",network={enabled=true}}"#,
 ];
 
+#[cfg(feature = "oneshot")]
 pub(super) fn codex_args(
     mode: Option<Access>,
     net: bool,
     native: &[String],
-) -> impl Iterator<Item = &str> {
+) -> impl Iterator<Item = String> {
     let policy = mode.into_iter().flat_map(move |mode| {
         let sandbox = if net && mode == Access::Read {
-            CODEX_READ_NET
+            CODEX_READ_NET.iter().map(|arg| (*arg).to_owned()).collect()
         } else {
-            codex_sandbox(mode)
+            codex_sandbox_args(mode)
         };
-        codex_policy(mode, net, sandbox).chain([
-            "--ignore-user-config",
-            "--ignore-rules",
-            "--skip-git-repo-check",
-        ])
+        codex_policy(mode, net, sandbox).chain(
+            [
+                "--ignore-user-config",
+                "--ignore-rules",
+                "--skip-git-repo-check",
+            ]
+            .map(str::to_owned),
+        )
     });
     policy.chain(
         native
             .iter()
             .map(String::as_str)
-            .filter(move |arg| mode.is_none() || *arg != "--skip-git-repo-check"),
+            .filter(move |arg| mode.is_none() || *arg != "--skip-git-repo-check")
+            .map(str::to_owned),
     )
 }
 
-fn codex_sandbox(mode: Access) -> &'static [&'static str] {
+pub(crate) fn codex_sandbox(mode: Access) -> &'static str {
     match mode {
-        Access::Read => &["-c", r#"sandbox_mode="read-only""#],
-        Access::Edit => &["-c", r#"sandbox_mode="workspace-write""#],
+        Access::Read => "read-only",
+        Access::Edit => "workspace-write",
     }
 }
 
-fn codex_policy<'a>(
-    mode: Access,
-    net: bool,
-    sandbox: &'a [&'a str],
-) -> impl Iterator<Item = &'a str> {
+fn codex_sandbox_args(mode: Access) -> Vec<String> {
+    vec![
+        "-c".into(),
+        format!("sandbox_mode=\"{}\"", codex_sandbox(mode)),
+    ]
+}
+
+fn codex_policy(mode: Access, net: bool, sandbox: Vec<String>) -> impl Iterator<Item = String> {
     let network = if net && mode == Access::Edit {
         "sandbox_workspace_write.network_access=true"
     } else {
@@ -625,38 +687,50 @@ fn codex_policy<'a>(
         "--disable",
         "multi_agent",
         "-c",
-        r#"approval_policy="never""#,
     ]
     .into_iter()
-    .chain(sandbox.iter().copied())
-    .chain([
-        "-c",
-        network,
-        "-c",
-        "sandbox_workspace_write.exclude_slash_tmp=true",
-        "-c",
-        "allow_login_shell=false",
-        "-c",
-        "project_doc_max_bytes=0",
-    ])
+    .map(str::to_owned)
+    .chain(std::iter::once(format!(
+        "approval_policy=\"{CODEX_APPROVAL_POLICY}\""
+    )))
+    .chain(sandbox)
+    .chain(
+        [
+            "-c",
+            network,
+            "-c",
+            "sandbox_workspace_write.exclude_slash_tmp=true",
+            "-c",
+            "allow_login_shell=false",
+            "-c",
+            "project_doc_max_bytes=0",
+        ]
+        .map(str::to_owned),
+    )
+}
+
+#[cfg(feature = "resident")]
+pub(crate) fn resident_codex_args(mode: Access) -> Vec<String> {
+    codex_policy(mode, false, codex_sandbox_args(mode)).collect()
 }
 
 /// Codex access policy for a TUI. The interactive CLI has no flags to
 /// ignore user configuration or allow rules. A matching allow rule can run
 /// a command outside the sandbox.
+#[cfg(feature = "oneshot")]
 pub fn interactive_codex_args(mode: Access, net: bool) -> Vec<String> {
     let (sandbox, profile) = if net && mode == Access::Read {
         // Codex rejects a legacy sandbox selector alongside default_permissions.
-        (&[][..], CODEX_READ_NET)
+        (Vec::new(), CODEX_READ_NET)
     } else {
-        (codex_sandbox(mode), &[][..])
+        (codex_sandbox_args(mode), &[][..])
     };
     codex_policy(mode, net, sandbox)
-        .chain(profile.iter().copied())
-        .map(str::to_owned)
+        .chain(profile.iter().map(|arg| (*arg).to_owned()))
         .collect()
 }
 
+#[cfg(feature = "oneshot")]
 pub(super) fn net_note(provider: Provider, mode: Access) -> Option<&'static str> {
     match (provider, mode) {
         (Provider::Claude, _) => Some(
@@ -670,6 +744,7 @@ pub(super) fn net_note(provider: Provider, mode: Access) -> Option<&'static str>
 }
 
 /// Environment for a new TUI and its tmux server.
+#[cfg(feature = "oneshot")]
 pub fn interactive_env(
     provider: Provider,
     parent: impl IntoIterator<Item = (OsString, OsString)>,
@@ -677,6 +752,7 @@ pub fn interactive_env(
     pilot_env(provider, parent, &[]).vars
 }
 
+#[cfg(feature = "oneshot")]
 fn pilot_env(
     provider: Provider,
     parent: impl IntoIterator<Item = (OsString, OsString)>,
@@ -688,6 +764,7 @@ fn pilot_env(
 }
 
 /// Environment and names-only policy report for a new TUI with explicit pass-through names.
+#[cfg(feature = "oneshot")]
 pub fn interactive_env_with(
     provider: Provider,
     parent: impl IntoIterator<Item = (OsString, OsString)>,
@@ -706,5 +783,6 @@ pub fn interactive_env_with(
     Ok((vars, changes))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "oneshot"))]
+#[path = "access/tests.rs"]
 mod tests;

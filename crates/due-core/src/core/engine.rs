@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, HashSet},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -16,7 +16,7 @@ use tokio::{
 use super::*;
 use crate::{
     result::{ErrorKind as RunErrorKind, RunError, RunResult, Status},
-    session::{CloseError, Manager, OpenOptions, SessionItems},
+    session::{CloseError, Launch, Manager, OpenOptions, SessionItems},
     types::{MAX_INPUT, validate_native_input, validate_prompt},
 };
 
@@ -33,9 +33,10 @@ enum SessionStart {
 }
 
 struct Worker {
-    child_depth: u64,
     fork_source: Option<String>,
     options: WorkerOptions,
+    launch: Arc<WorkerLaunchReport>,
+    reported_policy: OnceLock<Arc<CodexReportedPolicy>>,
     manager: Manager,
     handle: Mutex<Option<String>>,
     native: Mutex<Option<String>>,
@@ -118,6 +119,13 @@ impl Engine {
 
     /// Admit a fresh worker assignment. Launch failures become terminal result data.
     pub async fn spawn(&self, assignment: Assignment) -> Result<RunRef, Error> {
+        self.spawn_with_snapshot(assignment)
+            .await
+            .map(|snapshot| snapshot.run)
+    }
+
+    /// Admit a fresh assignment and return its snapshot before native startup.
+    pub async fn spawn_with_snapshot(&self, assignment: Assignment) -> Result<RunSnapshot, Error> {
         let options = assignment.worker.validate()?;
         self.admit(
             None,
@@ -136,7 +144,9 @@ impl Engine {
         assignment: FollowUp,
     ) -> Result<RunRef, Error> {
         match session.into() {
-            SessionInput::Live(session) => self.admit(Some(session), None, assignment),
+            SessionInput::Live(session) => self
+                .admit(Some(session), None, assignment)
+                .map(|snapshot| snapshot.run),
             SessionInput::Saved(saved) => self.admit_saved(saved, assignment, SessionStart::Resume),
         }
     }
@@ -166,6 +176,7 @@ impl Engine {
             .map_err(|message| Error::new(ErrorKind::InvalidInput, message))?;
         let options = validate_worker(saved.worker, Some(saved.native_id.clone()))?;
         self.admit(None, Some((options, start(saved.native_id))), assignment)
+            .map(|snapshot| snapshot.run)
     }
 
     fn admit(
@@ -173,7 +184,7 @@ impl Engine {
         session: Option<SessionRef>,
         fresh: Option<(WorkerOptions, SessionStart)>,
         assignment: FollowUp,
-    ) -> Result<RunRef, Error> {
+    ) -> Result<RunSnapshot, Error> {
         validate_prompt(&assignment.prompt)
             .map_err(|message| Error::new(ErrorKind::InvalidInput, message))?;
         validate_duration(assignment.timeout)?;
@@ -188,6 +199,24 @@ impl Engine {
                 })
             })
             .transpose()?;
+        let launch = if let Some((options, _)) = &fresh {
+            let depth = crate::environment::WorkerDepth::from_lookup(self.inner.depth_env);
+            depth
+                .check()
+                .map_err(|error| Error::new(ErrorKind::WorkerDepthLimit, error.message))?;
+            Some(
+                Launch::resolve(
+                    options.provider,
+                    options.access,
+                    &options.cwd,
+                    options.managed_settings.as_deref(),
+                    depth.child(),
+                )
+                .map_err(|error| Error::new(ErrorKind::InvalidInput, error.message))?,
+            )
+        } else {
+            None
+        };
         let mut state = self.inner.state.lock().unwrap();
         if state.closing {
             return Err(Error::new(ErrorKind::Closed, "engine is shutting down"));
@@ -240,10 +269,6 @@ impl Engine {
                 if state.sessions.len() >= self.inner.limits.max_sessions {
                     return Err(Error::new(ErrorKind::Capacity, "worker limit reached"));
                 }
-                let depth = crate::environment::WorkerDepth::from_lookup(self.inner.depth_env);
-                depth
-                    .check()
-                    .map_err(|error| Error::new(ErrorKind::WorkerDepthLimit, error.message))?;
                 let (options, start) = fresh.expect("new worker options");
                 let (native, fork_source) = match start {
                     SessionStart::Fresh => (None, None),
@@ -256,9 +281,10 @@ impl Engine {
                     id.clone(),
                     Session {
                         worker: Arc::new(Worker {
-                            child_depth: depth.child(),
                             fork_source,
                             options,
+                            launch: Arc::clone(&launch.as_ref().expect("fresh launch").report),
+                            reported_policy: OnceLock::new(),
                             manager: Manager::with_items(Arc::clone(&items)),
                             handle: Mutex::new(None),
                             native: Mutex::new(native),
@@ -281,6 +307,9 @@ impl Engine {
             run: run.clone(),
             session,
             provider: worker.options.provider,
+            access: worker.options.access,
+            launch: Some(Arc::clone(&worker.launch)),
+            reported_policy: worker.reported_policy.get().cloned(),
             state: RunState::Starting,
             saved_session: saved_session(&worker),
             result: None,
@@ -290,7 +319,7 @@ impl Engine {
         state.runs.insert(
             run.clone(),
             Run {
-                snapshot,
+                snapshot: snapshot.clone(),
                 cancel,
                 responses: HashSet::new(),
                 accepting_responses: true,
@@ -319,6 +348,7 @@ impl Engine {
                     assignment,
                     receiver,
                     deadline,
+                    launch,
                 )
                 .await
             })
@@ -334,6 +364,9 @@ impl Engine {
                     )
                 }
             };
+            result.access = worker.options.access;
+            result.env = Some(worker.launch.env.clone());
+            result.deny_files.clone_from(&worker.launch.deny_files);
             if let Some(error) = inner.finish_responses(&id).await {
                 let cleanup = close_worker(&worker, inner.limits.settlement_timeout).await;
                 result = result.fail(RunError::new(
@@ -359,13 +392,14 @@ impl Engine {
                     .finish(result.error.as_ref().map(|error| error.message.clone()));
             }
             snapshot.state = RunState::Finished;
+            snapshot.reported_policy = worker.reported_policy.get().cloned();
             snapshot.saved_session = saved_session(&worker);
             snapshot.result = Some(Arc::new(result));
             snapshot.interactions.clear();
             drop(state);
             inner.changed.notify_waiters();
         });
-        Ok(run)
+        Ok(snapshot)
     }
 
     /// Return a non-consuming snapshot, including retained results of older turns.
@@ -720,6 +754,7 @@ impl Inner {
         let mut owned = self.state.lock().unwrap();
         let snapshot = &mut owned.runs.get_mut(run).unwrap().snapshot;
         snapshot.state = state;
+        snapshot.reported_policy = worker.reported_policy.get().cloned();
         snapshot.saved_session = saved_session(worker);
         if let Some(handle) = worker.handle.lock().unwrap().as_deref() {
             snapshot.interactions = worker
@@ -909,7 +944,7 @@ fn validate_worker(
         .map_err(|message| Error::new(ErrorKind::InvalidInput, message))?;
     let mut options = open_options(&worker, resume);
     options
-        .validate()
+        .validate(worker.access)
         .map_err(|message| Error::new(ErrorKind::InvalidInput, message))?;
     worker.cwd = options.cwd.unwrap();
     if worker.cwd.to_str().is_none()
@@ -991,6 +1026,7 @@ async fn drive(
     assignment: FollowUp,
     mut cancel: watch::Receiver<bool>,
     deadline: Option<TokioInstant>,
+    launch: Option<Launch>,
 ) -> RunResult {
     let handle = worker.handle.lock().unwrap().clone();
     let handle = match handle {
@@ -1012,19 +1048,23 @@ async fn drive(
                 return before_start(worker, !*cancel.borrow());
             }
             let native = worker.native.lock().unwrap().clone();
-            let opened = match worker
+            let mut launch = launch.expect("new worker launch");
+            let opened = worker
                 .manager
                 .open_with_fork(
                     open_options(&worker.options, native),
                     worker.fork_source.as_deref(),
-                    worker.child_depth,
+                    &mut launch,
                 )
-                .await
-            {
+                .await;
+            if let Some(policy) = launch.reported_policy {
+                worker.reported_policy.get_or_init(|| policy);
+            }
+            let opened = match opened {
                 Ok(value) => value,
                 Err(error) => {
                     worker.unavailable.store(true, Ordering::Release);
-                    return failed(worker, RunErrorKind::Provider, error.message);
+                    return failed(worker, error.kind, error.message);
                 }
             };
             let handle = opened["session_id"].as_str().unwrap().to_owned();
@@ -1034,6 +1074,7 @@ async fn drive(
             {
                 return stop_failed(inner, worker, RunErrorKind::Protocol, error).await;
             }
+            inner.update(id, worker, RunState::Starting);
             handle
         }
     };

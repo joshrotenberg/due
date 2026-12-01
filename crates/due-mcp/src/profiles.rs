@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use due_core::{Effort, InteractionMode, Provider, WorkerOptions};
 use serde::Deserialize;
 
-use crate::Config;
+use crate::{AccessMode, Config};
 
 /// Versioned worker settings supplied by the MCP host.
 pub struct ProfileCatalog(Vec<Profile>);
@@ -24,6 +24,8 @@ struct Profile {
     provider: Provider,
     model: Option<String>,
     effort: Option<Effort>,
+    #[serde(default)]
+    access: AccessMode,
     #[serde(default)]
     ephemeral: bool,
     #[serde(default)]
@@ -76,12 +78,18 @@ impl ProfileCatalog {
             let mut worker = config.worker(profile.provider);
             worker.model = profile.model;
             worker.effort = profile.effort;
+            worker.access = profile.access.into();
             worker.ephemeral = profile.ephemeral;
             worker.native_args = profile.native_args;
             worker.interaction_mode = profile.interaction_mode;
-            let worker = worker
-                .validate()
-                .map_err(|error| format!("invalid profile {name:?}: {}", error.message))?;
+            let worker = worker.validate().map_err(|error| {
+                let hint = if error.message.ends_with("conflicts with --access") {
+                    ". Set access: inherit to keep native arguments"
+                } else {
+                    ""
+                };
+                format!("invalid profile {name:?}: {}{hint}", error.message)
+            })?;
             workers.insert(name, worker);
         }
         Ok(workers)

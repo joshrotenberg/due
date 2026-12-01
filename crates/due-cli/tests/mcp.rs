@@ -598,7 +598,10 @@ async fn resident_workers_inherit_only_non_marker_variables() {
     for provider in ["claude", "codex"] {
         fs::write(root.join(provider).join("capture-names"), []).unwrap();
         let started = peer
-            .tool("spawn", json!({"provider":provider,"prompt":"first"}))
+            .tool(
+                "spawn",
+                json!({"provider":provider,"prompt":"first","access":"inherit"}),
+            )
             .await;
         let done = peer
             .tool("wait", json!({"runs":[started["run"]],"timeout_ms":10000}))
@@ -731,6 +734,7 @@ async fn run_reports_removed_names_for_read_and_inherit_access() {
         result["env"],
         json!({"set":{"DUE_WORKER_DEPTH":"1"}, "removed":["CODEX_SESSION_ID"]})
     );
+    assert_eq!(result["access"], "inherit");
     let names = fs::read_to_string(root.join("variable-names")).unwrap();
     assert!(!names.lines().any(|name| name == "CODEX_SESSION_ID"));
     for kept in ["DATABASE_URL", "AWS_BEARER_TOKEN_BEDROCK"] {
@@ -1224,7 +1228,10 @@ async fn a_run_slot_reopens_and_resident_tools_keep_their_capacity() {
     let mut peer = interruptible_peer(root);
     peer.initialize().await;
     let resident = peer
-        .tool("spawn", json!({"provider":"claude","prompt":"ask"}))
+        .tool(
+            "spawn",
+            json!({"provider":"claude","prompt":"ask","access":"inherit"}),
+        )
         .await;
     peer.awaiting_input(&resident["run"]).await;
 
@@ -1833,6 +1840,417 @@ exit 1
 }
 
 #[tokio::test]
+async fn spawn_reports_access_policy_and_filters_the_resident_environment() {
+    for access in ["read", "edit", "inherit"] {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().canonicalize().unwrap();
+        let mut peer = Peer::start_with(&root, None, |command| {
+            command
+                .env("CODEX_SESSION_ID", "fixture-session")
+                .env("DUE_FIXTURE_TOKEN", "synthetic-token-value")
+                .env(
+                    "DATABASE_URL",
+                    "postgresql://fixture:synthetic-password@db.invalid",
+                )
+                .env("DUE_FIXTURE_LABEL", "kept");
+        });
+        let user_settings = root.join("claude-config/settings.json");
+        fs::create_dir(user_settings.parent().unwrap()).unwrap();
+        fs::write(
+            &user_settings,
+            r#"{"permissions":{"deny":["Bash(git push:*)"]}}"#,
+        )
+        .unwrap();
+        let project_settings = root.join("worker-cwd/.claude/settings.json");
+        fs::create_dir(project_settings.parent().unwrap()).unwrap();
+        fs::write(
+            &project_settings,
+            r#"{"permissions":{"deny":["Bash(curl:*)"]}}"#,
+        )
+        .unwrap();
+        for provider in ["claude", "codex"] {
+            fs::write(root.join(provider).join("capture-names"), "").unwrap();
+        }
+        let reported = if access == "inherit" {
+            json!({})
+        } else {
+            fs::write(
+                root.join("codex/thread-policy"),
+                r#""sandbox":{"type":"readOnly"},"approvalPolicy":"never""#,
+            )
+            .unwrap();
+            json!({"sandbox":{"type":"readOnly"},"approval_policy":"never"})
+        };
+        peer.initialize().await;
+
+        for provider in ["claude", "codex"] {
+            let fixture = root.join(provider);
+            let mut input = json!({"provider":provider,"prompt":"first"});
+            if access != "read" {
+                input["access"] = json!(access);
+            }
+            let started = peer.tool("spawn", input).await;
+            assert_eq!(started["access"], access, "{started}");
+            assert_eq!(started["state"], "starting");
+            assert!(started.get("reported_policy").is_none());
+            let first = finished_by_polling(&mut peer, &started["run"]).await;
+            assert_eq!(first["text"], "turn 1");
+            assert_eq!(first["env"], started["env"]);
+            assert_eq!(first["access"], access);
+            let inspected = peer.tool("inspect", json!({"run":started["run"]})).await;
+            assert_eq!(inspected["saved_session"]["worker"]["access"], access);
+            let filtered = access != "inherit";
+            assert_eq!(started["env"]["set"]["DUE_WORKER_DEPTH"], "1");
+            assert_eq!(fs::read_to_string(fixture.join("depth")).unwrap(), "1");
+            let names = fs::read_to_string(fixture.join("variable-names")).unwrap();
+            let names: Vec<_> = names.lines().collect();
+            assert!(names.contains(&"DUE_FIXTURE_LABEL"));
+            assert!(!names.contains(&"CODEX_SESSION_ID"));
+            assert_eq!(names.contains(&"DATABASE_URL"), !filtered);
+            assert_eq!(names.contains(&"DUE_FIXTURE_TOKEN"), !filtered);
+            let removed = if filtered {
+                json!(["CODEX_SESSION_ID", "DATABASE_URL", "DUE_FIXTURE_TOKEN"])
+            } else {
+                json!(["CODEX_SESSION_ID"])
+            };
+            assert_eq!(started["env"]["removed"], removed);
+            let serialized = started.to_string();
+            assert!(!serialized.contains("synthetic-token-value"));
+            assert!(!serialized.contains("synthetic-password"));
+
+            let argv = fs::read_to_string(fixture.join("argv")).unwrap();
+            let argv: Vec<_> = argv.split_terminator('\0').collect();
+            if provider == "claude" {
+                assert!(
+                    argv.windows(2)
+                        .any(|pair| pair == ["--input-format", "stream-json"])
+                );
+                assert!(
+                    argv.windows(2)
+                        .any(|pair| pair == ["--permission-prompt-tool", "stdio"])
+                );
+                assert!(!argv.contains(&"--permission-prompts"));
+                assert_eq!(names.contains(&"CLAUDE_CODE_DISABLE_AUTO_MEMORY"), filtered);
+                if filtered {
+                    assert!(
+                        argv.windows(2)
+                            .any(|pair| pair == ["--permission-mode", "dontAsk"])
+                    );
+                    assert_eq!(
+                        started["native_policy"],
+                        json!({"permission_mode":"dontAsk","sandbox_enabled":true})
+                    );
+                    let settings = argv
+                        .windows(2)
+                        .find(|pair| pair[0] == "--settings")
+                        .unwrap()[1];
+                    let settings: Value = serde_json::from_str(settings).unwrap();
+                    assert_eq!(settings["sandbox"]["enabled"], true);
+                    assert_eq!(settings["sandbox"]["failIfUnavailable"], true);
+                    assert_eq!(settings["sandbox"]["allowUnsandboxedCommands"], false);
+                    let deny_write = settings["sandbox"]["filesystem"]["denyWrite"]
+                        .as_array()
+                        .unwrap();
+                    assert_eq!(
+                        deny_write
+                            .contains(&json!(format!("/{}/**", root.join("worker-cwd").display()))),
+                        access == "read"
+                    );
+                    assert_eq!(
+                        settings["permissions"]["deny"],
+                        json!(["Bash(git push:*)", "Bash(curl:*)"])
+                    );
+                    assert_eq!(
+                        started["deny_files"],
+                        json!([
+                            {"path":user_settings,"status":"applied","count":1},
+                            {"path":project_settings,"status":"applied","count":1}
+                        ])
+                    );
+                } else {
+                    assert!(!argv.contains(&"--permission-mode"));
+                    assert!(!argv.contains(&"--settings"));
+                }
+            } else {
+                assert!(argv.contains(&"app-server"));
+                let request: Value =
+                    serde_json::from_slice(&fs::read(fixture.join("thread-open-request")).unwrap())
+                        .unwrap();
+                assert_eq!(request["method"], "thread/start");
+                assert_eq!(inspected["reported_policy"], reported);
+                if filtered {
+                    let mode = if access == "read" {
+                        "read-only"
+                    } else {
+                        "workspace-write"
+                    };
+                    let sandbox_arg = format!("sandbox_mode=\"{mode}\"");
+                    assert_eq!(request["params"]["sandbox"], mode);
+                    assert_eq!(request["params"]["approvalPolicy"], "never");
+                    assert!(argv.windows(2).any(|pair| pair == ["-c", &sandbox_arg]));
+                    assert!(
+                        argv.windows(2)
+                            .any(|pair| pair == ["-c", r#"approval_policy="never""#])
+                    );
+                    assert_eq!(
+                        started["native_policy"],
+                        json!({"sandbox_mode":mode,"approval_policy":"never"})
+                    );
+                } else {
+                    assert!(!argv.contains(&"-c"));
+                    assert!(request["params"].get("sandbox").is_none());
+                    assert!(request["params"].get("approvalPolicy").is_none());
+                }
+            }
+            if provider == "codex" || !filtered {
+                assert_eq!(started["deny_files"], json!([]));
+            }
+            if !filtered {
+                assert!(started.get("native_policy").is_none());
+            }
+
+            let second = peer
+                .tool(
+                    "follow_up",
+                    json!({"session":started["session"],"prompt":"next"}),
+                )
+                .await;
+            for field in [
+                "access",
+                "env",
+                "deny_files",
+                "native_policy",
+                "reported_policy",
+            ] {
+                assert_eq!(second[field], inspected[field]);
+            }
+            assert_eq!(
+                finished_by_polling(&mut peer, &second["run"]).await["text"],
+                "turn 2"
+            );
+            peer.tool("release_session", json!({"session":started["session"]}))
+                .await;
+        }
+        drop(peer.input);
+        assert!(
+            timeout(DEADLINE, peer.child.wait())
+                .await
+                .unwrap()
+                .unwrap()
+                .success()
+        );
+    }
+}
+
+#[tokio::test]
+async fn spawn_returns_while_native_initialize_is_waiting() {
+    let workspace = tempfile::tempdir().unwrap();
+    let mut peer = Peer::start(workspace.path(), None);
+    let fixture = workspace.path().join("codex");
+    fs::write(fixture.join("hold-initialize"), "").unwrap();
+    peer.initialize().await;
+    let spawn = peer
+        .request(
+            "tools/call",
+            json!({"name":"spawn","arguments":{"provider":"codex","prompt":"first"}}),
+        )
+        .await;
+    timeout(DEADLINE, async {
+        while !fixture.join("initialize-waiting").is_file() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("fixture did not receive initialize");
+
+    let response = timeout(Duration::from_secs(5), peer.receive()).await;
+    fs::write(fixture.join("release-initialize"), "").unwrap();
+    let response = response.expect("spawn waited for native initialization");
+    assert_eq!(response["id"], spawn);
+    let started = &response["result"]["structuredContent"];
+    assert_eq!(started["state"], "starting", "{response}");
+    assert_eq!(started["native_policy"]["sandbox_mode"], "read-only");
+    assert_eq!(started["env"]["set"]["DUE_WORKER_DEPTH"], "1");
+    assert_eq!(started["deny_files"], json!([]));
+    assert!(started.get("reported_policy").is_none());
+    assert_eq!(
+        finished_by_polling(&mut peer, &started["run"]).await["text"],
+        "turn 1"
+    );
+    drop(peer.input);
+    assert!(
+        timeout(DEADLINE, peer.child.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+}
+
+#[tokio::test]
+async fn spawn_rejects_broader_codex_policy_before_starting_a_turn() {
+    for (policy, reported, expected) in [
+        (
+            r#""sandbox":{"type":"dangerFullAccess"},"approvalPolicy":"never""#,
+            json!({"sandbox":{"type":"dangerFullAccess"},"approval_policy":"never"}),
+            "dangerFullAccess",
+        ),
+        (
+            r#""approvalPolicy":"on-request""#,
+            json!({"approval_policy":"on-request"}),
+            "on-request",
+        ),
+        // A response without either field leaves the policy unconfirmed.
+        ("", json!({}), "Reported sandbox unreported"),
+    ] {
+        let workspace = tempfile::tempdir().unwrap();
+        let mut peer = Peer::start(workspace.path(), None);
+        let fixture = workspace.path().join("codex");
+        fs::write(fixture.join("thread-policy"), policy).unwrap();
+        peer.initialize().await;
+        let started = peer
+            .tool(
+                "spawn",
+                json!({"provider":"codex","prompt":"must not start"}),
+            )
+            .await;
+        let result = finished_by_polling(&mut peer, &started["run"]).await;
+        assert_eq!(result["status"], "failed", "{result}");
+        assert_eq!(result["error"]["kind"], "provider");
+        let message = result["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("Requested sandbox read-only and approvalPolicy never"),
+            "{message}"
+        );
+        assert!(message.contains("Reported sandbox"), "{message}");
+        assert!(message.contains(expected), "{message}");
+        assert!(fixture.join("exited").is_file());
+        let input = fs::read_to_string(fixture.join("input.jsonl")).unwrap();
+        assert!(!input.contains("turn/start"), "{input}");
+        let inspected = peer.tool("inspect", json!({"run":started["run"]})).await;
+        assert_eq!(inspected["reported_policy"], reported);
+        peer.tool("release_session", json!({"session":started["session"]}))
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn read_claude_automatically_denies_permission_requests() {
+    let workspace = tempfile::tempdir().unwrap();
+    let mut peer = Peer::start(workspace.path(), None);
+    peer.initialize().await;
+    let started = peer
+        .tool(
+            "spawn",
+            json!({"provider":"claude","access":"read","prompt":"ask"}),
+        )
+        .await;
+    let result = finished_by_polling(&mut peer, &started["run"]).await;
+    assert_eq!(result["text"], "permission denied");
+    let inspected = peer.tool("inspect", json!({"run":started["run"]})).await;
+    assert_eq!(inspected["interactions"], json!([]));
+    let items = peer.read_all(&started["session"], &mut 0).await;
+    assert!(items.iter().any(|item| item["kind"] == "permission_denied"
+        && item["data"]["method"] == "can_use_tool"
+        && item["data"]["request_id"] == "permission-1"));
+    assert!(items.iter().all(|item| item["kind"] != "interaction"));
+    peer.tool("release_session", json!({"session":started["session"]}))
+        .await;
+}
+
+#[tokio::test]
+async fn malformed_claude_settings_refuse_spawn_before_launch() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    let mut peer = Peer::start(root, None);
+    fs::create_dir(root.join("claude-config")).unwrap();
+    fs::write(root.join("claude-config/settings.json"), "{invalid JSON").unwrap();
+    peer.initialize().await;
+    for access in ["read", "edit"] {
+        let result = peer.call("tools/call", json!({"name":"spawn","arguments":{"provider":"claude","access":access,"prompt":"first"}})).await;
+        assert_eq!(result["isError"], true);
+        let error = &result["structuredContent"]["error"];
+        assert_eq!(error["kind"], "invalid_input", "{error}");
+        assert!(error["message"].as_str().unwrap().contains("settings.json"));
+        assert!(!root.join("claude/argv").exists());
+    }
+}
+
+#[tokio::test]
+async fn profile_access_defaults_to_read_and_can_allow_edits() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    let catalog = root.join("profiles.json");
+    fs::write(
+        &catalog,
+        json!({"schema_version":1,"profiles":[
+            {"name":"reviewer","provider":"codex"},
+            {"name":"editor","provider":"codex","access":"edit"},
+            {"name":"claude-editor","provider":"claude","access":"edit"}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let mut peer = Peer::start_with(root, Some(&catalog), |command| {
+        command
+            .env("PROFILE_FIXTURE_TOKEN", "synthetic")
+            .env("PROFILE_FIXTURE_LABEL", "kept");
+    });
+    for provider in ["claude", "codex"] {
+        fs::write(root.join(provider).join("capture-names"), "").unwrap();
+    }
+    peer.initialize().await;
+    for (profile, provider, access) in [
+        ("reviewer", "codex", "read"),
+        ("editor", "codex", "edit"),
+        ("claude-editor", "claude", "edit"),
+    ] {
+        let fixture = root.join(provider);
+        let started = peer
+            .tool("spawn", json!({"profile":profile,"prompt":"first"}))
+            .await;
+        assert_eq!(started["access"], access);
+        assert_eq!(started["env"]["removed"], json!(["PROFILE_FIXTURE_TOKEN"]));
+        assert!(started.get("reported_policy").is_none());
+        assert_eq!(
+            finished_by_polling(&mut peer, &started["run"]).await["text"],
+            "turn 1"
+        );
+        let argv = fs::read_to_string(fixture.join("argv")).unwrap();
+        let argv: Vec<_> = argv.split_terminator('\0').collect();
+        if provider == "codex" {
+            let sandbox = if access == "edit" {
+                "workspace-write"
+            } else {
+                "read-only"
+            };
+            assert_eq!(started["native_policy"]["sandbox_mode"], sandbox);
+            let sandbox_arg = format!("sandbox_mode=\"{sandbox}\"");
+            assert!(argv.windows(2).any(|pair| pair == ["-c", &sandbox_arg]));
+        } else {
+            assert_eq!(started["native_policy"]["permission_mode"], "dontAsk");
+            assert!(
+                argv.windows(2)
+                    .any(|pair| pair == ["--tools", "Read,Glob,Grep,Edit,Write,Bash"])
+            );
+        }
+        let names = fs::read_to_string(fixture.join("variable-names")).unwrap();
+        assert!(names.lines().any(|name| name == "PROFILE_FIXTURE_LABEL"));
+        assert!(!names.lines().any(|name| name == "PROFILE_FIXTURE_TOKEN"));
+        peer.tool("release_session", json!({"session":started["session"]}))
+            .await;
+    }
+    drop(peer.input);
+    assert!(
+        timeout(DEADLINE, peer.child.wait())
+            .await
+            .unwrap()
+            .unwrap()
+            .success()
+    );
+}
+
+#[tokio::test]
 async fn stdio_drives_two_resident_sessions_and_settles_on_eof() {
     let workspace = tempfile::tempdir().unwrap();
     let mut peer = Peer::start(workspace.path(), None);
@@ -1849,6 +2267,10 @@ async fn stdio_drives_two_resident_sessions_and_settles_on_eof() {
         json!(["prompt", "provider"])
     );
     assert!(spawn["inputSchema"]["properties"].get("profile").is_none());
+    assert_eq!(
+        spawn["inputSchema"]["properties"]["access"]["default"],
+        "read"
+    );
     let release = listed["tools"]
         .as_array()
         .unwrap()
@@ -1869,7 +2291,10 @@ async fn stdio_drives_two_resident_sessions_and_settles_on_eof() {
     assert_eq!(tool_names(&listed), expected);
 
     let claude = peer
-        .tool("spawn", json!({"provider":"claude","prompt":"first"}))
+        .tool(
+            "spawn",
+            json!({"provider":"claude","prompt":"first","access":"inherit"}),
+        )
         .await;
     let codex = peer
         .tool("spawn", json!({"provider":"codex","prompt":"first"}))
@@ -2400,7 +2825,10 @@ async fn stalled_interrupt_does_not_block_sibling_approval_or_deadline() {
         .tool("spawn", json!({"provider":"codex","prompt":"startup-ask"}))
         .await;
     let claude = peer
-        .tool("spawn", json!({"provider":"claude","prompt":"ask"}))
+        .tool(
+            "spawn",
+            json!({"provider":"claude","prompt":"ask","access":"inherit"}),
+        )
         .await;
     let codex_pending = peer.awaiting_input(&codex["run"]).await;
     let claude_pending = peer.awaiting_input(&claude["run"]).await;
@@ -2587,9 +3015,9 @@ async fn profile_selection_freezes_native_options_across_follow_up() {
     let profiles = json!({
         "schema_version": 1,
         "profiles": [
-            {"name":"worker","provider":"claude","model":"fixture-claude",
+            {"name":"worker","provider":"claude","model":"fixture-claude","access":"inherit",
              "native_args":["--restricted","--strict-mcp-config","--tools","Read,Edit"]},
-            {"name":"reviewer","provider":"codex","model":"fixture-codex",
+            {"name":"reviewer","provider":"codex","model":"fixture-codex","access":"inherit",
              "native_args":["-c","sandbox_mode=\"read-only\"","-c","approval_policy=\"never\""]}
         ]
     });
@@ -2613,6 +3041,7 @@ async fn profile_selection_freezes_native_options_across_follow_up() {
         json!(["reviewer", "worker"])
     );
     assert!(schema["properties"].get("provider").is_none());
+    assert!(schema["properties"].get("access").is_none());
     assert_eq!(tool_names(&listed), RESIDENT_TOOLS);
     // Skills are static resources. Catalog mode still exposes no session templates.
     assert!(initialized["capabilities"]["resources"].is_object());
@@ -2642,6 +3071,7 @@ async fn profile_selection_freezes_native_options_across_follow_up() {
         json!({"profile":"../worker","prompt":"first"}),
         json!({"provider":"claude","prompt":"first"}),
         json!({"provider":"claude","profile":"worker","prompt":"first"}),
+        json!({"profile":"worker","access":"read","prompt":"first"}),
         json!({"prompt":"first"}),
     ] {
         let result = peer
@@ -2684,6 +3114,7 @@ async fn profile_selection_freezes_native_options_across_follow_up() {
             .tool("spawn", json!({"profile":profile,"prompt":"first"}))
             .await;
         assert_eq!(started["provider"], provider);
+        assert_eq!(started["access"], "inherit");
         let first = peer
             .tool("wait", json!({"runs":[started["run"]],"timeout_ms":10000}))
             .await;
@@ -2754,12 +3185,24 @@ async fn invalid_catalog_is_rejected_before_mcp_startup() {
             "unsupported by resident",
         ),
         (
-            json!([{"name":"worker","provider":"claude","native_args":["--restricted=false"]}]),
+            json!([{"name":"worker","provider":"claude","access":"inherit","native_args":["--restricted=false"]}]),
             "does not take a value",
         ),
         (
-            json!([{"name":"reviewer","provider":"codex","native_args":["-c","sandbox_mode=\"invalid\""]}]),
+            json!([{"name":"reviewer","provider":"codex","access":"inherit","native_args":["-c","sandbox_mode=\"invalid\""]}]),
             "invalid value",
+        ),
+        (
+            json!([{"name":"worker","provider":"claude","access":"read","native_args":["--permission-mode","bypassPermissions"]}]),
+            "invalid profile \"worker\": native option --permission-mode conflicts with --access. Set access: inherit to keep native arguments",
+        ),
+        (
+            json!([{"name":"reviewer","provider":"codex","native_args":["-csandbox_mode=\"danger-full-access\""]}]),
+            "invalid profile \"reviewer\": native -c configuration key sandbox_mode conflicts with --access. Set access: inherit to keep native arguments",
+        ),
+        (
+            json!([{"name":"editor","provider":"codex","access":"edit","native_args":["--config=approval_policy=\"on-request\""]}]),
+            "invalid profile \"editor\": native --config configuration key approval_policy conflicts with --access. Set access: inherit to keep native arguments",
         ),
     ] {
         fs::write(

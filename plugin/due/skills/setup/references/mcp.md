@@ -129,16 +129,11 @@ worker at the same depth. Due's SessionStart hook is silent inside workers.
 
 Every worker removes calling-session markers and host integration variables,
 including session IDs, messaging channels and SDK switches. The full list and
-matching rules are in `crates/due-core/src/environment.rs`. MCP `run` with
-`inherit` and resident workers started by `spawn` inherit the remaining server
-variables with the incremented depth. The same rule applies to `due run`
-without `--access`. The `spawn` result has no `env` field to report the
-removed names. Resident workers use native settings for memory, background
-tasks, MCP servers and plugins.
-
-When upgrading, account for tokens that earlier MCP `run` calls inherited.
-The default `read` access now filters secret-looking names and values.
-The structured run result reports environment changes by name in `env`.
+matching rules are in `crates/due-core/src/environment.rs`. `run` and `spawn`
+with `inherit` use provider default permissions and inherit the remaining
+server variables with the incremented depth. The same rule applies to
+`due run` without `--access`. Both tools report environment changes by name in
+`env`.
 Set `cwd` to select the server's working directory or a directory inside it.
 Relative paths resolve from the server's working directory, which is also the
 default. The boundary applies after resolving symlinks. To run in several
@@ -174,6 +169,30 @@ observation as soon as the current poll or local I/O finishes.
 
 See the resident worker reference in `delegate/references/resident.md` for wait, interaction and release semantics.
 
+## Spawn a resident worker
+
+`spawn` defaults to `access: read`. Use `edit` to also allow changes in the
+working directory. Both modes filter the server environment like `run`.
+With `inherit`, the provider's default permissions can include full access
+with automatic approval. The session keeps its access for every `follow_up`.
+
+`spawn` returns run and session references after admission. It reports `access`,
+`env`, `deny_files` and the `native_policy` Due requested before native startup.
+After Codex opens its thread, `inspect` shows `reported_policy`. Under `read` and `edit`, the run fails if Codex reports a broader policy or omits either field.
+
+As with one-shot runs, `read` and `edit` require readable, well-formed Claude
+settings. `spawn` returns `invalid_input` for an unreadable or malformed file.
+Due automatically denies Claude tool permission requests in both modes and
+records each denial.
+With `inherit`, Claude uses native settings for memory, background tasks, MCP
+servers and plugins.
+
+The Codex app server cannot ignore user configuration or exec rules. Resident
+Codex loads both, and configured MCP servers, hooks and notify commands can
+run. A matching allow rule can run a command outside the sandbox. For `read`
+and `edit`, Due sends the sandbox and approval policy as thread parameters and
+fails the run before starting a turn if Codex reports a broader policy.
+
 ## Named worker profiles
 
 The server operator can launch Due with
@@ -184,15 +203,18 @@ The file is loaded and validated before the server accepts MCP requests.
 {
   "schema_version": 1,
   "profiles": [
-    {"name": "author", "provider": "claude"},
+    {"name": "author", "provider": "claude", "access": "edit"},
     {"name": "reviewer", "provider": "codex", "interaction_mode": "reject"}
   ]
 }
 ```
 
 Profile entries can also set `model`, `effort`, `ephemeral`, and `native_args`.
-Native arguments use the core's resident option validation. Interaction mode
-defaults to `manual`. Use `reject` to stop a worker that requests an interaction.
+The profile sets `access`, which defaults to `read`. `read` and `edit` reject
+all resident native policy arguments, including Claude tool lists and
+restriction flags and Codex agent settings. Set `access: inherit` to keep
+native arguments. Interaction mode defaults to `manual`. Use `reject` to stop
+a worker that requests an interaction.
 The workspace and provider executable overrides come from server configuration.
 
 With a catalog, `tools/list` advertises the available profile names on

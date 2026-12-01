@@ -1,10 +1,10 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::{
-    result::RunResult,
-    types::{Effort, Provider},
+    result::{DenyFile, InvocationEnv, RunResult},
+    types::{Access, Effort, Provider},
 };
 
 /// Fixed requested configuration for one logical worker.
@@ -24,6 +24,16 @@ pub struct WorkerOptions {
     pub effort: Option<Effort>,
     /// Disable persisted native history; live follow-ups remain possible.
     pub ephemeral: bool,
+    /// Sandbox access to request. None uses the native configuration.
+    #[serde(
+        default,
+        serialize_with = "serialize_access",
+        deserialize_with = "deserialize_access"
+    )]
+    pub access: Option<Access>,
+    /// Host-selected Claude managed settings file and location of its sibling drop-ins.
+    #[serde(default = "crate::deny::managed_settings_path")]
+    pub managed_settings: Option<PathBuf>,
     /// Audited resident native policy arguments, never transport overrides.
     pub native_args: Vec<String>,
     /// Pending requests await an explicit caller response, or fail in reject mode.
@@ -41,6 +51,8 @@ impl WorkerOptions {
             model: None,
             effort: None,
             ephemeral: false,
+            access: None,
+            managed_settings: crate::deny::managed_settings_path(),
             native_args: Vec::new(),
             interaction_mode: InteractionMode::Manual,
         }
@@ -178,6 +190,15 @@ pub struct RunSnapshot {
     pub session: SessionRef,
     /// Fixed provider.
     pub provider: Provider,
+    /// Access selected for this worker, serialized as `inherit` for native defaults.
+    #[serde(serialize_with = "serialize_access")]
+    pub access: Option<Access>,
+    /// Requested launch settings prepared at admission.
+    #[serde(flatten)]
+    pub launch: Option<Arc<WorkerLaunchReport>>,
+    /// Policy fields Codex returned when opening its thread. An empty object means it reported none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reported_policy: Option<Arc<CodexReportedPolicy>>,
     /// Current execution state.
     pub state: RunState,
     /// Resume candidate when history was requested and an ID was observed.
@@ -186,6 +207,68 @@ pub struct RunSnapshot {
     pub result: Option<Arc<RunResult>>,
     /// Current native requests, with run/generation-scoped response tokens.
     pub interactions: Vec<Interaction>,
+}
+
+fn serialize_access<S: Serializer>(
+    access: &Option<Access>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(Access::selection(*access))
+}
+
+fn deserialize_access<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Access>, D::Error> {
+    match Option::<String>::deserialize(deserializer)?.as_deref() {
+        None | Some("inherit") => Ok(None),
+        Some(access) => access.parse().map(Some).map_err(serde::de::Error::custom),
+    }
+}
+
+/// Access-related settings for a resident provider launch.
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct WorkerLaunchReport {
+    /// Environment changes, including names of removed variables.
+    pub env: InvocationEnv,
+    /// Claude settings files considered for deny rule carryover.
+    pub deny_files: Vec<DenyFile>,
+    /// Policy Due requested through native launch arguments.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_policy: Option<NativePolicy>,
+}
+
+/// Native permission and sandbox settings Due requested for managed access.
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+#[non_exhaustive]
+pub enum NativePolicy {
+    /// Claude launch settings.
+    Claude {
+        /// Native permission mode.
+        permission_mode: &'static str,
+        /// Whether the sandbox was enabled in settings.
+        sandbox_enabled: bool,
+    },
+    /// Codex launch and thread settings.
+    Codex {
+        /// Native sandbox mode.
+        sandbox_mode: &'static str,
+        /// Native approval policy.
+        approval_policy: &'static str,
+    },
+}
+
+/// Optional policy values reported by the Codex thread response.
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct CodexReportedPolicy {
+    /// Native sandbox value, including any provider-returned details.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<serde_json::Value>,
+    /// Native approval policy value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval_policy: Option<serde_json::Value>,
 }
 
 /// Exact interaction generation. Native request IDs may be reused later.

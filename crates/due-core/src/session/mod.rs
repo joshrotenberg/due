@@ -3,6 +3,7 @@
 mod claude;
 mod codex;
 mod items;
+mod launch;
 mod policy;
 
 use std::{
@@ -21,8 +22,10 @@ use tokio::sync::{Mutex as AsyncMutex, Notify, oneshot};
 
 pub(crate) use items::ReadError as ItemReadError;
 pub use items::{PushQueue, SessionItems};
+pub(crate) use launch::Launch;
 
 use crate::{
+    Access,
     result::{ErrorKind, ReportedSettings, RequestedSettings, RunError, RunResult},
     types::{Effort, Provider},
 };
@@ -85,9 +88,9 @@ impl OpenOptions {
             .transpose()
     }
 
-    pub(crate) fn validate(&mut self) -> Result<(), String> {
+    pub(crate) fn validate(&mut self, access: Option<Access>) -> Result<(), String> {
         self.timeout_duration()?;
-        policy::validate_native_args(self.provider, &self.native_args)?;
+        policy::validate_native_args(self.provider, &self.native_args, access)?;
         crate::types::validate_model(self.model.as_deref())?;
         if self
             .resume
@@ -438,13 +441,13 @@ impl Backend {
         options: &OpenOptions,
         sink: EventSink,
         fork_source: Option<&str>,
-        child_depth: u64,
+        launch: &mut Launch,
     ) -> Result<Self, String> {
         match options.provider {
-            Provider::Claude => claude::Backend::open(options, sink, fork_source, child_depth)
+            Provider::Claude => claude::Backend::open(options, sink, fork_source, launch)
                 .await
                 .map(Self::Claude),
-            Provider::Codex => codex::Backend::open(options, sink, fork_source, child_depth)
+            Provider::Codex => codex::Backend::open(options, sink, fork_source, launch)
                 .await
                 .map(Self::Codex),
         }
@@ -513,19 +516,20 @@ impl Manager {
 
     /// Open a native session and return its identifiers and resolved options.
     /// Fails on invalid options, an occupied or closing manager, or native startup failure.
-    pub async fn open(&self, options: OpenOptions) -> Result<Value, RunError> {
+    pub async fn open(&self, mut options: OpenOptions) -> Result<Value, RunError> {
         let depth = crate::environment::WorkerDepth::from_lookup(|name| std::env::var_os(name));
         depth.check()?;
-        self.open_with_fork(options, None, depth.child()).await
+        options.validate(None).map_err(RunError::invalid)?;
+        self.open_with_fork(options, None, &mut Launch::inherited(depth.child()))
+            .await
     }
 
     pub(crate) async fn open_with_fork(
         &self,
-        mut options: OpenOptions,
+        options: OpenOptions,
         fork_source: Option<&str>,
-        child_depth: u64,
+        launch: &mut Launch,
     ) -> Result<Value, RunError> {
-        options.validate().map_err(RunError::invalid)?;
         let mut slot = self.session.lock().await;
         if self.stopping.load(Ordering::Acquire) {
             return Err(RunError::new(
@@ -537,6 +541,12 @@ impl Manager {
             return Err(RunError::new(
                 ErrorKind::SessionBusy,
                 "close the current session before opening another",
+            ));
+        }
+        let cwd = options.cwd.as_deref().expect("validated cwd");
+        if !cwd.is_dir() || cwd.canonicalize().ok().as_deref() != Some(cwd) {
+            return Err(RunError::invalid(
+                "worker directory changed before native startup",
             ));
         }
         let id = self
@@ -554,7 +564,7 @@ impl Manager {
         };
         sink.state.lock().unwrap().requested =
             RequestedSettings::new(options.model.as_deref(), options.effort);
-        let backend = match Backend::open(&options, sink.clone(), fork_source, child_depth).await {
+        let backend = match Backend::open(&options, sink.clone(), fork_source, launch).await {
             Ok(backend) => backend,
             Err(error) => {
                 sink.failed(error.clone());
@@ -1010,12 +1020,13 @@ mod tests {
     async fn shutdown_rejects_queued_session_creation() {
         let manager = Manager::default();
         manager.shutdown().await.unwrap();
-        let options: OpenOptions =
+        let mut options: OpenOptions =
             serde_json::from_value(json!({"provider":"claude", "binary":"/no-provider-needed"}))
                 .unwrap();
+        options.validate(None).unwrap();
         assert_eq!(
             manager
-                .open_with_fork(options, None, 1)
+                .open_with_fork(options, None, &mut Launch::inherited(1))
                 .await
                 .unwrap_err()
                 .message,

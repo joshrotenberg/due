@@ -92,7 +92,7 @@ fi"#)
             if [ -f "$DUE_SESSION_FIXTURE_DIR/fork-alias" ]; then native="$requested"; fi
             ancestry="$requested"
             if [ -f "$DUE_SESSION_FIXTURE_DIR/fork-wrong-source" ]; then ancestry="wrong-source"; fi
-            result "$id" '{"thread":{"id":"'"$native"'","forkedFromId":"'"$ancestry"'","turns":[]}}'
+            result "$id" '{"thread":{"id":"'"$native"'","forkedFromId":"'"$ancestry"'","turns":[]}'"$(thread_policy)"'}'
           fi
           ;;
         thread/start|thread/resume)
@@ -134,6 +134,7 @@ exec /bin/bash "$DUE_SESSION_FIXTURE_DIR/native" "$@"
     }
     fn options(&self) -> WorkerOptions {
         let mut options = WorkerOptions::new(self.provider, self.directory.path());
+        options.managed_settings = None;
         options.binary = Some(self.binary.clone());
         options.model = Some("fixture-model".into());
         options.effort = Some(Effort::High);
@@ -676,10 +677,15 @@ async fn cancelling_a_wait_does_not_cancel_work_and_stale_interrupt_cannot_hit_t
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cold_native_resume_preserves_provider_workspace_configuration_and_history() {
+    if !in_access_fixture_home() {
+        return;
+    }
     for provider in [Provider::Claude, Provider::Codex] {
         let fixture = Fixture::new(provider);
         let original = engine();
-        let run = original.spawn(fixture.assignment("first")).await.unwrap();
+        let mut assignment = fixture.assignment("first");
+        assignment.worker.access = Some(Access::Read);
+        let run = original.spawn(assignment).await.unwrap();
         let saved = finished(&original, &run).await.saved_session.unwrap();
         original.shutdown().await.unwrap();
         reaped(fixture.pid()).await;
@@ -691,6 +697,9 @@ async fn cold_native_resume_preserves_provider_workspace_configuration_and_histo
             .unwrap();
         let snapshot = finished(&fresh, &resumed).await;
         assert_eq!(snapshot.result.as_ref().unwrap().text, "turn 2");
+        assert_eq!(snapshot.access, Some(Access::Read));
+        assert_eq!(snapshot.result.as_ref().unwrap().access, snapshot.access);
+        assert_resumed_policy(&fixture, "thread/resume", "read-only");
         assert_eq!(snapshot.saved_session.unwrap().native_id, saved.native_id);
         let evidence = if provider == Provider::Claude {
             fs::read(fixture.directory.path().join("argv")).unwrap()
@@ -998,10 +1007,15 @@ async fn provider_failure_is_result_data_and_can_be_followed_by_a_successful_tur
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fork_branches_saved_history_and_preserves_the_source() {
+    if !in_access_fixture_home() {
+        return;
+    }
     for provider in [Provider::Claude, Provider::Codex] {
         let fixture = Fixture::new(provider);
         let engine = engine();
-        let source = engine.spawn(fixture.assignment("first")).await.unwrap();
+        let mut assignment = fixture.assignment("first");
+        assignment.worker.access = Some(Access::Edit);
+        let source = engine.spawn(assignment).await.unwrap();
         let original = finished(&engine, &source).await;
         let before = serde_json::to_value(&original).unwrap();
         let saved = original.saved_session.unwrap();
@@ -1013,6 +1027,10 @@ async fn fork_branches_saved_history_and_preserves_the_source() {
         let fork = finished(&engine, &run).await;
         let fork_pid = fixture.pid();
         let branch = fork.saved_session.unwrap();
+        assert_eq!(branch.worker.access, Some(Access::Edit));
+        assert_eq!(fork.access, branch.worker.access);
+        assert_eq!(fork.result.as_ref().unwrap().access, fork.access);
+        assert_resumed_policy(&fixture, "thread/fork", "workspace-write");
         assert_ne!(fork.session, original.session);
         assert_ne!(branch.native_id, saved.native_id);
         assert_eq!(branch.worker.cwd, saved.worker.cwd);
@@ -1055,6 +1073,68 @@ async fn fork_branches_saved_history_and_preserves_the_source() {
         engine.shutdown().await.unwrap();
         reaped(source_pid).await;
         reaped(fork_pid).await;
+    }
+}
+
+fn in_access_fixture_home() -> bool {
+    let thread = std::thread::current();
+    let name = thread.name().expect("test thread has a name");
+    if std::env::var("DUE_CORE_ACCESS_TEST").as_deref() == Ok(name) {
+        return true;
+    }
+    // A subprocess gives the access loader temporary homes without changing
+    // the environment shared by the other tests.
+    let home = tempfile::tempdir().unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("HOME", home.path())
+        .env("TMPDIR", home.path())
+        .env("CLAUDE_CONFIG_DIR", home.path().join("claude-config"))
+        .env("CODEX_HOME", home.path().join("codex-home"))
+        .env("DUE_CORE_ACCESS_TEST", name)
+        .current_dir(home.path())
+        .status()
+        .unwrap();
+    assert!(status.success(), "isolated test failed: {name}");
+    false
+}
+
+fn assert_resumed_policy(fixture: &Fixture, method: &str, sandbox: &str) {
+    let argv = fs::read_to_string(fixture.directory.path().join("argv")).unwrap();
+    let argv: Vec<_> = argv.split_terminator('\0').collect();
+    match fixture.provider {
+        Provider::Claude => {
+            assert!(
+                argv.windows(2)
+                    .any(|pair| pair == ["--permission-mode", "dontAsk"])
+            );
+            let settings = argv
+                .windows(2)
+                .find(|pair| pair[0] == "--settings")
+                .unwrap()[1];
+            let settings: serde_json::Value = serde_json::from_str(settings).unwrap();
+            assert_eq!(settings["sandbox"]["enabled"], true);
+            let cwd = fixture.directory.path().canonicalize().unwrap();
+            let scope = serde_json::json!(format!("/{}/**", cwd.display()));
+            let deny_write = settings["sandbox"]["filesystem"]["denyWrite"]
+                .as_array()
+                .unwrap();
+            assert_eq!(deny_write.contains(&scope), sandbox == "read-only");
+        }
+        Provider::Codex => {
+            let argument = format!("sandbox_mode=\"{sandbox}\"");
+            assert!(argv.windows(2).any(|pair| pair == ["-c", &argument]));
+            let request = fixture
+                .input()
+                .lines()
+                .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                .find(|request| request["method"] == method)
+                .expect("thread request");
+            assert_eq!(request["params"]["sandbox"], sandbox);
+            assert_eq!(request["params"]["approvalPolicy"], "never");
+        }
     }
 }
 

@@ -4,16 +4,34 @@ description: Read when starting resident workers, waiting for results, replying 
 
 # Run and release concurrent workers
 
-`spawn` starts a worker with the provider's own defaults unless the server's
-named profile overrides them. Those defaults can mean full access with no
-approvals. `spawn` has no access-mode input. For read-only multi-turn work,
-call `run` with `access: read`, then pass its native `session_id` as `resume`
-on the next `run` with the same access, provider and workspace.
+`spawn` defaults to `access: read`. Use `edit` to also allow edits in the
+working directory. Both modes filter secret-looking server variables. Use
+`inherit` for provider default permissions and the inherited server
+environment, with calling-session markers and host integration variables
+removed. A named profile supplies its own access, defaulting to `read`.
 
 For independent resident assignments, call `spawn` for each before waiting.
 Pass `provider` and `prompt`, or `profile` and `prompt` on a server with named
-profiles. Each call returns run and session references scoped to the connection.
-A session accepts one active run at a time.
+profiles. After admission, each call returns run and session references scoped
+to the connection, along with `access`, `env`, Claude `deny_files` and the
+`native_policy` Due requested. Use `inspect` for Codex `reported_policy` after
+the thread opens. Under `read` and `edit`, the run fails if Codex reports a broader policy or omits either field.
+A session accepts one active run at a time and keeps its access for each
+`follow_up`.
+
+Profiles using `read` or `edit` reject all resident native policy arguments.
+Set `access: inherit` to keep native arguments in a profile. As with one-shot
+runs, `read` and `edit` require readable, well-formed Claude settings. `spawn`
+returns `invalid_input` for an unreadable or malformed file. Due automatically
+denies Claude tool permission requests and records those denials. With
+`inherit`, Claude uses native settings for memory, background tasks, MCP
+servers and plugins.
+
+The Codex app server cannot ignore user configuration or exec rules. Resident
+Codex loads both, and configured MCP servers, hooks and notify commands can
+run. A matching allow rule can run a command outside the sandbox. For `read`
+and `edit`, Due sends the sandbox and approval policy as thread parameters and
+fails the run before starting a turn if Codex reports a broader policy.
 
 Observe several runs in one call, for example with
 `{"runs":["<first run>","<second run>"],"any":true,"timeout_ms":1000}`. Remove
@@ -32,7 +50,7 @@ two fields:
 
 - `interaction`: copy the entire token object from `inspect.interactions[].id`
   or `read_items.items[].interaction` for that pending request.
-- `response`: for Claude tool permission, send `{"behavior":"allow"}` or
+- `response`: for Claude tool permission under `inherit`, send `{"behavior":"allow"}` or
   `{"behavior":"deny","message":"Outside the assignment."}`. For Codex, use the
   shape expected by the request method. Command approvals commonly accept
   `{"decision":"accept"}`, `{"decision":"decline"}` or `{"decision":"cancel"}`.
