@@ -1,6 +1,5 @@
 ---
-name: use-cases
-description: Decide whether a task suits Due and match it to a pattern (bounded delegation, multi-turn specialist, review and revise, independent assignments, structured extraction, embedding in a program), with one provider or two.
+description: Read when choosing between fresh, resumed and resident sessions or coordinating independent assignments.
 ---
 
 # Use cases and patterns
@@ -33,15 +32,13 @@ points to the guide that holds the mechanics; it does not repeat them.
 
 | Pattern | Typical shape | Start with |
 | --- | --- | --- |
-| Bounded delegation | One assignment, one answer or change | `due run`; guide `run` |
-| Context-heavy specialist | Several turns building on what the worker already read | `due run --resume ID`, or a resident session; guides `run`, `mcp`, `rpc` |
-| Review, verify, revise | A fresh worker critiques work; the caller checks; the author revises | `due run` for review; `--resume` or a resident follow-up for revision |
-| Independent assignments | Several unrelated tasks at once | Separate `due run` processes the caller starts and collects |
-| Structured extraction or transformation | Output another step consumes | `due run --schema FILE --output json`; guide `contracts` |
-| Embedding in a caller | A program or pipeline uses Due as a step | `--output json` and exit codes, profiles, or `due rpc`; guides `contracts`, `profiles`, `rpc` |
+| Bounded delegation | One assignment, one answer or change | MCP `run` or CLI `due run`; `delegate/references/run.md` |
+| Context-heavy specialist | Several turns building on what the worker already read | `due run --resume ID`, or a resident session; `delegate/references/run.md`, `delegate/references/resident.md`, `setup/references/rpc.md` (RPC builds) |
+| Independent assignments | Several unrelated tasks at once | Concurrent MCP `run` calls, resident workers with `spawn`, or separate `due run` processes |
+| Structured extraction or transformation | Output another step consumes | `due run --schema FILE --output json`; `delegate/references/contracts.md` |
+| Embedding in a caller | A program or pipeline uses Due as a step | `--output json` and exit codes, profiles, or `due rpc`; `delegate/references/contracts.md`, `delegate/references/profiles.md`, `setup/references/rpc.md` (RPC builds) |
 
-`mcp` and `rpc` and their guides exist only when `due -h` and `due skills`
-list them. Reduced builds support one-shot assignments and saved-context
+Use `due skills list --all` to see the files included in this build. Reduced builds support one-shot assignments and saved-context
 follow-ups with `due run` and `--resume`; live resident supervision requires a
 build that includes `mcp` or `rpc`.
 
@@ -49,6 +46,7 @@ build that includes `mcp` or `rpc`.
 
 | Surface | Fresh | Live reuse | Saved resume | Saved fork |
 | --- | --- | --- | --- | --- |
+| Due MCP | `run` or `spawn` | `follow_up` on a resident session | `run` with `resume` | Unavailable |
 | `due run` | Run without `--resume` | Unavailable | `--resume NATIVE_ID` | Unavailable |
 | `due rpc` | `session.open` without `resume` | Start another turn on the open session | `session.open` with `resume: NATIVE_ID` | Unavailable |
 | Rust `due_core::Engine` (resident feature) | `spawn` | `follow_up(SessionRef, ...)` | `follow_up(SavedSession, ...)` | `fork(SavedSession, ...)` |
@@ -92,61 +90,24 @@ Resuming requires the explicit native session ID from a result. Due keeps no
 session registry and has no way to attach to another process's live session;
 named sessions and live attachment are experimental and not part of this build.
 
-### Review, verify, revise
+### Check a result
 
-A fresh session reviews a diff, document or analysis it did not produce. The
-same provider is a valid reviewer because the reviewer starts with a clean
-context; a different provider adds a second model's view when it is available
-and wanted. The caller runs the objective checks (tests, linters, a schema
-validator, source comparison) itself and treats the reviewer's verdict as
-input, not acceptance. If revision is needed, resume the author with the
-findings or send them in a resident follow-up.
-For issue work, start one author and one fresh reviewer. Give the reviewer
-the issue, diff and relevant repository evidence. Keep the two session IDs
-separate. If the author revises the change, continue the author with the findings
-and start a fresh reviewer with the new diff. Set a stopping point for
-revisions, then close resident sessions or stop resuming saved sessions when the
-issue is done. Either role can use either provider. A fork carries the source's
-history, which is useful for exploring a different approach and changes what the
-reviewer has seen.
+A regression test can succeed even if it never exercises the change. With the
+new test present, reverting the implementation in a disposable copy should make
+that test fail. Run it with the change applied to confirm that it passes.
 
-Use a fresh reviewer session for each review round. A reviewer resumed for a
-second round tends to approve without looking.
-
-An approving review from a run that opened no file and ran no command is
-unverified. Before counting an approval, check for tool activity. For a run
-started with `--trace-file`, read the `activities.by_kind` counts from
-`due trace summarize FILE --output json`; a reviewer that ran nothing shows no
-`command` or `tool_call` activity. On a resident surface, read the session
-items. If a reviewer's commands were denied (see `permission_denials` in a
-Claude result), check that it still read the diff and the changed files before
-counting the review. If there was no activity, rerun the review at higher
-effort. Low-effort reviewers have approved code with
-a planted bug without running anything.
-
-To check the plan first, have a second worker (the other provider when
-available) read the plan against the code, read-only, and restate it with
-corrections before the author implements. This found more problems than
-reviews of the finished diff did. The checker may widen scope, so the caller
-keeps the original scope and accepts only corrections within it.
-
-For behavior-changing work (features, fixes, performance), the caller can run a
-revert check. Copy the working directory, revert the non-test paths to HEAD in
-the copy, and run the new tests there. They should fail: tests that pass
-without the change do not test it. The check does not apply to refactors, and
-it does not replace a real run of the changed path.
-
-The [runnable author/reviewer example](https://github.com/joshrotenberg/due/blob/main/examples/core-compare/tests/author_reviewer.rs)
-uses fake Claude and Codex workers to demonstrate separate live follow-ups and
-cleanup. Run it from a Due source checkout on macOS or Linux:
-
-```sh
-cargo test --locked -p due-core-compare --test author_reviewer -- --nocapture
-```
+A worker checking a plan can propose a wider task than the one requested.
+Compare its findings with the original scope before acting on them. For a CLI
+review run captured with `--trace-file`, use
+`due trace summarize FILE --output json` to check what the reviewer actually
+did. The `activities.by_kind` counts show recorded commands and tool calls.
+Check the trace's coverage and the actual test results before accepting a claim.
 
 ### Independent assignments
 
-Start one `due run` per assignment and collect each result and exit status
+Send concurrent MCP `run` calls for independent turns. If a worker will need
+follow-ups, use `spawn` and keep its run and session references. With the CLI,
+start one `due run` per assignment and collect each result and exit status
 separately. Due has no scheduler, worker pool or queue: the caller and the OS
 own concurrency, rate limits and retries. Due does not isolate concurrent
 workers from each other. Give writing workers separate workspaces (for example
@@ -175,16 +136,16 @@ Ask for an answer that matches a JSON Schema the caller owns, then validate
 `structured_output` yourself before anything depends on it. Due passes the
 schema to the provider and does not validate, repair or retry. Examples:
 extract fields from invoices into records; classify log excerpts; turn
-free-form findings into a typed review verdict. Read `due skills show contracts`.
+free-form findings into a typed review verdict. Read `delegate/references/contracts.md`.
 
 ### Embedding in a caller
 
 A shell script, CI job or program can call `due run --output json` and branch
 on the exit code and `status`, keeping each result even when a run fails.
 Versioned JSON profiles carry provider and native settings between calls
-(`due skills show profiles`). A program that needs to hold a session and react
-to streamed items can speak the stdio JSON-RPC protocol directly
-(`due skills show rpc`). Observe progress with traces (`due skills show observe`).
+(`delegate/references/profiles.md`). A program that needs to hold a session and react
+to streamed items can speak the stdio JSON-RPC protocol directly. See
+`setup/references/rpc.md` (RPC builds). Observe progress with traces (`delegate/references/observe.md`).
 
 ## What stays with the caller
 
@@ -194,6 +155,4 @@ scope, chooses the provider, decides concurrency, verifies effects and decides
 whether to follow up. Preserve results, stderr and partial edits from failed or
 cancelled runs before acting on them.
 
-For an order larger than one assignment, `due skills show work-loop` is a
-procedure a caller can follow: pieces with finish lines, a worker per piece,
-retries, review, and a board and an inbox on disk.
+For a suggested workflow for an order with several pieces, see `work-loop/SKILL.md`.

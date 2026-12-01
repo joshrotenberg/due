@@ -234,6 +234,42 @@ policy, including inherited denials.
 
 ### Unattended Claude permissions
 
+With `due run --access read` or `--access edit`, Due carries Claude Code's
+`permissions.deny` entries into its generated settings. Claude gives a matching
+deny precedence over Due's tool grants. Due checks the following settings files.
+
+* `$CLAUDE_CONFIG_DIR/settings.json`, defaulting to `~/.claude/settings.json`.
+* `.claude/settings.json` and `.claude/settings.local.json` in the run's working
+  directory and at its repository root when those directories differ.
+* `/Library/Application Support/ClaudeCode/managed-settings.json` on macOS or
+  `/etc/claude-code/managed-settings.json` on Linux. Due then reads non-hidden
+  `*.json` files from the adjacent `managed-settings.d/`, in filename order.
+  Drop-ins also apply when the main managed file is absent.
+
+In a file-tool rule such as `Read(/secrets/**)`, a single leading slash is
+relative to the settings scope. Due anchors user rules at the Claude config
+directory. Project and local rules use the directory containing their `.claude`
+folder. Managed rules use the run's working directory. When settings scopes
+share a file, Due reads it once and gives user scope priority. Claude interprets `//` as the
+filesystem root and `~/` as the user's home. Shell rules retain their command
+patterns.
+
+The JSON result's `deny_files` entries give each applied path and rule count.
+Text dry runs list the files. Text runs warn on stderr for each skipped file.
+Pilot applies the same rules and reports applied and skipped files on stderr.
+
+User, project and local files must belong to the caller. Managed files and the
+drop-in directory must belong to root or the caller and must have no group or
+world write permission. Due skips symlinked files and settings directories
+and reports the reason for each skip. A malformed or unreadable settings file stops the
+run. Due also refuses files over 8 MiB or generated settings that would exceed
+128 KiB including the argument terminator. Dry runs perform the same checks
+and hide the settings argument when it contains inherited rules.
+
+Codex uses its own native execution rules. The Codex profile above inherits
+native rules and managed policy. With a Due access mode, `codex exec` receives
+`--ignore-rules` and `--ignore-user-config`.
+
 `--tools` controls which built-in tools Claude can call; it does not approve their use.
 `acceptEdits` permits file edits, but shell commands such as tests still need an
 allow rule. Due forwards these native settings and does not answer approval

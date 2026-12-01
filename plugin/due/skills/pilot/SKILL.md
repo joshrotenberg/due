@@ -1,14 +1,21 @@
 ---
 name: pilot
-description: Drive a Claude Code or Codex TUI in a private tmux server and hand the keyboard to a person.
+description: Use when a person needs to watch or take over a provider TUI, or agents need direct access to the same interactive session at different times.
+metadata:
+  kind: tool
 ---
 
 # Drive a provider TUI
 
-Let the user choose the driver. Use `due run` to hand over a turn and
-read back its result, as with a subagent. Use `due pilot` when a person may
-need to watch or take over, or when agents need direct access to the same
-session from time to time. Pilot requires the `pilot` Cargo feature and tmux 3.7 or newer for bracketed paste.
+Use `due pilot` when a person needs to watch or take over a provider TUI,
+or when agents need direct access to the same session from time to time.
+Pilot is a CLI command. For a headless turn, use the Due MCP `run` tool
+when available, or `due run`. Pilot requires the `pilot` build feature
+and tmux 3.7 or newer for bracketed paste.
+
+Start in the working directory with `due pilot start claude` or
+`due pilot start codex`. Send a prompt with `due pilot say`, hand over the
+keyboard with `due pilot take`, and finish with `due pilot stop`.
 
 A Pilot session starts at the caller's `DUE_WORKER_DEPTH` plus one. Due's
 SessionStart hook stays silent in that session. The session has one fewer

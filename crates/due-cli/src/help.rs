@@ -530,22 +530,18 @@ EXAMPLES:
     due skills show contracts --output json
 
 GUIDES:
-  overview    Getting started, mode selection, setup and troubleshooting
-  use-cases   Task fit, delegation, review, extraction and embedding patterns
-  work-loop   Carry out a larger order with workers, asking only when needed
-  run         Scope, execute and verify one foreground assignment
-  profiles    JSON configuration, overrides, native options and path resolution
-  contracts   Structured answers and one-shot result/error semantics
-  observe     Progress traces, cancellation and offline summaries
-  session     Local session history and live turns
-  Other guides depend on build features. Use the installed catalog to find
-  guidance for RPC, MCP and recall when available.
+  delegate    One assignment, the CLI run guide and resident worker tools
+  sessions    Local session history and live turns
+  setup       Plugin installation and client setup
+  work-loop   Suggested workflow for larger orders
+  Other skills and references depend on build features. Use list --all for
+  reference paths. Legacy names such as run, profiles and session still work.
 
 OUTPUT AND EXIT CODES:
   list --output json returns schema_version, cli_version and skills metadata.
   show NAME --output json returns the complete document in skill.content.
-  Text mode prints the catalog or complete SKILL.md. Discovery is offline and
-  read-only and needs no provider, source checkout or network.
+  Text prints the catalog or the selected file. Discovery is read-only and
+  needs no provider, source checkout or network.
   Unknown names exit 2. JSON mode returns a versioned error document.
   Help and guides describe this binary's supported commands and contracts.
 
@@ -555,10 +551,10 @@ LEARN MORE:
 pub const SKILLS_LIST: &str = r#"EXAMPLES:
   Discover installed guides
     due skills list
-    due skills list --output json
+    due skills list --all --output json
 
 OUTPUT AND EXIT CODES:
-  Text is the catalog of names and descriptions. JSON includes schema_version,
+  Text lists names, kinds and descriptions. JSON includes schema_version,
   cli_version and skills metadata. Guides depend on the build's features.
   Discovery is read-only and works offline without a provider or checkout.
 
@@ -571,7 +567,7 @@ pub const SKILLS_SHOW: &str = r#"EXAMPLES:
     due skills show contracts --output json
 
 OUTPUT AND EXIT CODES:
-  Text is the complete SKILL.md. JSON includes the document in skill.content.
+  Text prints the selected Markdown file. JSON returns it in skill.content.
   Unknown names exit 2 and return a versioned error document in JSON mode.
   The guide describes the installed binary's supported commands and contracts.
   Reading it requires no provider, source checkout or network.

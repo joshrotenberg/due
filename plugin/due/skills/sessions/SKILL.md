@@ -1,11 +1,18 @@
 ---
-name: session
-description: List, inspect, follow, and wait on local Claude Code and Codex sessions.
+name: sessions
+description: Use when you need to see which local Claude Code or Codex sessions are active, inspect a recent turn, or wait for its answer.
+metadata:
+  kind: tool
 ---
 
 # Read local sessions
 
-Use `due session` to inspect transcripts from Claude Code and Codex.
+When Due MCP tools are available, call `session_list` (for example with
+`{"here":true,"n":10}`). Choose the returned session ID and pass it as `id`
+to `session_show` for status or `session_last` for redacted turns.
+Call `session_wait` with that ID to observe an open turn. Its `timeout_ms` argument
+defaults to 1000 and accepts up to 10000. On `end: open`, wait again as needed.
+Use the CLI for streaming follow or when these tools are unavailable.
 The commands read the provider files under `~/.claude` and `~/.codex`,
 or the directories set by `CLAUDE_CONFIG_DIR` and `CODEX_HOME`.
 
@@ -22,15 +29,31 @@ Use a full ID, a unique prefix, or a session file with `show`, `last`,
 another command. List and show return an `outcome` and a `sessions` array
 with each session's directory, state, holder, and last prompt.
 
-A pilot session is a provider TUI that the `pilot` tool from the agent-rungs
-experiment runs inside tmux. List puts pilot sessions first. Its `-n` limit
-counts only other sessions. `PILOT_STATE_DIR` defaults to `~/.local/state/pilot`.
+A pilot session is a provider TUI running in a managed tmux pane. List puts pilot
+sessions first. Its `-n` limit counts only other sessions. `PILOT_STATE_DIR` defaults to `~/.local/state/pilot`.
 
 Use `--state working` to find active work. Repeat `--state` to match any
-listed state. Pass your full session ID to `--exclude` to omit your own
-session. MCP accepts the same filters as `state: ["working"]` and `exclude`.
-List returns the first nonblank line of the last prompt, with recognized
-secrets redacted. Set `--prompt-chars` or `prompt_chars` to keep 1 to 255
+listed state. MCP accepts the same filter as `state: ["working"]`.
+
+The SessionStart hook supplies the caller's ID in the context line
+"This conversation is PROVIDER session ID." Pass it as `exclude`
+(CLI `--exclude`) to omit your own session. If the line is unavailable,
+leave the filter unset and look for your latest prompt in the results.
+Session listing already includes active sessions. When locating one through
+Recall search or find instead, pass `include_active: true` (CLI
+`--include-active`). Leave ambiguous matches unresolved.
+
+`origin` describes how the session started. `yours` identifies an interactive
+session of yours, which could be another window. `pilot` identifies a managed
+tmux session, `ask` a Claude session titled `ask-child:DIR`, `headless` a
+Claude CLI or SDK noninteractive session, and `exec` a Codex exec session.
+Recall's `--origin` filter uses the provider's entrypoint or source labels
+(`cli`, `claude-desktop`, `sdk-cli`, `exec`, `vscode`) instead of these session
+classifications.
+
+`last_prompt` previews the latest recorded prompt. It can still describe a
+turn that finished hours ago. Use `state` and `turn` for current activity.
+List returns the first nonblank prompt line with recognized secrets redacted. Set `--prompt-chars` or `prompt_chars` to keep 1 to 255
 UTF-16 units (default 160), followed by `...` if more text remains.
 List JSON omits the transcript path by default. Use `--files` or `files: true`
 to include `file`.

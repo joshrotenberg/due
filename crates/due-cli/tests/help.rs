@@ -290,7 +290,7 @@ mod help_layout {
     #[test]
     fn documented_examples_parse_and_supported_previews_run_offline() {
         let scratch = tempfile::tempdir().unwrap();
-        let args = ["skills", "list", "--output", "json"];
+        let args = ["skills", "list", "--all", "--output", "json"];
         let catalog = stdout(due(scratch.path(), &args, Stdio::null()), &args);
         let catalog: serde_json::Value = serde_json::from_str(&catalog).unwrap();
         let guides = catalog["skills"]
@@ -298,6 +298,7 @@ mod help_layout {
             .unwrap()
             .iter()
             .map(|skill| skill["name"].as_str().unwrap())
+            .chain(["session"])
             .collect();
 
         let mut tree = cli::command();

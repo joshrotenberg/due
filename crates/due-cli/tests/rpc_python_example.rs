@@ -24,7 +24,7 @@ async fn run(scenario: &str) -> (TempDir, Output) {
     let dir = tempfile::tempdir().unwrap();
     let peer = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/rpc-example-peer.py");
     symlink(peer, dir.path().join("due")).unwrap();
-    let guide = include_str!("../embedded-skills/rpc/SKILL.md");
+    let guide = include_str!("../../../plugin/due/skills/setup/references/rpc.md");
     let source = guide
         .split("```python\n")
         .skip(1)

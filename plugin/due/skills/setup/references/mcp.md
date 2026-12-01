@@ -1,6 +1,5 @@
 ---
-name: mcp
-description: Run one turn, manage resident workers, or read local sessions from a stdio MCP client.
+description: Read when connecting an MCP host, configuring named profiles or checking tool limits.
 ---
 
 # Due over MCP
@@ -18,7 +17,7 @@ access level. Use `spawn` and the resident tools for follow-ups, live items, or
 permission replies. The session tools read Claude Code and Codex sessions on
 this machine, including sessions Due did not start. Every session tool
 redacts its entire response. Where a tool takes an `id`, pass a full session
-ID or a unique prefix. Plugin users can use the delegate skill with a Due
+ID or a unique prefix. Plugin users can follow `delegate/SKILL.md` with a Due
 connection configured by the host operator.
 
 Use `due plugin install --mcp` to add `.mcp.json` to the managed plugin and
@@ -39,6 +38,11 @@ it runs. Due does not read hook trust.
 The options require `mcp-stdio` and `recall`, respectively. Repeat setup with
 only the options you want to keep, or run `due plugin uninstall` to remove
 the plugin and its integrations.
+
+The server also exposes the enabled Agent Skills over the Skills extension
+(`io.modelcontextprotocol/skills`). Call `skills/list` for frontmatter and
+file manifests, then `resources/read` with a URI such as
+`skill://due/delegate/SKILL.md` or `skill://due/delegate/references/run.md`.
 
 | Tool | Use |
 | --- | --- |
@@ -105,7 +109,7 @@ errors to stderr. Progress goes to stderr on a terminal or when enabled by
 Recall tool error kinds are `busy` (slot occupied), `cancelled`, `invalid_input`
 (including query and offset errors), `session_lookup` (missing or ambiguous
 session), `revision_mismatch`, `index_unavailable`, `archive_io`, and `failed`
-(the worker did not finish). See `due skills show recall` for find, search,
+(the worker did not finish). See `recall/SKILL.md` for find, search,
 and transcript details.
 
 ## Run one turn
@@ -168,52 +172,7 @@ call returns `{"error":{"kind":"busy","message":"..."}}` as structured content.
 Session tools have their own four slots. Cancelling `session_wait` ends the
 observation as soon as the current poll or local I/O finishes.
 
-## Run and release concurrent workers
-
-Call `spawn` for each independent assignment before waiting for results. Each
-call returns its own run and session references. Use the same provider for
-several workers or mix providers. A session accepts one active run at a time
-and its references are scoped to the connection.
-
-Observe several runs in one call, for example with
-`{"runs":["<first run>","<second run>"],"any":true,"timeout_ms":1000}`. Remove
-finished runs from the next `any` wait. Check pending interactions with `inspect`
-and respond only within your authority. The caller verifies each result against
-the work. The connection allows at most 14
-positive-duration waits and 15 calls total across those waits, `interrupt`, and
-`release_session`. Extra calls return `busy` so a control awaiting settlement
-doesn't use the last slot needed by `respond`. Use `timeout_ms: 0` to poll, or
-retry a control rejected as `busy` after an admitted call settles.
-
-A `wait` timeout only ends the observation. Use `timeout_ms` on `spawn` or
-`follow_up` to set an execution deadline for that assignment. If a run is
-waiting for approval, respond with the exact interaction token or interrupt
-that run. Submit an authorized response independently if the provider is still
-waiting for it during an interrupt. A response receipt confirms acceptance for
-delivery; check subsequent items and the run result. If an interrupt returns
-`settlement`, use `inspect` to track the run until it finishes. Check the run's
-terminal status even if the interrupt call succeeded. Continue monitoring other
-workers while one is waiting for input or settlement.
-
-To keep a worker for follow-ups, collect a finished run's result and finish
-any waits that include it. Call `release_run` with `{"run":"<run reference>"}`.
-Success returns `{"released":true}` and frees a slot in the connection's
-retained-run budget. The session reference and journal cursor still work.
-An active run returns `busy`. Later lookups and waits still observing a
-released run return `unknown_run`.
-
-When done with a worker, wait for it to finish or interrupt it. Collect results
-and session items and finish any waits that refer to its runs before calling
-`release_session` with `{"session":"<session reference>"}`. Success returns
-`{"released":true}` and expires the session and its run references. Other
-workers on the connection remain available. When the wrapper confirms an
-abnormal provider exit, release still succeeds and includes the diagnostic in
-`exit_error`. A settlement error retains the records and capacity reservation.
-
-To end the whole stdio connection, close stdin, keep reading stdout through
-EOF, and await the Due process. Disconnect starts cleanup for all workers still
-owned by the connection. An unsettled worker does not prevent cleanup of its
-siblings.
+See the resident worker reference in `delegate/references/resident.md` for wait, interaction and release semantics.
 
 ## Named worker profiles
 

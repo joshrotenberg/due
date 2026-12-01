@@ -287,9 +287,14 @@ fn actual_success_failure_and_trace_records_match_exported_contracts() {
             fs::write(&answer_schema, "true").unwrap();
             let output = Command::new(env!("CARGO_BIN_EXE_due"))
                 .env_clear()
+                .env(
+                    "DUE_TEST_MANAGED_SETTINGS",
+                    dir.path().join("managed-settings.json"),
+                )
                 .current_dir(dir.path())
                 .env("PATH", "/usr/bin:/bin")
                 .env("TMPDIR", dir.path())
+                .env("HOME", dir.path())
                 .env("FIXTURE_TOKEN", "synthetic")
                 .args([
                     "run",

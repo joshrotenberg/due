@@ -64,9 +64,23 @@ impl Peer {
         catalog: Option<&Path>,
         configure: impl FnOnce(&mut Command),
     ) -> Self {
+        Self::start_binary(due_binary(), root, catalog, configure)
+    }
+
+    fn start_binary(
+        binary: PathBuf,
+        root: &Path,
+        catalog: Option<&Path>,
+        configure: impl FnOnce(&mut Command),
+    ) -> Self {
         let cwd = root.join("worker-cwd");
         fs::create_dir(&cwd).unwrap();
-        let mut command = due_command(root);
+        let mut command = Command::new(binary);
+        command
+            .env_clear()
+            .env("PATH", env::var_os("PATH").unwrap_or_default())
+            .env("TMPDIR", root);
+        session_roots(&mut command, root);
         command
             .env_remove("DUE_WORKER_DEPTH")
             .env_remove("DUE_MAX_WORKER_DEPTH")
@@ -82,6 +96,10 @@ impl Peer {
             command.arg("--profiles").arg(path);
         }
         configure(&mut command);
+        command.env(
+            "DUE_TEST_MANAGED_SETTINGS",
+            root.join("managed-settings.json"),
+        );
         let mut child = command.spawn().unwrap();
         Self {
             input: child.stdin.take().unwrap(),
@@ -292,7 +310,12 @@ exec /bin/sh "$DUE_MCP_FIXTURE_DIR/native" "$@"
     )
     .unwrap();
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
-    Peer::start_with(root, None, |command| {
+    let binary = if provider == "claude" {
+        env!("CARGO_BIN_EXE_due").into()
+    } else {
+        due_binary()
+    };
+    Peer::start_binary(binary, root, None, |command| {
         command
             .env(
                 format!("DUE_MCP_{}_BINARY", provider.to_uppercase()),
@@ -358,6 +381,64 @@ async fn stdio_negotiates_only_the_original_protocol_versions() {
             assert_eq!(response["error"]["code"], -32022, "{response}");
         }
     }
+}
+
+#[tokio::test]
+async fn skill_manifests_and_resources_match_the_cli() {
+    let workspace = tempfile::tempdir().unwrap();
+    let mut peer = Peer::start(workspace.path(), None);
+    let initialized = peer.initialize().await;
+    assert!(
+        initialized["capabilities"]["extensions"]["io.modelcontextprotocol/skills"].is_object()
+    );
+    let catalog = due_command(workspace.path())
+        .args(["skills", "list", "--all", "--output", "json"])
+        .output()
+        .await
+        .unwrap();
+    assert!(catalog.status.success());
+    let catalog: Value = serde_json::from_slice(&catalog.stdout).unwrap();
+    let mut expected: std::collections::BTreeMap<_, _> = catalog["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (format!("skill://due/{}", f["path"].as_str().unwrap()), f))
+        .collect();
+    let listed = peer.call("skills/list", json!({})).await;
+    for skill in listed["skills"].as_array().unwrap() {
+        let entry = expected[skill["uri"].as_str().unwrap()];
+        assert_eq!(skill["frontmatter"]["name"], entry["name"]);
+        assert_eq!(skill["frontmatter"]["description"], entry["description"]);
+        assert_eq!(skill["frontmatter"]["metadata"]["kind"], entry["kind"]);
+        for file in skill["resources"].as_array().unwrap() {
+            let uri = file["uri"].as_str().unwrap();
+            let path = expected.remove(uri).unwrap()["path"].as_str().unwrap();
+            let shown = due_command(workspace.path())
+                .args(["skills", "show", path])
+                .output()
+                .await
+                .unwrap();
+            assert!(shown.status.success(), "{path}");
+            let read = peer.call("resources/read", json!({"uri": uri})).await;
+            let content = &read["contents"][0];
+            assert_eq!(content["uri"], uri);
+            assert_eq!(
+                content["text"].as_str().unwrap().as_bytes(),
+                shown.stdout,
+                "{uri}"
+            );
+            assert_eq!(file["size"], shown.stdout.len());
+            assert_eq!(
+                file["digest"],
+                tower_mcp::skills::sha256_digest(&shown.stdout)
+            );
+        }
+    }
+    assert!(
+        expected.is_empty(),
+        "missing resources: {:?}",
+        expected.keys()
+    );
 }
 
 #[tokio::test]
@@ -578,11 +659,10 @@ async fn run_reports_removed_names_for_read_and_inherit_access() {
     let binary = root.join("fixture-provider");
     fs::write(&binary, include_bytes!("fixtures/fake-agent.sh")).unwrap();
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut peer = Peer::start_with(root, None, |command| {
+    let mut peer = Peer::start_binary(env!("CARGO_BIN_EXE_due").into(), root, None, |command| {
         command
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
-            .env("HOME", root)
             .env("TMPDIR", root)
             .env("HOME", root)
             .env("CODEX_SESSION_ID", "fixture-session")
@@ -2521,12 +2601,10 @@ async fn profile_selection_freezes_native_options_across_follow_up() {
     );
     assert!(schema["properties"].get("provider").is_none());
     assert_eq!(tool_names(&listed), RESIDENT_TOOLS);
-    assert!(initialized["capabilities"].get("resources").is_none());
-    // Without the resources capability, listing templates is not a method.
-    let id = peer.request("resources/templates/list", json!({})).await;
-    let templates = peer.receive().await;
-    assert_eq!(templates["id"], id, "{templates}");
-    assert_eq!(templates["error"]["code"], -32601, "{templates}");
+    // Skills are static resources. Catalog mode still exposes no session templates.
+    assert!(initialized["capabilities"]["resources"].is_object());
+    let templates = peer.call("resources/templates/list", json!({})).await;
+    assert_eq!(templates["resourceTemplates"], json!([]));
 
     for (name, arguments) in [
         (

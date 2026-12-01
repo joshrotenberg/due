@@ -24,25 +24,31 @@ fn capture(command: &mut Command) -> Output {
     child.wait_with_output().unwrap()
 }
 
-const SKILLS: &[&str] = &[
-    #[cfg(feature = "mcp-stdio")]
-    "mcp",
+// Expected public routes are independent of the production catalog.
+const ENTRIES: &[&str] = &[
+    "delegate",
+    "sessions",
+    "setup",
+    "work-loop",
     #[cfg(feature = "pilot")]
     "pilot",
-    #[cfg(all(unix, feature = "mcp-stdio"))]
-    "repl",
-    "overview",
-    "use-cases",
-    "work-loop",
-    "profiles",
-    "run",
-    "contracts",
-    "observe",
-    "session",
     #[cfg(feature = "recall")]
     "recall",
+];
+const REFERENCES: &[(&str, &str)] = &[
+    ("delegate", "contracts"),
+    ("delegate", "observe"),
+    ("delegate", "profiles"),
+    ("delegate", "resident"),
+    ("delegate", "run"),
+    ("delegate", "use-cases"),
+    ("setup", "overview"),
+    #[cfg(feature = "mcp-stdio")]
+    ("setup", "mcp"),
+    #[cfg(all(unix, feature = "mcp-stdio"))]
+    ("setup", "repl"),
     #[cfg(feature = "rpc")]
-    "rpc",
+    ("setup", "rpc"),
 ];
 
 struct Standalone {
@@ -119,16 +125,6 @@ fn envelope(output: &Output, code: i32) -> Value {
     value
 }
 
-fn canonical(name: &str) -> String {
-    fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("embedded-skills")
-            .join(name)
-            .join("SKILL.md"),
-    )
-    .unwrap()
-}
-
 #[cfg(feature = "recall")]
 #[test]
 fn recall_guide_names_only_supported_subcommands_and_flags() {
@@ -202,10 +198,6 @@ fn recall_guide_names_only_supported_subcommands_and_flags() {
     for subcommand_help in help.values() {
         all_flags.extend(help_flags(subcommand_help));
     }
-    let plugin_install = standalone.run(&["plugin", "install", "--help"]);
-    success(&plugin_install);
-    let plugin_help = String::from_utf8(plugin_install.stdout).unwrap();
-    all_flags.extend(help_flags(&plugin_help).filter(|flag| matches!(*flag, "--mcp" | "--hook")));
     let last = standalone.run(&["session", "last", "--help"]);
     success(&last);
     let last = String::from_utf8(last.stdout).unwrap();
@@ -242,8 +234,8 @@ fn relocated_binary_lists_embedded_skills_without_provider_or_assets() {
                 skill["name"].as_str().unwrap()
             })
             .collect();
-        assert_eq!(skills.len(), SKILLS.len());
-        assert_eq!(names, SKILLS.iter().copied().collect());
+        assert_eq!(skills.len(), ENTRIES.len());
+        assert_eq!(names, ENTRIES.iter().copied().collect());
         catalogs.push(catalog);
     }
     assert!(catalogs.windows(2).all(|pair| pair[0] == pair[1]));
@@ -270,88 +262,108 @@ fn text_catalog_lists_names_and_descriptions_and_defaults_to_list() {
 #[test]
 fn show_returns_complete_canonical_documents_in_text_and_json() {
     let standalone = Standalone::new();
-    for &name in SKILLS {
-        let expected = canonical(name);
-        let frontmatter = expected
-            .strip_prefix("---\n")
-            .and_then(|rest| rest.split_once("\n---\n"))
-            .expect("embedded skill must have YAML frontmatter");
-        assert!(
-            frontmatter
-                .0
-                .lines()
-                .any(|line| line == format!("name: {name}"))
-        );
-        assert!(frontmatter.0.lines().any(|line| {
-            line.strip_prefix("description:")
-                .is_some_and(|description| !description.trim().is_empty())
-        }));
-        assert!(!frontmatter.1.trim().is_empty());
-
-        let output = standalone.run(&["skills", "show", name]);
-        success(&output);
-        assert_eq!(output.stdout, expected.as_bytes());
-        for args in [
-            vec!["skills", "show", name, "--output", "json"],
-            vec!["skills", "--output", "json", "show", name],
-        ] {
-            let output = standalone.run(&args);
-            success(&output);
-            let value = envelope(&output, 0);
-            assert_eq!(value["skill"]["name"], name);
-            assert_eq!(value["skill"]["content"], expected);
-            assert!(
-                !value["skill"]["description"]
-                    .as_str()
-                    .unwrap()
-                    .trim()
-                    .is_empty()
-            );
-        }
-    }
-    standalone.assert_no_files_written();
-}
-
-/// Every `due skills show NAME` route in the shipped guides and the plugin
-/// skills must name a guide in the catalog. Reduced builds intentionally mention
-/// the RPC guide conditionally, so the check runs on builds that include it.
-#[cfg(feature = "rpc")]
-#[test]
-fn guide_routes_name_catalog_entries() {
-    let mut documents: Vec<(String, String)> = SKILLS
+    let entries = ENTRIES
         .iter()
-        .map(|&name| (format!("embedded-skills/{name}"), canonical(name)))
-        .collect();
-    for skill in ["delegate", "work-loop", "recall"] {
-        documents.push((
-            format!("plugin/due/skills/{skill}"),
-            fs::read_to_string(
-                Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../plugin/due/skills")
-                    .join(skill)
-                    .join("SKILL.md"),
-            )
-            .unwrap(),
-        ));
-    }
-    let mut routes = 0;
-    for (source, text) in &documents {
-        for rest in text.split("due skills show ").skip(1) {
-            let name: String = rest
-                .chars()
-                .take_while(|c| c.is_ascii_lowercase() || *c == '-')
-                .collect();
-            if name.is_empty() {
-                continue; // Placeholder such as `NAME`.
-            }
-            routes += 1;
+        .map(|&name| (name, format!("{name}/SKILL.md")));
+    let refs = REFERENCES
+        .iter()
+        .map(|&(skill, name)| (name, format!("{skill}/references/{name}.md")));
+    let all = envelope(
+        &standalone.run(&["skills", "list", "--all", "--output", "json"]),
+        0,
+    );
+    let listed = all["skills"].as_array().unwrap();
+    assert_eq!(listed.len(), ENTRIES.len() + REFERENCES.len());
+    for (name, path) in entries.chain(refs) {
+        let expected = fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../plugin/due/skills")
+                .join(&path),
+        )
+        .unwrap();
+        let item = listed.iter().find(|s| s["path"] == path).unwrap();
+        assert_eq!(item["name"], name);
+        let kind = if path.ends_with("/SKILL.md") {
+            let header = expected
+                .strip_prefix("---\n")
+                .unwrap()
+                .split_once("\n---\n")
+                .unwrap()
+                .0;
+            assert!(header.lines().any(|l| l == format!("name: {name}")));
+            let kind = if name == "work-loop" {
+                "example"
+            } else {
+                "tool"
+            };
+            assert!(header.lines().any(|line| line == format!("  kind: {kind}")));
+            kind
+        } else {
+            let header = expected
+                .strip_prefix("---\n")
+                .unwrap()
+                .split_once("\n---\n")
+                .unwrap()
+                .0;
+            assert_eq!(
+                header.strip_prefix("description: ").unwrap(),
+                item["description"]
+            );
+            "reference"
+        };
+        assert_eq!(item["kind"], kind);
+        // A skill may explain path lookup or cite another file, but must
+        // already contain its own procedure.
+        for args in expected.split("due skills show ").skip(1) {
+            let route = args
+                .split(|c: char| !(c.is_ascii_alphanumeric() || "-_/.".contains(c)))
+                .next()
+                .unwrap();
             assert!(
-                SKILLS.contains(&name.as_str()),
-                "{source} routes to unknown guide {name:?}"
+                due_skills::find(route).is_none_or(|file| file.path() != path),
+                "{path} directs the reader back to itself"
             );
         }
+        for route in [name, &path, path.strip_suffix(".md").unwrap()] {
+            let output = standalone.run(&["skills", "show", route]);
+            success(&output);
+            assert_eq!(output.stdout, expected.as_bytes(), "{route}");
+        }
+        let output = standalone.run(&["skills", "--output", "json", "show", name]);
+        let value = envelope(&output, 0);
+        assert_eq!(value["skill"]["name"], name);
+        assert_eq!(value["skill"]["content"], expected);
+        assert_eq!(value["skill"]["description"], item["description"]);
     }
-    assert!(routes > 0, "no guide routes found");
+    for (available, name, path) in [
+        (cfg!(feature = "rpc"), "rpc", "setup/references/rpc.md"),
+        (cfg!(feature = "pilot"), "pilot", "pilot/SKILL.md"),
+        (cfg!(feature = "recall"), "recall", "recall/SKILL.md"),
+        (
+            cfg!(feature = "mcp-stdio"),
+            "mcp",
+            "setup/references/mcp.md",
+        ),
+        (
+            cfg!(all(unix, feature = "mcp-stdio")),
+            "repl",
+            "setup/references/repl.md",
+        ),
+    ] {
+        if !available {
+            for route in [name, path] {
+                let output = standalone.run(&["skills", "show", route, "--output", "json"]);
+                assert_eq!(envelope(&output, 2)["error"]["kind"], "invalid_input");
+            }
+        }
+    }
+    let alias = standalone.run(&["skills", "show", "session"]);
+    success(&alias);
+    assert_eq!(
+        alias.stdout,
+        standalone.run(&["skills", "show", "sessions"]).stdout
+    );
+    standalone.assert_no_files_written();
 }
 
 #[test]
@@ -510,13 +522,6 @@ fn repl_requires_unix_and_mcp_stdio() {
     let catalog = envelope(&output, 0);
     let catalog = catalog["skills"].as_array().unwrap();
     assert!(catalog.iter().all(|skill| skill["name"] != "repl"));
-    let overview = catalog
-        .iter()
-        .find(|skill| skill["name"] == "overview")
-        .unwrap();
-    let description = overview["description"].as_str().unwrap();
-    assert!(description.contains("REPL, MCP, and raw RPC in builds that provide them"));
-
     let output = standalone.run(&["skills", "show", "overview"]);
     success(&output);
     let overview = String::from_utf8(output.stdout).unwrap();

@@ -71,10 +71,12 @@ def generated_pages(due):
             sections = help_sections(due, command, output, 1)
             pages[f"help/{name}.md"] = "\n".join(sections).encode()
 
-    catalog = json.loads(due.run("skills", "list", "--output", "json"))
+    catalog = json.loads(due.run("skills", "list", "--all", "--output", "json"))
     for skill in catalog["skills"]:
         name = skill["name"]
-        pages[f"guides/{name}.md"] = due.run("skills", "show", name)
+        # Keep the published URL for the former singular session guide.
+        page = "session" if name == "sessions" else name
+        pages[f"guides/{page}.md"] = due.run("skills", "show", name)
 
     _, marker, values = due.help(("schema",)).partition("Possible values:\n")
     if not marker:

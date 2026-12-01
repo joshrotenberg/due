@@ -200,17 +200,6 @@ fn source_distribution_has_its_docs_contracts_and_no_plugin_services() {
         "docs/src/run/index.md",
         "docs/src/dogfooding.md",
         "docs/src/mcp/rpc.md",
-        "crates/due-cli/embedded-skills/overview/SKILL.md",
-        "crates/due-cli/embedded-skills/use-cases/SKILL.md",
-        "crates/due-cli/embedded-skills/work-loop/SKILL.md",
-        "crates/due-cli/embedded-skills/profiles/SKILL.md",
-        "crates/due-cli/embedded-skills/repl/SKILL.md",
-        "crates/due-cli/embedded-skills/rpc/SKILL.md",
-        "crates/due-cli/embedded-skills/run/SKILL.md",
-        "crates/due-cli/embedded-skills/contracts/SKILL.md",
-        "crates/due-cli/embedded-skills/observe/SKILL.md",
-        "crates/due-cli/embedded-skills/session/SKILL.md",
-        "crates/due-cli/embedded-skills/recall/SKILL.md",
     ] {
         document(&root, path);
     }

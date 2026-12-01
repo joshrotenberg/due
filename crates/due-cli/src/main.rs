@@ -34,6 +34,10 @@ use due_core::oneshot::{self, RunObserver, RunOptions};
 use cli::{Command, Output, PromptSource, Provider, RunArgs, RunCommand, TraceFormat};
 use result::{RunError, RunResult};
 
+fn managed_settings_path() -> Option<std::path::PathBuf> {
+    oneshot::managed_settings_path()
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     match cli::parse().command {
@@ -75,7 +79,8 @@ async fn run_command(input: RunCommand) -> ExitCode {
         "request field net"
     };
     let (run, options) = match request::resolve(input, &mut intake_provider).and_then(|run| {
-        let options = run.execution_options();
+        let mut options = run.execution_options();
+        options.managed_settings = managed_settings_path();
         options
             .validate_net()
             .map_err(|error| RunError::invalid(format!("{net_source}: {}", error.message)))?;
@@ -345,6 +350,9 @@ fn render(output: Output, result: &RunResult, diagnostics: bool) -> io::Result<(
                         env.passed.len(),
                         env.not_set.len(),
                     )?;
+                }
+                for file in &result.deny_files {
+                    writeln!(stdout, "{file}")?;
                 }
                 let args = invocation
                     .args

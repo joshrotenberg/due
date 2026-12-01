@@ -50,6 +50,8 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct Config {
     /// Working directory for workers and the default and boundary for one-shot runs.
     pub cwd: PathBuf,
+    /// Host-selected Claude managed settings for one-shot turns.
+    pub managed_settings: Option<PathBuf>,
     /// Claude executable override. The core otherwise resolves it from PATH.
     pub claude_binary: Option<PathBuf>,
     /// Codex executable override. The core otherwise resolves it from PATH.
@@ -65,6 +67,7 @@ impl Config {
     pub fn new(cwd: impl Into<PathBuf>) -> Self {
         Self {
             cwd: cwd.into(),
+            managed_settings: due_core::oneshot::managed_settings_path(),
             claude_binary: None,
             codex_binary: None,
             limits: Limits::default(),
@@ -214,6 +217,23 @@ struct Read {
     limit: Option<usize>,
 }
 
+fn skill_set() -> tower_mcp::skills::SkillSet {
+    use tower_mcp::skills::{SkillBuilder, SkillSet};
+
+    let mut set = SkillSet::new();
+    for entry in due_skills::entries() {
+        let mut skill =
+            SkillBuilder::new(format!("due/{}", entry.skill)).skill_md(entry.content().as_bytes());
+        for reference in
+            due_skills::files().filter(|f| f.skill == entry.skill && f.kind == "reference")
+        {
+            skill = skill.file(reference.file, reference.content().as_bytes());
+        }
+        set = set.skill(skill).expect("valid embedded skill");
+    }
+    set
+}
+
 fn router(app: Arc<App>) -> McpRouter {
     let mut spawn_schema =
         serde_json::to_value(schemars::schema_for!(Spawn)).expect("spawn schema serializes");
@@ -246,11 +266,16 @@ fn router(app: Arc<App>) -> McpRouter {
         format!("{instructions}\n\n{}", due_recall::mcp::RECALL_INSTRUCTIONS)
     };
     let router = McpRouter::new()
+        .skills(skill_set())
         .server_info("due-mcp", env!("CARGO_PKG_VERSION"))
         .instructions(instructions)
         .tool(
             ToolBuilder::new("spawn")
-                .description(format!("Start a worker in the server's working directory using {selector}. Due removes the calling-session markers and host integration variables listed in crates/due-core/src/environment.rs. The spawn result has no env field to report the removed names."))
+                .description(format!("Start a worker in the server's working directory using {selector}. \
+                    The provider's own defaults apply unless a named profile overrides them. This can mean full access with no approvals. \
+                    The spawn tool has no access mode. For read-only multi-turn work on a server offering run, use run with access: read \
+                    on each turn and pass the previous session_id as resume. Due removes calling-session markers and host integration variables. \
+                    The spawn result has no env field to report the removed names."))
                 .input_schema(spawn_schema)
                 .extractor_handler(app.clone(), |State(app): State<Arc<App>>, Json(input): Json<Spawn>| async move {
                     let worker = match app.select_worker(&input) {
