@@ -212,13 +212,21 @@ removes secret-looking names and values. Use `--env-mode allowlist` or
 request `env_mode: "allowlist"` to keep only a fixed system baseline, the
 selected provider's variables, explicit pass-throughs and Due-set variables.
 The baseline includes locale, terminal, XDG, proxy and TLS trust variables.
-A baseline value containing a password URL or a recognized secret pattern
-still needs explicit pass-through. The selected provider's sign-in and
-endpoint variables skip the value checks and can be exposed to commands.
-Claude's configuration directory and cloud routing settings pass the
-allowlist, as does Codex's `CODEX_HOME` when using Codex. Pass any cloud
-credential variables explicitly with the allowlist. The flag overrides the
-request field, and either requires an access mode.
+The fixed locale categories are `LC_ALL`, `LC_CTYPE`, `LC_COLLATE`,
+`LC_MESSAGES`, `LC_MONETARY`, `LC_NUMERIC`, `LC_TIME`, `LC_ADDRESS`,
+`LC_IDENTIFICATION`, `LC_MEASUREMENT`, `LC_NAME`, `LC_PAPER` and
+`LC_TELEPHONE`. Baseline values undergo the URL password and secret
+redaction checks. The selected provider's sign-in and endpoint variables
+skip value checks in `filter` mode. In `allowlist` mode, pass provider or
+proxy URLs with passwords explicitly.
+
+Claude keeps `CLAUDE_CONFIG_DIR`. Its cloud routing allowlist covers only
+Bedrock (`CLAUDE_CODE_USE_BEDROCK`, `AWS_REGION`, `AWS_DEFAULT_REGION`,
+`AWS_PROFILE`, `AWS_CONFIG_FILE`) and Vertex (`CLAUDE_CODE_USE_VERTEX`,
+`CLOUD_ML_REGION`, `ANTHROPIC_VERTEX_PROJECT_ID`). Pass other routing names
+and cloud credential variables explicitly with `--env`. Codex keeps
+`CODEX_HOME` and `CODEX_CA_CERTIFICATE`. The flag overrides the request
+field, and either requires an access mode.
 Repeat `--env NAME` to pass a caller variable through, or set `env` to an
 array of names in the request. Repeated flags replace that array. To clear
 it, omit `env` or set it to `[]`. JSON results and plans report removed,

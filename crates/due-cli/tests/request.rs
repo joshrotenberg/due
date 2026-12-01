@@ -1408,6 +1408,46 @@ fn env_mode_overlays_the_profile_and_reports_the_selected_policy() {
 }
 
 #[test]
+fn allowlist_filters_the_launched_provider_environment() {
+    for provider in ["claude", "codex"] {
+        let fixture = Fixture::new(provider);
+        let mut command = fixture.command("capture_environment");
+        command
+            .args([
+                "--provider",
+                provider,
+                "-p",
+                "test",
+                "--access",
+                "read",
+                "--env-mode",
+                "allowlist",
+                "--env",
+                "PASSED_SETTING",
+                "--output",
+                "json",
+            ])
+            .env("CUSTOM_SETTING", "ordinary")
+            .env("PASSED_SETTING", "explicit")
+            .env("LC_NUMERIC", "C");
+        for name in ["DUE_TEST_DIR", "DUE_TEST_MODE", "DUE_TEST_PROVIDER"] {
+            command.args(["--env", name]);
+        }
+        let executed = result(&run(&mut command), 0, "succeeded");
+        assert_eq!(executed["env"]["mode"], "allowlist");
+
+        let names = String::from_utf8(fixture.capture("variable-names")).unwrap();
+        let has = |name| names.lines().any(|entry| entry == name);
+        assert!(
+            !has("CUSTOM_SETTING"),
+            "{provider} received an unlisted name"
+        );
+        assert!(has("LC_NUMERIC"), "{provider} lost an allowlisted name");
+        assert!(has("PASSED_SETTING"), "{provider} lost an explicit name");
+    }
+}
+
+#[test]
 fn env_mode_requires_access_even_when_filter_is_explicit() {
     let fixture = Fixture::new("codex");
     for mode in ["filter", "allowlist"] {

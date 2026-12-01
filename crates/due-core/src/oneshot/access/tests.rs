@@ -212,6 +212,53 @@ fn userinfo_passwords_and_recognized_values_are_filtered_even_for_exempt_names()
 }
 
 #[test]
+fn url_password_check_skips_extra_authority_slashes_in_both_modes() {
+    for (value, has_password) in [
+        ("http:///user:opaque@proxy.invalid", true),
+        (r"http://\/\user:opaque@proxy.invalid", true),
+        ("http:////user@proxy.invalid", false),
+        ("file:///path", false),
+    ] {
+        assert_eq!(url_has_password(value), has_password, "{value}");
+        for mode in [EnvMode::Filter, EnvMode::Allowlist] {
+            assert_eq!(
+                filtered(Provider::Codex, "HTTPS_PROXY", value, mode),
+                has_password,
+                "{mode:?}: {value}",
+            );
+        }
+    }
+}
+
+#[test]
+fn allowlist_requires_explicit_pass_through_for_provider_urls_with_passwords() {
+    for (provider, name) in [
+        (Provider::Claude, "ANTHROPIC_BASE_URL"),
+        (Provider::Codex, "OPENAI_BASE_URL"),
+    ] {
+        let value = "https://user:opaque@gateway.invalid";
+        let parent = || [(name.into(), value.into())];
+        let filter = child_env(
+            provider,
+            parent(),
+            &[],
+            ChildEnvMode::Run(EnvMode::Filter),
+            1,
+        );
+        assert_eq!(filter.vars[name], value);
+
+        let allowlist = ChildEnvMode::Run(EnvMode::Allowlist);
+        let removed = child_env(provider, parent(), &[], allowlist, 1);
+        assert!(!removed.vars.contains_key(name));
+        assert_eq!(removed.changes.removed, [name]);
+
+        let passed = child_env(provider, parent(), &[name.into()], allowlist, 1);
+        assert_eq!(passed.vars[name], value);
+        assert_eq!(passed.changes.passed, [name]);
+    }
+}
+
+#[test]
 fn allowlist_keeps_baseline_names_and_checks_their_values() {
     let baseline = [
         "PATH",
@@ -223,8 +270,19 @@ fn allowlist_keeps_baseline_names_and_checks_their_values() {
         "TZ",
         "LANG",
         "LANGUAGE",
+        "LC_ALL",
         "LC_CTYPE",
+        "LC_COLLATE",
         "LC_MESSAGES",
+        "LC_MONETARY",
+        "LC_NUMERIC",
+        "LC_TIME",
+        "LC_ADDRESS",
+        "LC_IDENTIFICATION",
+        "LC_MEASUREMENT",
+        "LC_NAME",
+        "LC_PAPER",
+        "LC_TELEPHONE",
         "TERM",
         "COLORTERM",
         "XDG_CONFIG_HOME",
@@ -251,6 +309,7 @@ fn allowlist_keeps_baseline_names_and_checks_their_values() {
                 ("CODEX_THREAD_ID", "caller"),
                 ("SOME_SECRET_FILE", "/fixture/secret"),
                 ("LCUSTOM", "ordinary"),
+                ("LC_API_TOKEN", "opaque"),
                 ("HTTPS_PROXY", "https://test:opaque@proxy.invalid:8080"),
                 ("NODE_EXTRA_CA_CERTS", "sk-abcdefghijklmnopqrstuvwxyz"),
                 ("DUE_WORKER_DEPTH", "42"),
@@ -270,6 +329,7 @@ fn allowlist_keeps_baseline_names_and_checks_their_values() {
             "CUSTOM_SETTING",
             "HTTPS_PROXY",
             "LCUSTOM",
+            "LC_API_TOKEN",
             "NODE_EXTRA_CA_CERTS",
             "SOME_SECRET_FILE",
         ]
@@ -301,13 +361,15 @@ fn allowlist_keeps_only_the_selected_providers_settings_and_hints_at_cloud_crede
     let claude = [
         ("ANTHROPIC_API_KEY", "sk-abcdefghijklmnopqrstuvwxyz"),
         ("ANTHROPIC_AUTH_TOKEN", "fixture"),
-        ("ANTHROPIC_BASE_URL", "https://test:opaque@gateway.invalid"),
+        ("ANTHROPIC_BASE_URL", "https://gateway.invalid"),
         ("CLAUDE_CODE_OAUTH_TOKEN", "fixture"),
         ("CLAUDE_CONFIG_DIR", "/fixture/claude"),
         ("CLAUDE_CODE_USE_BEDROCK", "1"),
         ("CLAUDE_CODE_USE_VERTEX", "yes"),
         ("AWS_REGION", "us-east-1"),
+        ("AWS_DEFAULT_REGION", "us-east-1"),
         ("AWS_PROFILE", "fixture"),
+        ("AWS_CONFIG_FILE", "/fixture/aws-config"),
         ("CLOUD_ML_REGION", "us-central1"),
         ("ANTHROPIC_VERTEX_PROJECT_ID", "fixture"),
     ];
@@ -315,8 +377,9 @@ fn allowlist_keeps_only_the_selected_providers_settings_and_hints_at_cloud_crede
         ("OPENAI_API_KEY", "sk-abcdefghijklmnopqrstuvwxyz"),
         ("CODEX_API_KEY", "fixture"),
         ("CODEX_ACCESS_TOKEN", "fixture"),
-        ("OPENAI_BASE_URL", "https://test:opaque@gateway.invalid"),
+        ("OPENAI_BASE_URL", "https://gateway.invalid"),
         ("CODEX_HOME", "/fixture/codex"),
+        ("CODEX_CA_CERTIFICATE", "/fixture/codex-cert.pem"),
     ];
     for (provider, kept, excluded) in [
         (Provider::Claude, &claude[..], &codex[..]),
@@ -329,6 +392,7 @@ fn allowlist_keeps_only_the_selected_providers_settings_and_hints_at_cloud_crede
                 .copied()
                 .chain([
                     ("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "/fixture"),
+                    ("CLAUDE_CODE_USE_FOUNDRY", "1"),
                     ("GOOGLE_APPLICATION_CREDENTIALS", "/fixture/adc.json"),
                 ])
                 .map(|(name, value)| (name.into(), value.into())),
@@ -344,6 +408,7 @@ fn allowlist_keeps_only_the_selected_providers_settings_and_hints_at_cloud_crede
         }
         for name in [
             "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+            "CLAUDE_CODE_USE_FOUNDRY",
             "GOOGLE_APPLICATION_CREDENTIALS",
         ] {
             assert!(!env.vars.contains_key(name));

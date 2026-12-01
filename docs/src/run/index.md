@@ -206,15 +206,25 @@ when networking is off. A command can use the agent only if the sandbox allows
 it to connect to the socket.
 
 Set `--env-mode allowlist` or request `env_mode` to `allowlist` to keep only
-the [fixed baseline](../spec/access.md#allowlist), selected provider variables,
-explicit pass-through names, and Due-set variables. The baseline covers system,
-locale, terminal, XDG, proxy and TLS trust variables. Baseline values still
-undergo the value check. Pass a proxy with a password explicitly using
-`--env NAME`. Claude keeps `CLAUDE_CONFIG_DIR` and its cloud routing names.
-Codex keeps `CODEX_HOME`. Cloud credential variables require explicit
-pass-through in this mode. An explicit policy selection requires an access
-mode, and the flag overrides the request field. JSON results and dry-run plans
-report the selected policy in `env.mode` and removed names in `env.removed`.
+the fixed baseline, selected provider variables, explicit pass-through names,
+and Due-set variables. The baseline covers system, locale, terminal, XDG,
+proxy and TLS trust variables. The locale categories are `LC_ALL`, `LC_CTYPE`,
+`LC_COLLATE`, `LC_MESSAGES`, `LC_MONETARY`, `LC_NUMERIC`, `LC_TIME`,
+`LC_ADDRESS`, `LC_IDENTIFICATION`, `LC_MEASUREMENT`, `LC_NAME`, `LC_PAPER`
+and `LC_TELEPHONE`. Baseline values still undergo the value check. Pass a
+proxy with a password explicitly using `--env NAME`. See the
+[full allowlist](../spec/access.md#allowlist).
+
+Claude keeps `CLAUDE_CONFIG_DIR`. Its cloud routing allowlist covers only
+Bedrock (`CLAUDE_CODE_USE_BEDROCK`, `AWS_REGION`, `AWS_DEFAULT_REGION`,
+`AWS_PROFILE`, `AWS_CONFIG_FILE`) and Vertex (`CLAUDE_CODE_USE_VERTEX`,
+`CLOUD_ML_REGION`, `ANTHROPIC_VERTEX_PROJECT_ID`). Pass other routing names
+and cloud credential variables explicitly with `--env`. Codex keeps
+`CODEX_HOME` and `CODEX_CA_CERTIFICATE`.
+
+An explicit policy selection requires an access mode, and the flag overrides
+the request field. JSON results and dry-run plans report the selected policy
+in `env.mode` and removed names in `env.removed`.
 
 Claude drops the caller's model and effort environment overrides, disables
 background tasks and refuses messages from other Claude sessions.
@@ -222,10 +232,11 @@ background tasks and refuses messages from other Claude sessions.
 Due keeps the selected provider's own sign-in and endpoint variables. Claude
 keeps `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`
 and `ANTHROPIC_BASE_URL`. Codex keeps `OPENAI_API_KEY`, `CODEX_API_KEY`,
-`CODEX_ACCESS_TOKEN` and `OPENAI_BASE_URL`. The selected provider's variables
-skip the value checks. Due filters those variables from the other provider's
-environment by default. These values are available to the provider and can
-be exposed to the commands it runs. The filter covers the launch environment.
+`CODEX_ACCESS_TOKEN` and `OPENAI_BASE_URL`. In `filter` mode, the selected
+provider's variables skip value checks. In `allowlist` mode, a URL password
+requires explicit pass-through even in a provider variable. Due filters these
+variables from the other provider's environment by default. Commands the
+provider runs can see kept values. The filter covers the launch environment.
 A command with `--net` can still read files the sandbox exposes, including
 credentials on disk, and use variables or local services it can access.
 

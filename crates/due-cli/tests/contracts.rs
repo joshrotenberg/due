@@ -513,6 +513,9 @@ fn trace_summary_contract_covers_empty_trace_and_both_error_kinds() {
 #[test]
 fn request_access_and_planned_environment_have_version_one_schemas() {
     let request = exported("request");
+    let env_mode = &request["properties"]["env_mode"];
+    assert!(env_mode.get("default").is_none());
+    assert_eq!(env_mode["enum"], json!(["filter", "allowlist"]));
     for access in ["read", "edit", "", "write"] {
         assert_eq!(
             matches(

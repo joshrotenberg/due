@@ -110,6 +110,7 @@ fn url_has_password(value: &str) -> bool {
             return false;
         }
         let authority = value[index + delimiter.len()..]
+            .trim_start_matches(['/', '\\'])
             .split(|ch: char| {
                 ch.is_whitespace() || matches!(ch, '/' | '?' | '#' | '"' | '\'' | '<' | '>')
             })
@@ -288,7 +289,7 @@ pub(super) fn child_env(
 
 fn filtered(provider: Provider, name: &str, value: &str, mode: EnvMode) -> bool {
     if let Some(owner) = provider_env(name) {
-        return owner != provider;
+        return owner != provider || (mode == EnvMode::Allowlist && url_has_password(value));
     }
     let remove_name = match mode {
         EnvMode::Filter => secret_name(name),
@@ -308,6 +309,19 @@ fn allowlisted(provider: Provider, name: &str) -> bool {
         "TZ",
         "LANG",
         "LANGUAGE",
+        "LC_ALL",
+        "LC_CTYPE",
+        "LC_COLLATE",
+        "LC_MESSAGES",
+        "LC_MONETARY",
+        "LC_NUMERIC",
+        "LC_TIME",
+        "LC_ADDRESS",
+        "LC_IDENTIFICATION",
+        "LC_MEASUREMENT",
+        "LC_NAME",
+        "LC_PAPER",
+        "LC_TELEPHONE",
         "TERM",
         "COLORTERM",
         "XDG_CONFIG_HOME",
@@ -328,19 +342,20 @@ fn allowlisted(provider: Provider, name: &str) -> bool {
         "NODE_EXTRA_CA_CERTS",
     ];
     BASELINE.contains(&name)
-        || name.starts_with("LC_")
         || match provider {
             Provider::Claude => {
                 matches!(
                     name,
                     "CLAUDE_CONFIG_DIR"
                         | "AWS_REGION"
+                        | "AWS_DEFAULT_REGION"
                         | "AWS_PROFILE"
+                        | "AWS_CONFIG_FILE"
                         | "CLOUD_ML_REGION"
                         | "ANTHROPIC_VERTEX_PROJECT_ID"
                 ) || CLOUD_AUTH.iter().any(|(switch, _)| *switch == name)
             }
-            Provider::Codex => name == "CODEX_HOME",
+            Provider::Codex => matches!(name, "CODEX_HOME" | "CODEX_CA_CERTIFICATE"),
         }
 }
 

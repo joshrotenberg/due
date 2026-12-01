@@ -354,8 +354,9 @@ ACCESS:
   filter, removes secret-looking names and values. With --env-mode allowlist,
   Due keeps a fixed system baseline, selected provider variables and explicitly
   passed names. Baseline values still undergo secret checks. The selected
-  provider's sign-in and endpoint variables skip value checks and can be
-  exposed to commands. Repeat --env NAME to pass caller variables through.
+  provider's sign-in and endpoint variables skip value checks in filter mode.
+  Allowlist mode checks those variables for URL passwords. Repeat --env NAME
+  to pass caller variables through.
   Both options require --access or request access. JSON output reports the
   policy and removed, passed and missing names. Text execution warns before
   launch for requested names that were not set.

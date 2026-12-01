@@ -48,8 +48,7 @@
     "env_mode": {
       "type": "string",
       "enum": ["filter", "allowlist"],
-      "default": "filter",
-      "description": "Worker environment policy. An explicit value requires read or edit access after merging. --env-mode overrides this field."
+      "description": "Worker environment policy. Omitting this field means filter when an access mode is set. An explicit value requires read or edit access after merging. --env-mode overrides this field."
     },
     "env": {
       "type": "array",
