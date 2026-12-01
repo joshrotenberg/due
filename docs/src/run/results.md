@@ -182,8 +182,13 @@ Error kinds are `invalid_input`, `authentication`, `max_turns`, `max_budget`,
 `configuration`, `session_not_found`, `session_busy`, `worker_depth_limit`,
 `unsupported`, `provider`, `protocol`, `io`, `timeout`, `cancelled`, and
 `not_found`. Typed wrapper failures and verified
-native error codes supply these categories; unrecognized native failures remain
-`provider`. No message parsing is added by Due. `unsupported` covers a reported
+native error codes supply most of these categories; unrecognized native failures
+remain `provider`. `authentication` is the exception: for Claude, Due and the
+wrapper recognize a credential failure by matching known phrases in the
+provider's output, such as `Not logged in · Please run /login` or a message that
+starts with `login expired`. A rate limit or quota failure recognized the same
+way is reported as `provider`. These phrase lists follow the provider versions
+in use. `unsupported` covers a reported
 unsupported CLI version. Provider error categories still exit 1; callers can
 inspect `error.kind` for recovery decisions without parsing prose. Partial
 metadata is retained whenever the wrapper makes it available; some classified

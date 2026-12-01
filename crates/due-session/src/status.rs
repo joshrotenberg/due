@@ -121,9 +121,13 @@ pub enum Origin {
     Pilot,
     /// Claude Code, titled `ask-child:DIR`.
     Ask,
-    /// Claude Code, started by `claude -p` or the SDK, not by `ask`.
+    /// Claude Code, started by `due run --access` and titled `due-child:DIR`.
+    Due,
+    /// Claude Code, started by `claude -p` or the SDK, with no Due or `ask`
+    /// title.
     Headless,
-    /// Codex, started by `codex exec`. An `ask` child looks the same.
+    /// Codex, started by `codex exec`. A Due or `ask` Codex child looks the
+    /// same.
     Exec,
     /// A Claude Code or Codex window.
     Yours,
@@ -135,6 +139,7 @@ impl Origin {
         match self {
             Origin::Pilot => "pilot",
             Origin::Ask => "ask",
+            Origin::Due => "due",
             Origin::Headless => "headless",
             Origin::Exec => "exec",
             Origin::Yours => "yours",
@@ -310,8 +315,9 @@ struct Marks {
     originator: Option<String>,
     /// Codex: another session started this one.
     subagent: bool,
-    /// Claude Code: the title `ask` gives its children.
-    ask: bool,
+    /// Claude Code: the origin a child's title names (`ask-child:` or
+    /// `due-child:`).
+    titled: Option<Origin>,
 }
 
 /// The value of `"key":"..."` where it first appears, as it is written.
@@ -322,6 +328,18 @@ fn field(text: &str, key: &str) -> Option<String> {
 }
 
 const ASK_TITLE: &str = "\"customTitle\":\"ask-child:";
+/// The session name `due run --access` gives a Claude worker.
+const DUE_TITLE: &str = "\"customTitle\":\"due-child:";
+
+fn titled(text: &str) -> Option<Origin> {
+    if text.contains(DUE_TITLE) {
+        Some(Origin::Due)
+    } else if text.contains(ASK_TITLE) {
+        Some(Origin::Ask)
+    } else {
+        None
+    }
+}
 
 fn marks(file: &SessionFile) -> io::Result<Marks> {
     let mut start = vec![0; 4096];
@@ -336,21 +354,21 @@ fn marks(file: &SessionFile) -> io::Result<Marks> {
             cwd: field(&start, "cwd"),
             originator: field(&start, "originator"),
             subagent: start.contains("\"source\":{\"subagent\""),
-            ask: false,
+            titled: None,
         },
         Provider::Claude => {
-            let mut ask = start.contains(ASK_TITLE);
-            if !ask {
+            let mut origin = titled(&start);
+            if origin.is_none() {
                 // Claude Code writes the title again as the file grows.
                 let mut source = File::open(&file.path)?;
                 let size = source.metadata()?.len();
                 source.seek(SeekFrom::Start(size.saturating_sub(PIECE)))?;
                 let mut end = Vec::new();
                 source.read_to_end(&mut end)?;
-                ask = String::from_utf8_lossy(&end).contains(ASK_TITLE);
+                origin = titled(&String::from_utf8_lossy(&end));
             }
             Marks {
-                ask,
+                titled: origin,
                 ..Marks::default()
             }
         }
@@ -506,8 +524,8 @@ fn finish(
     let origin = if pilot.is_some() {
         Origin::Pilot
     } else if provider == Some(Provider::Claude) {
-        if marks.ask {
-            Origin::Ask
+        if let Some(origin) = marks.titled {
+            origin
         } else if matches!(entrypoint.as_deref(), Some("sdk-cli" | "sdk-ts")) {
             Origin::Headless
         } else {
@@ -878,6 +896,28 @@ mod tests {
         dir
     }
 
+    #[test]
+    fn a_claude_worker_started_by_due_run_has_the_due_origin() {
+        let dir = TestDir::new();
+        dir.write(
+            &format!(".claude/projects/-work-app/{CLAUDE_ID}.jsonl"),
+            br#"{"type":"custom-title","customTitle":"due-child:app"}
+{"type":"user","cwd":"/work/app","entrypoint":"sdk-cli","message":{"role":"user","content":"Review the diff."}}
+{"type":"assistant","cwd":"/work/app","entrypoint":"sdk-cli","message":{"stop_reason":"end_turn","content":[{"type":"text","text":"No findings."}]}}
+"#,
+        );
+        let list = sessions(
+            &roots(&dir),
+            &Holders::read(&roots(&dir), &Fake::default()).expect("holders"),
+            &query(),
+            SystemTime::UNIX_EPOCH,
+        )
+        .expect("a list");
+        let claude = by_id(&list, CLAUDE_ID);
+        assert_eq!(claude.origin, Origin::Due);
+        assert_eq!(claude.origin.name(), "due");
+    }
+
     fn query() -> Query {
         Query {
             within: Some(Duration::from_secs(86400)),
@@ -916,6 +956,7 @@ mod tests {
 
         let codex = by_id(&list, CODEX_ID);
         assert_eq!(codex.cwd.as_deref(), Some("/work/lib"));
+        assert_eq!(codex.origin.name(), "yours");
         assert_eq!(codex.last_prompt.as_deref(), Some("Look at the PR."));
         assert_eq!(codex.origin, Origin::Yours);
         // Written a moment ago, open, and nobody has it yet.

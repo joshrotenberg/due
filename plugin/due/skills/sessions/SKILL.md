@@ -45,7 +45,8 @@ Recall search or find instead, pass `include_active: true` (CLI
 
 `origin` describes how the session started. `yours` identifies an interactive
 session of yours, which could be another window. `pilot` identifies a managed
-tmux session, `ask` a Claude session titled `ask-child:DIR`, `headless` a
+tmux session, `due` a Claude worker started by `due run --access` (titled
+`due-child:DIR`), `ask` a Claude session titled `ask-child:DIR`, `headless` a
 Claude CLI or SDK noninteractive session, and `exec` a Codex exec session.
 Recall's `--origin` filter uses the provider's entrypoint or source labels
 (`cli`, `claude-desktop`, `sdk-cli`, `exec`, `vscode`) instead of these session

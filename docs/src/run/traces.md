@@ -9,11 +9,13 @@ due run --provider codex --stdin --output json --trace=json 2>progress.jsonl
 ```
 
 Tracing reports process startup, session and turn activity, action starts and
-completion or failure, message counts, elapsed time, and the final outcome. Quiet
-periods produce a heartbeat every five seconds with the time since the last
-activity. `--trace-interval 1s` changes that period. It is a liveness indicator,
-not a percentage or a claim that the provider is making progress. Claude also
-reports the start of thinking and text blocks without their contents.
+completion or failure, message counts, elapsed time, and the final outcome.
+While the provider runs, Due emits a heartbeat every five seconds, whether or
+not other records were written in that period. Each heartbeat carries `idle_ms`,
+the time since the last activity. `--trace-interval 1s` changes that period. It
+is a liveness indicator, not a percentage or a claim that the provider is making
+progress. Claude also reports the start of thinking and text blocks without
+their contents.
 
 Both adapters emit `activity_started` and `activity_completed` using the common
 `activity` categories `command`, `file_change`, `mcp_call`, `web_search`,
