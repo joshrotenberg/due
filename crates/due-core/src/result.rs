@@ -94,7 +94,7 @@ pub struct Cleanup {
     pub tracked: usize,
     /// Whether the tracking or process listing limit was reached.
     pub tracking_truncated: bool,
-    /// Up to 32 tracked processes still alive at the final listing.
+    /// Up to 32 observed or suspected survivors.
     pub leftovers: Vec<LeftoverProcess>,
     /// Whether more surviving tracked processes were found.
     pub leftovers_truncated: bool,
@@ -107,22 +107,24 @@ pub struct Cleanup {
 pub enum CleanupState {
     /// No tracked survivor was observed.
     Clean,
-    /// At least one tracked survivor was observed.
+    /// At least one tracked survivor was observed or suspected.
     Leftovers,
-    /// Process listing was unavailable or failed.
+    /// Process observation was unavailable, failed, or timed out.
     Unavailable,
 }
 
-/// A tracked process still alive after the wrapper settled.
+/// A process that survived or may have survived wrapper settlement.
 #[derive(Debug, Clone, Serialize)]
 #[non_exhaustive]
 pub struct LeftoverProcess {
-    /// Process ID in the final listing.
+    /// Process ID checked during final observation.
     pub pid: u32,
-    /// Process group ID in the final listing.
+    /// Process group ID in the final listing, or the last observed group if unverified.
     pub pgid: u32,
-    /// Short process name from the kernel, without command-line arguments.
-    pub name: String,
+    /// Short kernel process name without arguments, when identity was verified.
+    pub name: Option<String>,
+    /// Whether Due confirmed the process was alive with the same start time.
+    pub verified: bool,
 }
 
 /// This describes Due's independent validation, not a provider's enforcement.

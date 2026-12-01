@@ -128,19 +128,24 @@ Limits the implementation MUST NOT hide:
   kill of Due can leave them behind.
 
 On Linux and macOS, one-shot runs sample the process table from provider spawn
-through settlement. A sample tracks processes whose parent chain reaches the
-provider or that share its process group or its own session. The session
+through settlement. Due reads the provider's identity at spawn. A sample tracks
+processes whose parent chain reaches the provider or another tracked identity,
+or that share the provider's process group or its own session. The session
 inherited from Due is shared with unrelated processes, so it provides no
 evidence of ownership. Tracking uses both PID and kernel start time.
 
 The sampler requests a listing every 500 ms, when cancellation or the deadline
 fires, and when it observes provider exit. It requests the stop sample before
 the wrapper sends SIGINT. Listing runs independently of provider I/O and
-signaling. After the wrapper returns, a final listing checks which tracked
-identities are still alive, excluding zombies. A quick exit and settlement can
-share one listing. A process that starts and detaches between samples can
-escape observation. Listing failures yield `unavailable` and leave the run
-outcome unchanged.
+signaling. After the wrapper returns, a final listing applies the same discovery
+rules and checks for survivors. The provider itself is excluded from the report.
+A Linux zombie leader with other live threads still counts as alive. A tracked
+PID that still exists with unreadable metadata is reported as unverified.
+
+Due waits at most two seconds after the wrapper returns for process observation
+to settle. A timeout or listing failure yields `unavailable` and leaves the
+run outcome unchanged. A process that starts and detaches between samples can
+escape observation.
 
 Due MUST NOT signal processes based on these observations. See
 [result fields](results.md#process-cleanup) for the reporting limits. Resident

@@ -36,7 +36,7 @@ except `run_error` has these fields:
 | `seq` | integer | Starts at 1 and increases by 1 per record. |
 | `timestamp_ms` | integer | Wall-clock time in milliseconds since the Unix epoch. |
 | `elapsed_ms` | integer | Monotonic time since `run_started`. |
-| `idle_ms` | integer | Time since the last record that counts as activity. Every event except `heartbeat` and the three warning events counts. |
+| `idle_ms` | integer | Time since the last record that counts as activity. Every event except `heartbeat`, `cleanup`, and the three warning events counts. |
 | `activities_started`, `activities_completed`, `activities_failed`, `messages` | integer | Running counters, including this record. |
 | `dropped_records` | integer | Records dropped so far because the queue was full. |
 | `session_id` | string | Present once the provider's session ID is known. |

@@ -620,7 +620,7 @@ impl RunObserver for Progress {
     }
 
     fn cleanup(&self, cleanup: &due_core::result::Cleanup) {
-        self.emit("cleanup", true, |_, fields| {
+        self.emit("cleanup", false, |_, fields| {
             if let Value::Object(cleanup) = json!(cleanup) {
                 fields.extend(cleanup);
             }

@@ -35,6 +35,83 @@ pub(super) fn list() -> io::Result<Snapshot> {
 
 pub(super) use platform::inspect;
 
+pub(super) enum Probe {
+    Read(Process),
+    Unreadable,
+    Gone,
+}
+
+pub(super) fn probe(pid: u32) -> Probe {
+    if let Ok(process) = inspect(pid) {
+        return Probe::Read(process);
+    }
+    if exists(pid) {
+        Probe::Unreadable
+    } else {
+        Probe::Gone
+    }
+}
+
+pub(super) fn exited(identity: Identity) -> bool {
+    match inspect(identity.pid) {
+        Ok(process) => process.identity != identity || !process.alive,
+        Err(_error) => {
+            // macOS returns ESRCH for an unreaped provider whose pipes are
+            // still held open by descendants. Signal zero can still see it.
+            #[cfg(target_os = "macos")]
+            if _error.raw_os_error() == Some(libc::ESRCH) {
+                return true;
+            }
+            !exists(identity.pid)
+        }
+    }
+}
+
+fn exists(_pid: u32) -> bool {
+    #[cfg(unix)]
+    if let Ok(pid) = i32::try_from(_pid)
+        && pid > 0
+    {
+        // SAFETY: A positive PID and signal zero only check existence.
+        return unsafe { libc::kill(pid, 0) } == 0
+            || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
+    }
+    false
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_linux_stat(pid: u32, bytes: &[u8]) -> Option<Process> {
+    // The comm field can include whitespace, newlines and parentheses.
+    let open = bytes.iter().position(|&byte| byte == b'(')?;
+    let close = bytes.iter().rposition(|&byte| byte == b')')?;
+    let mut fields = std::str::from_utf8(bytes.get(close + 1..)?)
+        .ok()?
+        .split_ascii_whitespace();
+    let state = fields.next()?;
+    let ppid = fields.next()?.parse().ok()?;
+    let pgid = fields.next()?.parse().ok()?;
+    let session = fields.next()?.parse().ok()?;
+    // num_threads is field 20, between session (6) and starttime (22).
+    let threads: u32 = fields.nth(13)?.parse().ok()?;
+    let start = fields.nth(1)?.parse().ok()?;
+    let alive = match state {
+        "Z" => threads > 1,
+        "X" | "x" => false,
+        _ => true,
+    };
+    Some(Process {
+        identity: Identity {
+            pid,
+            start: (start, 0),
+        },
+        ppid,
+        pgid,
+        session: Some(session),
+        alive,
+        name: String::from_utf8_lossy(bytes.get(open + 1..close)?).into_owned(),
+    })
+}
+
 #[cfg(target_os = "linux")]
 mod platform {
     use super::*;
@@ -45,33 +122,7 @@ mod platform {
         fs::File::open(format!("/proc/{pid}/stat"))?
             .take(4096)
             .read_to_end(&mut bytes)?;
-        parse(pid, &bytes).ok_or_else(|| io::Error::other("invalid /proc stat"))
-    }
-
-    fn parse(pid: u32, bytes: &[u8]) -> Option<Process> {
-        // The comm field can include whitespace, newlines and parentheses.
-        let open = bytes.iter().position(|&byte| byte == b'(')?;
-        let close = bytes.iter().rposition(|&byte| byte == b')')?;
-        let mut fields = std::str::from_utf8(bytes.get(close + 1..)?)
-            .ok()?
-            .split_ascii_whitespace();
-        let alive = !matches!(fields.next()?, "Z" | "X" | "x");
-        let ppid = fields.next()?.parse().ok()?;
-        let pgid = fields.next()?.parse().ok()?;
-        let session = fields.next()?.parse().ok()?;
-        // After field 6 (session), start time is field 22.
-        let start = fields.nth(15)?.parse().ok()?;
-        Some(Process {
-            identity: Identity {
-                pid,
-                start: (start, 0),
-            },
-            ppid,
-            pgid,
-            session: Some(session),
-            alive,
-            name: String::from_utf8_lossy(bytes.get(open + 1..close)?).into_owned(),
-        })
+        parse_linux_stat(pid, &bytes).ok_or_else(|| io::Error::other("invalid /proc stat"))
     }
 
     pub fn list() -> io::Result<Snapshot> {
@@ -191,10 +242,11 @@ mod platform {
     }
 }
 
-#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn lists_this_process_with_a_stable_start_time() {
         let pid = std::process::id();
@@ -212,6 +264,19 @@ mod tests {
             assert_ne!(process.ppid, 0);
             assert_ne!(process.pgid, 0);
             assert!(!process.name.is_empty());
+        }
+    }
+
+    #[test]
+    fn linux_zombie_leader_is_alive_while_other_threads_remain() {
+        for (threads, alive) in [(1, false), (2, true)] {
+            let stat = format!(
+                "15 (name with ) paren) Z 3 15 3 0 -1 0 0 0 0 0 0 0 0 0 20 0 {threads} 0 12345"
+            );
+            let process = parse_linux_stat(15, stat.as_bytes()).unwrap();
+            assert_eq!(process.name, "name with ) paren");
+            assert_eq!(process.identity.start, (12345, 0));
+            assert_eq!(process.alive, alive);
         }
     }
 }

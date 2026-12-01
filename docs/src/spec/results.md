@@ -99,15 +99,22 @@ Current behavior (non-normative): an intake rejection reports `access:
 
 | Field | Meaning |
 | --- | --- |
-| `state` | `clean` if no tracked survivor was seen, `leftovers` if any were seen, or `unavailable` if process listing failed or is unsupported. |
+| `state` | `clean` if no tracked survivor was seen, `leftovers` if one or more survivors were observed or suspected, or `unavailable` if process observation failed, timed out, or is unsupported. |
 | `tracked` | Count of distinct process identities tracked so far, capped at 4096. |
 | `tracking_truncated` | True when the tracking or process listing limit was reached. Each listing visits at most 16,384 entries. |
-| `leftovers` | Up to 32 tracked survivors from the final listing. Each has `pid`, `pgid`, and the kernel's short process `name` without arguments. |
+| `leftovers` | Up to 32 observed or suspected survivors. Each has `pid`, `pgid`, `name`, and `verified`. |
 | `leftovers_truncated` | True when more than 32 tracked survivors were seen. |
 
-`clean` means no tracked survivor was seen. A process that starts and detaches
-between samples can be missed. Due reports empty `leftovers` when observation
-is unavailable. Cleanup reporting leaves the status and exit code unchanged.
+The final listing can discover additional processes. If a tracked PID still
+exists and Due cannot read its start time, the entry has `verified: false`,
+`name: null`, and the last observed `pgid`. Verified entries carry the
+kernel's short process name without arguments.
+
+`clean` means no tracked survivor was seen. Check `tracking_truncated` for
+observation limits. A process that starts and detaches between samples can be
+missed. Due reports empty `leftovers` when observation is unavailable,
+including when final observation takes longer than two seconds. Cleanup
+reporting leaves the status and exit code unchanged.
 See [cleanup guarantees](lifecycle.md#cleanup-guarantees).
 
 ## Status
