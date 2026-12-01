@@ -733,7 +733,7 @@ fn codex_net_changes_only_the_network_setting_or_read_only_selector() {
         if mode == Access::Read {
             let index = expected
                 .iter()
-                .position(|arg| *arg == r#"sandbox_mode="read-only""#)
+                .position(|arg| arg == r#"sandbox_mode="read-only""#)
                 .unwrap();
             expected.splice(
                 index - 1..=index,
@@ -742,14 +742,15 @@ fn codex_net_changes_only_the_network_setting_or_read_only_selector() {
                     r#"default_permissions="pilot-net""#,
                     "-c",
                     r#"permissions.pilot-net={extends=":read-only",network={enabled=true}}"#,
-                ],
+                ]
+                .map(str::to_owned),
             );
         } else {
             let network = expected
                 .iter_mut()
-                .find(|arg| **arg == "sandbox_workspace_write.network_access=false")
+                .find(|arg| arg.as_str() == "sandbox_workspace_write.network_access=false")
                 .unwrap();
-            *network = "sandbox_workspace_write.network_access=true";
+            *network = "sandbox_workspace_write.network_access=true".into();
         }
         assert_eq!(
             codex_args(Some(mode), true, &[]).collect::<Vec<_>>(),
@@ -914,7 +915,7 @@ fn unset_access_preserves_native_plans_and_sets_worker_depth() {
 #[cfg(unix)]
 #[test]
 fn every_scope_reaches_inline_settings_with_its_path_semantics() {
-    use crate::oneshot::deny::DenyRules;
+    use crate::deny::DenyRules;
     use std::{fs, os::unix::fs::PermissionsExt};
 
     let tmp = tempfile::tempdir().unwrap();
@@ -951,7 +952,7 @@ fn every_scope_reaches_inline_settings_with_its_path_semantics() {
     fs::set_permissions(&managed, fs::Permissions::from_mode(0o644)).unwrap();
     let uid = user_id().unwrap();
     let denies = DenyRules::load(&cwd, &config, Some(&managed), uid).unwrap();
-    let args = claude_policy(
+    let (args, sandbox_enabled) = claude_policy(
         Access::Edit,
         &cwd,
         "dontAsk",
@@ -966,6 +967,7 @@ fn every_scope_reaches_inline_settings_with_its_path_semantics() {
         .find(|pair| pair[0] == "--settings")
         .unwrap();
     let settings: serde_json::Value = serde_json::from_str(&settings[1]).unwrap();
+    assert_eq!(settings["sandbox"]["enabled"], sandbox_enabled);
     assert_eq!(
         settings["permissions"],
         json!({"deny": [

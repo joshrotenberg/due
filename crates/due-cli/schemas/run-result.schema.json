@@ -104,7 +104,7 @@
       "description": "Null only when intake failed before resolving a provider."
     },
     "access": {
-      "enum": ["read", "edit"],
+      "enum": ["read", "edit", "inherit"],
       "description": "Due access policy selected for the resolved run."
     },
     "net": {

@@ -35,12 +35,12 @@ When the host offers the Due MCP `run` tool, call it for one turn. For example:
   `--schema FILE --output json`. MCP `run` has no schema input. Validate the
   returned `structured_output` against the requested schema before using it.
 
-For read-only multi-turn work, call `run` with `access: read` on each turn and
-pass the previous `session_id` as `resume`. For live items or approval replies,
-call `spawn` with a prompt and provider. It uses the provider's own permission
-defaults, which can mean full access with no approvals. It accepts no access
-mode. Named profiles can override those defaults. A server with named profiles
-offers resident workers only. On that server pass `profile` and `prompt` to `spawn`. Keep its run and session
+For multi-turn work, live items or approval replies, call `spawn` with a prompt
+and provider. It defaults to `access: read`. Use `edit` to allow changes within
+the working directory. Use `inherit` to select provider default permissions
+and inherit the server environment after calling-session markers are removed.
+On a server with named profiles, pass `profile` and `prompt` to use the
+profile's access. Follow-ups keep that access. Keep the run and session
 references. Call `wait` with the run in `runs`, then `inspect` for the result or
 a pending interaction. An expired wait leaves the worker active. Use `read_items`
 on the session for progress and `respond` with the exact interaction and

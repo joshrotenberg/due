@@ -53,6 +53,12 @@ pub mod types;
 pub use types::{Access, Effort, Provider};
 
 #[cfg(any(feature = "oneshot", feature = "resident"))]
+#[path = "oneshot/access.rs"]
+mod access;
+#[cfg(any(feature = "oneshot", feature = "resident"))]
+#[path = "oneshot/deny.rs"]
+mod deny;
+#[cfg(any(feature = "oneshot", feature = "resident"))]
 mod environment;
 #[cfg(any(feature = "oneshot", feature = "resident"))]
 pub use environment::worker_depth;
@@ -60,6 +66,16 @@ pub use environment::worker_depth;
 pub mod oneshot;
 #[cfg(any(feature = "oneshot", feature = "resident"))]
 mod start;
+
+#[cfg(any(feature = "oneshot", feature = "resident"))]
+fn require_utf8_path(path: &std::path::Path, label: &str) -> Result<(), result::RunError> {
+    if path.to_str().is_none() {
+        return Err(result::RunError::invalid(format!(
+            "{label} path must contain valid UTF-8; choose a UTF-8 path"
+        )));
+    }
+    Ok(())
+}
 
 #[cfg(feature = "resident")]
 mod core;

@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-use super::{CloseError, EventSink, MAX_EVENT_BYTES, MAX_EVENTS, OpenOptions};
+use super::{CloseError, EventSink, Launch, MAX_EVENT_BYTES, MAX_EVENTS, OpenOptions};
 use crate::{
     result::{ErrorKind, RunError, RunResult, Usage},
     types::Provider,
@@ -55,11 +55,12 @@ impl Backend {
         options: &OpenOptions,
         sink: EventSink,
         fork_source: Option<&str>,
-        child_depth: u64,
+        launch: &Launch,
     ) -> Result<Self, String> {
         let deadline = options.timeout_duration()?;
         let pending = Pending::default();
         let active = Arc::new(AtomicBool::new(false));
+        let managed = launch.report.native_policy.is_some();
         let handler = {
             let pending = pending.clone();
             let active = active.clone();
@@ -79,7 +80,21 @@ impl Backend {
                         message: message.into(),
                     }
                 };
-                let decision = if !active.load(Ordering::Acquire) {
+                let decision = if managed {
+                    let reason = "Due access policy does not allow permission prompts";
+                    sink.item(
+                        "permission_denied",
+                        json!({
+                            "provider":"claude", "method":"can_use_tool",
+                            "request_id":request.request_id, "tool_name":request.tool_name,
+                            "reason":reason,
+                        }),
+                        None,
+                    );
+                    PermissionDecision::Deny {
+                        message: reason.into(),
+                    }
+                } else if !active.load(Ordering::Acquire) {
                     deny("No active Due turn")
                 } else {
                     let mut ids = pending.lock().unwrap();
@@ -102,11 +117,15 @@ impl Backend {
             })
         };
         let mut client = Claude::builder()
-            .env(crate::environment::WORKER_DEPTH, child_depth.to_string())
             .termination_signal(TerminationSignal::Interrupt)
             .kill_grace(Duration::from_secs(2));
-        for name in crate::environment::session_markers(std::env::vars_os()) {
-            client = client.env_remove(name);
+        if let Some(vars) = &launch.vars {
+            client = client.clear_env().envs(vars);
+        } else {
+            client = client.envs(&launch.report.env.set);
+            for name in &launch.report.env.removed {
+                client = client.env_remove(name);
+            }
         }
         if let Some(binary) = &options.binary {
             client = client.binary(binary);
@@ -143,7 +162,7 @@ impl Backend {
         if options.ephemeral {
             opts = opts.no_session_persistence();
         }
-        for argument in &options.native_args {
+        for argument in launch.args.iter().chain(&options.native_args) {
             opts = opts.arg(argument);
         }
         let session = DuplexSession::spawn(&client, opts)

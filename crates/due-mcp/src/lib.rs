@@ -24,7 +24,7 @@ use std::{
 pub use profiles::ProfileCatalog;
 
 use due_core::{
-    Assignment, Engine, FollowUp, InteractionRef, Limits, Provider, RunRef, SessionRef,
+    Access, Assignment, Engine, FollowUp, InteractionRef, Limits, Provider, RunRef, SessionRef,
     WaitOptions, WaitUntil, WorkerOptions,
 };
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
@@ -50,7 +50,7 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct Config {
     /// Working directory for workers and the default and boundary for one-shot runs.
     pub cwd: PathBuf,
-    /// Host-selected Claude managed settings for one-shot turns.
+    /// Host-selected Claude managed settings for workers using Due's access policy.
     pub managed_settings: Option<PathBuf>,
     /// Claude executable override. The core otherwise resolves it from PATH.
     pub claude_binary: Option<PathBuf>,
@@ -78,6 +78,7 @@ impl Config {
     fn worker(&self, provider: Provider) -> WorkerOptions {
         let mut worker = WorkerOptions::new(provider, &self.cwd);
         worker.binary = self.binary(provider);
+        worker.managed_settings.clone_from(&self.managed_settings);
         worker
     }
 
@@ -129,14 +130,40 @@ impl App {
     fn select_worker(&self, input: &Spawn) -> Result<WorkerOptions, &'static str> {
         let mut worker = match (&self.profiles, input.provider, input.profile.as_deref()) {
             (Some(profiles), None, Some(name)) => {
+                if input.access.is_some() {
+                    return Err("access is set by the selected profile");
+                }
                 profiles.get(name).cloned().ok_or("unknown worker profile")
             }
             (Some(_), _, _) => Err("supply a profile from the server catalog"),
-            (None, Some(provider), None) => Ok(self.config.worker(provider)),
+            (None, Some(provider), None) => {
+                let mut worker = self.config.worker(provider);
+                worker.access = input.access.unwrap_or_default().into();
+                Ok(worker)
+            }
             (None, _, _) => Err("supply a provider when the server has no profile catalog"),
         }?;
         worker.cwd = resolve_worker_dir(&worker.cwd)?;
         Ok(worker)
+    }
+}
+
+#[derive(Clone, Copy, Default, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum AccessMode {
+    #[default]
+    Read,
+    Edit,
+    Inherit,
+}
+
+impl From<AccessMode> for Option<Access> {
+    fn from(mode: AccessMode) -> Self {
+        match mode {
+            AccessMode::Read => Some(Access::Read),
+            AccessMode::Edit => Some(Access::Edit),
+            AccessMode::Inherit => None,
+        }
     }
 }
 
@@ -147,8 +174,19 @@ struct Spawn {
     provider: Option<Provider>,
     profile: Option<String>,
     prompt: String,
+    /// Read (default) and edit filter the server environment for secrets.
+    /// Edit also allows edits in the working directory. Inherit uses provider defaults and the inherited environment.
+    #[serde(default, deserialize_with = "deserialize_spawn_access")]
+    #[schemars(with = "AccessMode", default = "AccessMode::default")]
+    access: Option<AccessMode>,
     /// Optional execution deadline in milliseconds, including native startup.
     timeout_ms: Option<u64>,
+}
+
+fn deserialize_spawn_access<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<AccessMode>, D::Error> {
+    AccessMode::deserialize(deserializer).map(Some)
 }
 
 fn provider_schema(_: &mut SchemaGenerator) -> Schema {
@@ -242,6 +280,7 @@ fn router(app: Arc<App>) -> McpRouter {
         .expect("spawn properties");
     let selector = if let Some(profiles) = &app.profiles {
         properties.remove("provider");
+        properties.remove("access");
         properties.insert(
             "profile".into(),
             json!({"type":"string","enum":profiles.keys().collect::<Vec<_>>()}),
@@ -257,7 +296,7 @@ fn router(app: Arc<App>) -> McpRouter {
     let instructions = if catalog_mode {
         "Spawn a worker, then use its run and session references to inspect, wait, follow up, or read items. Release completed runs to free their slots while keeping the session. Use inspect to find pending interactions and respond with an explicit provider-native decision. Release idle sessions after collecting their results and items."
     } else {
-        "For one turn with a stated access level, call run. Use spawn and the resident tools for a worker that needs follow-ups, live items, or permission replies. Inspect and wait using run references, and follow up or read items using session references. Release completed runs to free their slots. Use inspect to find pending interactions and respond with an explicit provider-native decision. Release idle sessions after collecting their results and items. The session tools return redacted documents from sessions on this machine, including ones Due did not start."
+        "For one turn, call run. Use spawn and the resident tools for a worker that needs follow-ups, live items, or permission replies. Both tools default to read access. Inspect and wait using run references, and follow up or read items using session references. Release completed runs to free their slots. Use inspect to find pending interactions and respond with an explicit provider-native decision. Release idle sessions after collecting their results and items. The session tools return redacted documents from sessions on this machine, including ones Due did not start."
     };
     #[cfg(feature = "recall")]
     let instructions = if catalog_mode {
@@ -272,25 +311,35 @@ fn router(app: Arc<App>) -> McpRouter {
         .tool(
             ToolBuilder::new("spawn")
                 .description(format!("Start a worker in the server's working directory using {selector}. \
-                    The provider's own defaults apply unless a named profile overrides them. This can mean full access with no approvals. \
-                    The spawn tool has no access mode. For read-only multi-turn work on a server offering run, use run with access: read \
-                    on each turn and pass the previous session_id as resume. Due removes calling-session markers and host integration variables. \
-                    The spawn result has no env field to report the removed names."))
+                    Access defaults to read. Named profiles select their own access. Read and edit filter the server environment for secrets. \
+                    Inherit uses provider default permissions and the server's whole environment, with calling-session markers and host integration variables removed. \
+                    The result reports access, environment changes by name, Claude deny files, and the native policy Due requested. \
+                    Use inspect for policy Codex reported after startup. Follow-ups keep the worker's access."))
                 .input_schema(spawn_schema)
-                .extractor_handler(app.clone(), |State(app): State<Arc<App>>, Json(input): Json<Spawn>| async move {
+                .extractor_handler(app.clone(), |State(app): State<Arc<App>>, context: Context, Json(input): Json<Spawn>| async move {
                     let worker = match app.select_worker(&input) {
                         Ok(worker) => worker,
                         Err(message) => return tool_error(json!({"kind":"invalid_input","message":message})),
                     };
                     let mut assignment = Assignment::new(worker, input.prompt);
                     assignment.timeout = input.timeout_ms.map(Duration::from_millis);
-                    outcome(app.engine.spawn(assignment).await.and_then(|run| app.engine.inspect(&run)))
+                    let snapshot = match app.engine.spawn_with_snapshot(assignment).await {
+                        Ok(snapshot) => snapshot,
+                        Err(error) => return outcome::<due_core::RunSnapshot>(Err(error)),
+                    };
+                    if context.is_cancelled() {
+                        // The caller never received the references needed to release this worker.
+                        let _ = app.engine.interrupt(&snapshot.run).await;
+                        let _ = app.engine.release_session(&snapshot.session).await;
+                        return tool_error(json!({"kind":"cancelled","message":"spawn request cancelled"}));
+                    }
+                    structured(snapshot)
                 })
                 .build(),
         )
         .tool(
             ToolBuilder::new("follow_up")
-                .description("Start another turn in a live session after its previous run settles.")
+                .description("Start another turn with the live session's access after its previous run settles.")
                 .extractor_handler(app.clone(), |State(app): State<Arc<App>>, Json(input): Json<Continue>| async move {
                     let mut follow_up = FollowUp::new(input.prompt);
                     follow_up.timeout = input.timeout_ms.map(Duration::from_millis);

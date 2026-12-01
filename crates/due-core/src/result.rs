@@ -185,13 +185,13 @@ impl Serialize for RunResult {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let has_denials =
             !self.permission_denials.items.is_empty() || self.permission_denials.incomplete;
-        let count = 13
+        let count = 14
             + usize::from(has_denials)
             + usize::from(self.run_id.is_some())
             + usize::from(self.trace.is_some())
             + usize::from(self.resume_check.is_some())
             + usize::from(self.invocation.is_some())
-            + 2 * usize::from(self.access.is_some())
+            + usize::from(self.access.is_some())
             + usize::from(self.net_note.is_some())
             + usize::from(self.env.is_some())
             + usize::from(!self.deny_files.is_empty());
@@ -229,8 +229,8 @@ impl Serialize for RunResult {
         if let Some(invocation) = &self.invocation {
             fields.serialize_field("invocation", invocation)?;
         }
-        if let Some(access) = self.access {
-            fields.serialize_field("access", &access)?;
+        fields.serialize_field("access", Access::selection(self.access))?;
+        if self.access.is_some() {
             fields.serialize_field("net", &self.net)?;
         }
         if let Some(note) = self.net_note {

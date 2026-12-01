@@ -1,10 +1,14 @@
 //! Shared resident native-policy validation.
 
-use crate::types::Provider;
+use crate::types::{Access, Provider};
 
 /// Resident transports accept only these audited policy options. The one-shot
 /// CLI escape hatch remains independent because its argv contract is different.
-pub(super) fn validate_native_args(provider: Provider, arguments: &[String]) -> Result<(), String> {
+pub(super) fn validate_native_args(
+    provider: Provider,
+    arguments: &[String],
+    access: Option<Access>,
+) -> Result<(), String> {
     let mut index = 0;
     while index < arguments.len() {
         let token = &arguments[index];
@@ -20,13 +24,8 @@ pub(super) fn validate_native_args(provider: Provider, arguments: &[String]) -> 
                     .map_or((token.as_str(), None), |(n, v)| (n, Some(v)));
                 (name, value)
             };
-        if provider == Provider::Claude && matches!(name, "--restricted" | "--strict-mcp-config") {
-            if attached.is_some() {
-                return Err(format!("native option {name} does not take a value"));
-            }
-            index += 1;
-            continue;
-        }
+        let claude_switch =
+            provider == Provider::Claude && matches!(name, "--restricted" | "--strict-mcp-config");
         let recognized = match provider {
             Provider::Codex => matches!(name, "-c" | "--config"),
             Provider::Claude => matches!(
@@ -39,6 +38,43 @@ pub(super) fn validate_native_args(provider: Provider, arguments: &[String]) -> 
                     | "--tools"
             ),
         };
+        if access.is_some()
+            && match provider {
+                Provider::Claude => {
+                    recognized
+                        || claude_switch
+                        || matches!(
+                            name,
+                            "--settings"
+                                | "--setting-sources"
+                                | "--permission-prompts"
+                                | "--permission-prompt-tool"
+                                | "--dangerously-skip-permissions"
+                                | "--allow-dangerously-skip-permissions"
+                        )
+                }
+                Provider::Codex => {
+                    matches!(
+                        name,
+                        "--sandbox"
+                            | "--ask-for-approval"
+                            | "--full-auto"
+                            | "--yolo"
+                            | "--dangerously-bypass-approvals-and-sandbox"
+                    ) || name.starts_with("-s")
+                        || name.starts_with("-a")
+                }
+            }
+        {
+            return Err(format!("native option {name} conflicts with --access"));
+        }
+        if claude_switch {
+            if attached.is_some() {
+                return Err(format!("native option {name} does not take a value"));
+            }
+            index += 1;
+            continue;
+        }
         if !recognized {
             return Err(format!(
                 "native option {name:?} is unsupported by resident {} sessions",
@@ -60,7 +96,7 @@ pub(super) fn validate_native_args(provider: Provider, arguments: &[String]) -> 
             return Err(format!("native option {name} needs a nonempty value"));
         }
         match provider {
-            Provider::Codex => validate_codex_config(value)?,
+            Provider::Codex => validate_codex_config(name, value, access)?,
             Provider::Claude if name == "--permission-mode" => {
                 if !matches!(
                     value,
@@ -78,7 +114,7 @@ pub(super) fn validate_native_args(provider: Provider, arguments: &[String]) -> 
     Ok(())
 }
 
-fn validate_codex_config(source: &str) -> Result<(), String> {
+fn validate_codex_config(option: &str, source: &str, access: Option<Access>) -> Result<(), String> {
     let key = source
         .split_once('=')
         .map(|(key, _)| key.trim())
@@ -100,6 +136,23 @@ fn validate_codex_config(source: &str) -> Result<(), String> {
     // accept table headers or parent-table replacements as leaf-key aliases.
     if path.join(".") != key {
         return Err("resident Codex config requires a plain supported leaf key=value".into());
+    }
+    if access.is_some()
+        && matches!(
+            path[0].as_str(),
+            "sandbox_mode"
+                | "sandbox_workspace_write"
+                | "approval_policy"
+                | "permissions"
+                | "default_permissions"
+                | "permission_profile"
+                | "agents"
+                | "features"
+        )
+    {
+        return Err(format!(
+            "native {option} configuration key {key} conflicts with --access"
+        ));
     }
     let supported_type = match path
         .iter()

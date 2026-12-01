@@ -254,6 +254,20 @@ begin() {
 id_re='"id":(-?[0-9]+)'
 request_re='"request_id":"([^"]+)"'
 method_re='"method":"([^"]+)"'
+sandbox_re='"sandbox":"([a-z-]+)"'
+approval_re='"approvalPolicy":"([a-z-]+)"'
+
+# Report the requested thread policy as Codex does. A thread-policy file
+# replaces it; an empty file reports neither field.
+thread_policy() {
+  if [ -f "$DUE_SESSION_FIXTURE_DIR/thread-policy" ]; then
+    content=$(cat "$DUE_SESSION_FIXTURE_DIR/thread-policy")
+    if [ -n "$content" ]; then printf ',%s' "$content"; fi
+  elif [[ "$line" =~ $sandbox_re ]]; then
+    printf ',"sandbox":"%s"' "${BASH_REMATCH[1]}"
+    if [[ "$line" =~ $approval_re ]]; then printf ',"approvalPolicy":"%s"' "${BASH_REMATCH[1]}"; fi
+  fi
+}
 
 while IFS= read -r line; do
   printf '%s\n' "$line" >> "$DUE_SESSION_FIXTURE_DIR/input.jsonl"
@@ -280,9 +294,17 @@ while IFS= read -r line; do
       method="${BASH_REMATCH[1]}"
       if [[ "$line" =~ $id_re ]]; then id="${BASH_REMATCH[1]}"; else continue; fi
       case "$method" in
-        initialize) result "$id" '{"userAgent":"fixture/0.149.0","codexHome":"/tmp/fixture","platformFamily":"unix","platformOs":"macos"}' ;;
+        initialize)
+          if [ -f "$DUE_SESSION_FIXTURE_DIR/hold-initialize" ]; then
+            : > "$DUE_SESSION_FIXTURE_DIR/initialize-waiting"
+            while [ ! -f "$DUE_SESSION_FIXTURE_DIR/release-initialize" ]; do sleep 0.01; done
+          fi
+          result "$id" '{"userAgent":"fixture/0.149.0","codexHome":"/tmp/fixture","platformFamily":"unix","platformOs":"macos"}'
+          ;;
         thread/start|thread/resume)
-          result "$id" '{"thread":{"id":"'"$native"'","turns":[],"fixtureThread":{"unknown":[1,{"keep":true}]}}}'
+          policy=$(thread_policy)
+          printf '%s\n' "$line" > "$DUE_SESSION_FIXTURE_DIR/thread-open-request"
+          result "$id" '{"thread":{"id":"'"$native"'","turns":[],"fixtureThread":{"unknown":[1,{"keep":true}]}}'"$policy"'}'
           notify fixture/idle '{"threadId":"'"$native"'","future":{"nested":[null,{"keep":true}]}}'
           ;;
         turn/start)

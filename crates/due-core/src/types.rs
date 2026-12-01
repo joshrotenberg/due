@@ -57,7 +57,7 @@ impl fmt::Display for Provider {
     }
 }
 
-/// Sandboxed access for a one-shot worker.
+/// Sandboxed access for a worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 #[non_exhaustive]
@@ -69,6 +69,10 @@ pub enum Access {
 }
 
 impl Access {
+    pub(crate) fn selection(access: Option<Self>) -> &'static str {
+        access.map_or("inherit", Self::as_str)
+    }
+
     /// Shared native-independent spelling.
     pub fn as_str(self) -> &'static str {
         match self {
