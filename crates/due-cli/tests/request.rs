@@ -1284,6 +1284,75 @@ fn net_request_boolean_overlays_and_requires_access_before_launch() {
 }
 
 #[test]
+fn request_network_and_env_grants_can_be_disabled_independently() {
+    for (flags, net, pass_env) in [
+        (&[][..], true, true),
+        (&["--no-net"][..], false, true),
+        (&["--no-env"][..], true, false),
+        (&["--no-net", "--no-env"][..], false, false),
+    ] {
+        let fixture = Fixture::new("codex");
+        let profile = fixture.request(&json!({
+            "schema_version": 1, "provider": "codex", "prompt": "test",
+            "access": "edit", "net": true, "env": ["CUSTOM_TOKEN", "MISSING"],
+        }));
+        let command = || {
+            let mut command = fixture.command("capture_environment");
+            command
+                .arg("--request")
+                .arg(&profile)
+                .args(["--output", "json"])
+                .args(flags)
+                .env("CUSTOM_TOKEN", "fixture-secret");
+            command
+        };
+        let plan = result(&run(command().arg("--dry-run")), 0, "planned");
+        assert!(!fixture.was_spawned());
+        assert_eq!(plan["invocation"]["env"], plan["env"]);
+
+        let executed = result(&run(&mut command()), 0, "succeeded");
+        assert_eq!(plan["net"], net);
+        assert_eq!(executed["net"], net);
+        assert_eq!(plan["env"], executed["env"]);
+        if pass_env {
+            assert_eq!(plan["env"]["passed"], json!(["CUSTOM_TOKEN"]));
+            assert_eq!(plan["env"]["not_set"], json!(["MISSING"]));
+        } else {
+            assert_eq!(plan["env"]["removed"], json!(["CUSTOM_TOKEN"]));
+            assert!(plan["env"].get("passed").is_none());
+            assert!(plan["env"].get("not_set").is_none());
+        }
+        let names = String::from_utf8(fixture.capture("variable-names")).unwrap();
+        assert_eq!(names.lines().any(|name| name == "CUSTOM_TOKEN"), pass_env);
+    }
+}
+
+#[test]
+fn request_grant_overrides_conflict_with_explicit_grants() {
+    let fixture = Fixture::new("codex");
+    let profile = fixture.request(&json!({
+        "schema_version": 1, "provider": "codex", "prompt": "test", "access": "edit",
+    }));
+    for (disable, enable, value) in [
+        ("--no-net", "--net", &[][..]),
+        ("--no-env", "--env", &["CUSTOM_TOKEN"][..]),
+    ] {
+        let output = run(fixture
+            .command("success")
+            .arg("--request")
+            .arg(&profile)
+            .args([disable, enable])
+            .args(value));
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(error.contains("cannot be used with"));
+        assert!(error.contains(disable) && error.contains(enable));
+        assert!(!fixture.was_spawned());
+    }
+}
+
+#[test]
 fn net_warns_once_before_execution_and_json_trace_stays_jsonl() {
     const WARNING: &str = "[run: With --net, commands can reach any host, connect to any service listening on localhost, and use Unix sockets under the working and temporary directories where the provider sandbox permits it.]";
     let fixture = Fixture::new("codex");

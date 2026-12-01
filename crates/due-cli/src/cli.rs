@@ -294,6 +294,11 @@ pub struct RunCommand {
     #[arg(long, help_heading = "Execution")]
     pub net: bool,
 
+    /// Turn off networking granted by the profile.
+    #[arg(long_help = "Turn off networking granted by the profile for this run.")]
+    #[arg(long, conflicts_with = "net", help_heading = "Execution")]
+    pub no_net: bool,
+
     /// Pass an environment variable.
     #[arg(
         long_help = "Pass a caller variable through the access filter. An access policy is \
@@ -301,6 +306,11 @@ pub struct RunCommand {
     )]
     #[arg(long, value_name = "NAME", help_heading = "Execution")]
     pub env: Vec<String>,
+
+    /// Clear the profile's environment pass-through list.
+    #[arg(long_help = "Clear the profile's environment pass-through list for this run.")]
+    #[arg(long, conflicts_with = "env", help_heading = "Execution")]
+    pub no_env: bool,
 
     /// Provider working directory.
     #[arg(

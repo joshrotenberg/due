@@ -262,6 +262,7 @@ EXAMPLES:
   Reuse a worker profile
     due run --request worker.json -p 'Review the parser.' --dry-run
     due run --request worker.json -p 'Review the parser.' --output json
+    due run --request worker.json -p Review --access read --no-net --no-env
 
   Request a structured answer
     due schema result # Export Due's own envelope schema
@@ -316,8 +317,9 @@ PROFILES AND RESUME:
   session between them.
 
   Explicit execution flags override profile values. Omitted flags inherit.
-  --net turns on request net. Set net to false or omit it in the request to
-  turn it off.
+  --net enables networking and --no-net turns it off. They conflict.
+  Repeat --env NAME to replace the profile's pass-through list. --no-env
+  clears the list and conflicts with --env.
   --no-ephemeral overrides profile true. Native options after -- replace the
   entire native_args list. --clear-native-args clears it. A bare -- inherits
   it. --request - reads JSON from stdin and conflicts with --stdin.
@@ -387,6 +389,7 @@ PROGRESS AND DEADLINES:
 
 PLANNING AND NATIVE OPTIONS:
   --dry-run validates and prepares the invocation without starting a provider.
+  JSON plans report the resolved network policy and environment changes.
   A plan does not prove authentication, model support or effective native
   permissions. Plans can include native option values and schema content.
   Prompt text is omitted.

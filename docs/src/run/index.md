@@ -31,7 +31,9 @@ the invocation at the limit.
 | `--effort low\|medium\|high` | Native effort level. Support and computation vary by provider/model. |
 | `--access read\|edit` | Apply the provider's isolated sandbox policy for this run. Omission inherits the profile, then native defaults. |
 | `--net` | Allow command network and local socket access under `--access` or request `access`, subject to provider sandbox limits. |
+| `--no-net` | Turn off networking granted by the profile. Conflicts with `--net`. |
 | `--env NAME` | Repeat to pass caller variables through the access filter. Requires `--access` or request `access`. |
+| `--no-env` | Clear the profile's environment pass-through list. Conflicts with `--env`. |
 | `-C, --cwd DIR` | Child working directory, resolved from the caller's cwd. |
 | `--timeout 30s` | Absolute execution limit; supports durations such as `5m`. No default. See [deadlines and monitoring](#deadlines-and-monitoring). |
 | `--output text\|json` | Final answer text by default, or one versioned JSON result. |
@@ -40,7 +42,7 @@ the invocation at the limit.
 | `--no-resume-check` | Skip the session check. Requires a resume ID from the CLI or profile. |
 | `--ephemeral` / `--no-ephemeral` | Explicitly disable / allow native session persistence, overriding the profile. Ephemeral conflicts with resume. |
 | `--clear-native-args` | Replace profile native arguments with an empty list. Conflicts with arguments after `--`. |
-| `--dry-run` | Validate the merged request and show executable, argv, cwd, and stdin size without launching a provider. |
+| `--dry-run` | Validate the merged request and show executable, argv, cwd, and stdin size without launching a provider. JSON also reports resolved networking and environment changes. |
 | `--binary PATH` | Override the selected provider's executable. |
 | `--trace[=text\|json]` | Live progress on stderr; bare `--trace` uses readable text. |
 | `--trace-file PATH` | Create a new JSONL progress log; can be used with or without stderr tracing. |

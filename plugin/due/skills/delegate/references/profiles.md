@@ -75,12 +75,12 @@ Native arguments replace as a whole list everywhere. Supplying `-- ARGS` to
 including any permission grants and restrictions. Copy the complete intended
 list when you change one entry.
 
-`--net` sets `net` to true. To turn it off, set `net` to false or omit it in
-the profile. Resident sessions reject `net: true`.
+`--net` sets `net` to true for a one-shot run. `--no-net` sets it to false.
+The two flags conflict. Resident sessions reject `net: true`.
 
-Repeated `--env NAME` flags replace the entire profile `env` list. Omitting
-the flags inherits it. Remove the field from the file or set it to `[]`
-to clear it.
+Repeated `--env NAME` flags replace the entire profile `env` list. Use
+`--no-env` to clear it for one run. The two options conflict. With neither
+option, the run inherits the profile's list.
 
 Switching `provider` keeps the inherited `native_args` and validates them for the
 new provider; Due never silently drops an option. Review inherited policy when

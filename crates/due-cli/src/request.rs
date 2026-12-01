@@ -173,8 +173,10 @@ pub fn resolve(
         model,
         effort,
         access,
-        net: input.net || request.net,
-        env: if input.env.is_empty() {
+        net: input.net || (!input.no_net && request.net),
+        env: if input.no_env {
+            Vec::new()
+        } else if input.env.is_empty() {
             request.env
         } else {
             input.env
