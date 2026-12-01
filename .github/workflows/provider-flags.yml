@@ -1,0 +1,36 @@
+name: Provider flags
+
+on:
+  schedule:
+    - cron: '23 9 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  provider-flags:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install latest provider CLIs
+        run: npm install --global @anthropic-ai/claude-code@latest @openai/codex@latest
+      - name: Print provider versions
+        run: |
+          claude --version
+          codex --version
+      - name: Fetch locked Rust dependencies
+        run: cargo fetch --locked
+      - name: Build Due
+        run: cargo build --offline --locked -p due-cli
+      - name: Compare planned options with native help
+        env:
+          DUE_FLAGS_REQUIRE: '1'
+        run: cargo test --offline --locked -p due-cli --test provider_flags -- --ignored --nocapture
