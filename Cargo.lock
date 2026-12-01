@@ -225,9 +225,9 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
 name = "claude-wrapper"
-version = "0.14.13"
+version = "0.14.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "71995312cdca4e2814e79e8b8b4132711404dbc1b24ccec50d335abe3175d078"
+checksum = "2c32fe2e6d9debb3a29b2b2c4a2a33b22fd73f2dfd4681b1a78a8d79a7d1c76c"
 dependencies = [
  "libc",
  "serde",

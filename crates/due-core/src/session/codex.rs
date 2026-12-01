@@ -290,6 +290,8 @@ impl Backend {
     ) -> Result<Self, String> {
         let turn_timeout = options.timeout_duration()?;
         let mut builder = Codex::builder()
+            // Spawn on a long-lived runtime thread for the Linux parent-death signal.
+            .die_with_parent(true)
             .timeout(CONTROL_TIMEOUT)
             .termination_grace(Duration::from_secs(5))
             .output_limit(MAX_OUTPUT);

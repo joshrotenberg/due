@@ -315,6 +315,10 @@ connection usable. Invalid UTF-8 or an oversized input line is a framing error
 and ends the connection. There is no attempt to resynchronize after invalid
 byte framing.
 
+On Linux, the kernel kills resident workers when `due rpc` dies, even from
+SIGKILL. macOS has no equivalent, so a provider can survive SIGKILL there. On
+both platforms, tools the provider started can outlive it.
+
 EOF, SIGINT/SIGTERM/SIGHUP, invalid framing or failed output starts native
 cleanup and rejects new sessions/turns. Queued terminal items are drained when
 the pipe remains usable. Shutdown awaits provider-owning operations; it is not

@@ -81,6 +81,8 @@ where
         return RunResult::planned(Provider::Claude, context.invocation(command.args(), prompt));
     }
     let mut builder = Claude::builder()
+        // Spawn on a long-lived runtime thread for the Linux parent-death signal.
+        .die_with_parent(true)
         .binary(&context.binary)
         .working_dir(&context.cwd)
         .output_limit(output::STREAM_LIMIT)

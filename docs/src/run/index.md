@@ -316,8 +316,12 @@ processes still depends on native cooperation. Other platforms use the wrappers'
 available process cleanup. Due performs no automatic retries.
 
 Handled signals during the provider turn produce a cancelled result and exit
-130 after cleanup. Timeouts exit 124. SIGKILL cannot be handled and may leave
-provider/tool processes running.
+130 after cleanup. Timeouts exit 124.
+
+On Linux, the kernel kills the provider process when Due dies, even from
+SIGKILL. macOS has no equivalent, so SIGKILL can leave the provider running
+there. On both platforms, tools the provider started can outlive it.
+
 Prefer Due's cooperative cancellation (`--timeout` or SIGINT/SIGTERM/SIGHUP) to an
 external hard kill; the trace's pid/pgid can help inspect processes after an
 abrupt stop.

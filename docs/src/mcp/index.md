@@ -74,6 +74,11 @@ its `session_id` as `resume` on a later `run` to continue the conversation.
 For multi-turn work that needs follow-ups, live items, or approvals, use
 `spawn` followed by `wait`.
 
+On Linux, the kernel kills one-shot providers and resident workers when
+`due mcp` dies, even from SIGKILL. macOS has no equivalent, so a provider can
+survive SIGKILL there. On both platforms, tools the provider started can
+outlive it.
+
 If the resolved server directory is at or below `plugins/cache` in the Claude
 Code or Codex home, `spawn` and `run` return `invalid_input`. Start the
 server with `due mcp --cwd /path/to/workspace`. The guard checks both

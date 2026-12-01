@@ -30,7 +30,7 @@ due-skills = { path = "crates/due-skills" }
 due-session = { path = "crates/due-session" }
 
 clap = "4.5"
-claude-wrapper = { version = "=0.14.13", default-features = false, features = ["async", "json"] }
+claude-wrapper = { version = "=0.14.14", default-features = false, features = ["async", "json"] }
 codex-wrapper = "=0.5.1"
 futures-util = { version = "0.3", default-features = false }
 humantime = "2"

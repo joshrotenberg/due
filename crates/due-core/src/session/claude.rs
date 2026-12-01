@@ -117,6 +117,8 @@ impl Backend {
             })
         };
         let mut client = Claude::builder()
+            // Spawn on a long-lived runtime thread for the Linux parent-death signal.
+            .die_with_parent(true)
             .termination_signal(TerminationSignal::Interrupt)
             .kill_grace(Duration::from_secs(2));
         if let Some(vars) = &launch.vars {
