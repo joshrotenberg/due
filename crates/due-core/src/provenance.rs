@@ -7,7 +7,7 @@ use crate::result::{
 };
 
 /// Record the model and CLI version from Claude's root `system` `init` record.
-/// Each observation updates only its own field when usable.
+/// Every root init replaces the version. The model updates when usable.
 pub fn claude_init(configured: &mut ConfiguredSettings, cli: &mut CliProvenance, event: &Value) {
     if event.get("type").and_then(Value::as_str) != Some("system")
         || event.get("subtype").and_then(Value::as_str) != Some("init")
@@ -25,12 +25,11 @@ pub fn claude_init(configured: &mut ConfiguredSettings, cli: &mut CliProvenance,
     if !found.is_empty() {
         *configured = found;
     }
-    if let Some(version) = event.get("claude_code_version").and_then(Value::as_str) {
-        let found = CliProvenance::new(CliSource::ClaudeInit, version);
-        if found.version.is_some() {
-            *cli = found;
-        }
-    }
+    *cli = event
+        .get("claude_code_version")
+        .and_then(Value::as_str)
+        .map(|version| CliProvenance::new(CliSource::ClaudeInit, version))
+        .unwrap_or_default();
 }
 
 /// Parse the output of a successful one-shot Codex `--version` command.

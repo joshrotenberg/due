@@ -1,5 +1,14 @@
 use std::{
-    future::Future, io::ErrorKind as IoErrorKind, path::Path, pin::Pin, sync::Arc, time::Duration,
+    collections::VecDeque,
+    future::Future,
+    io::ErrorKind as IoErrorKind,
+    path::{Path, PathBuf},
+    pin::Pin,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, SystemTime},
 };
 
 use codex_wrapper::{
@@ -138,7 +147,7 @@ where
             failure(error, &output_path)
         }
     };
-    let Some(cli) = probe_version(context, cancel.as_mut()).await else {
+    let Some(cli) = cli_version(context, run.timeout, cancel.as_mut()).await else {
         return cancelled();
     };
     let rollout = mark_rollout(run, context).await;
@@ -154,9 +163,12 @@ where
     let Some(start) = crate::start::Start::begin_unless(cancel.as_mut()).await else {
         return cancelled();
     };
+    let spawned = Arc::new(AtomicBool::new(false));
     builder = builder.on_spawn(Arc::new({
         let progress = progress.clone();
+        let spawned = spawned.clone();
         move |info| {
+            spawned.store(true, Ordering::Relaxed);
             start.done();
             if report {
                 progress.spawned(info.pid, info.pgid);
@@ -197,7 +209,9 @@ where
             }
         }
     };
-    result.provenance.cli = cli;
+    if spawned.load(Ordering::Relaxed) {
+        result.provenance.cli = cli;
+    }
     if !turn_started {
         // A run that failed before its turn, for example on the thread's
         // writer lock, wrote no turn_context of its own.
@@ -223,16 +237,111 @@ fn client_builder(context: &Context) -> CodexBuilder {
     }
 }
 
+#[derive(PartialEq, Eq)]
+struct ExecutableIdentity {
+    path: PathBuf,
+    size: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+}
+
+impl ExecutableIdentity {
+    fn read(path: &Path) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+
+        // Follow symlinks so replacing the executable behind one invalidates the entry.
+        let metadata = std::fs::metadata(path)?;
+        Ok(Self {
+            path: path.to_owned(),
+            size: metadata.len(),
+            modified: metadata.modified()?,
+            #[cfg(unix)]
+            device: metadata.dev(),
+            #[cfg(unix)]
+            inode: metadata.ino(),
+        })
+    }
+}
+
+type VersionEntry = Arc<tokio::sync::Mutex<Option<CliProvenance>>>;
+static VERSION_CACHE: Mutex<VecDeque<(ExecutableIdentity, VersionEntry)>> =
+    Mutex::new(VecDeque::new());
+const VERSION_CACHE_CAPACITY: usize = 8;
+
+fn version_entry(identity: ExecutableIdentity) -> VersionEntry {
+    let mut cache = VERSION_CACHE.lock().unwrap();
+    let entry = if let Some(index) = cache.iter().position(|(key, _)| *key == identity) {
+        cache.remove(index).expect("matching cache entry")
+    } else {
+        if cache.len() == VERSION_CACHE_CAPACITY {
+            cache.pop_front();
+        }
+        (identity, VersionEntry::default())
+    };
+    let value = entry.1.clone();
+    cache.push_back(entry);
+    value
+}
+
 /// Probe failure yields empty evidence. None means the run itself was cancelled.
-async fn probe_version<C>(context: &Context, mut cancel: Pin<&mut C>) -> Option<CliProvenance>
+async fn cli_version<C>(
+    context: &Context,
+    timeout: Option<Duration>,
+    mut cancel: Pin<&mut C>,
+) -> Option<CliProvenance>
 where
     C: Future<Output = ()> + Send,
 {
+    let maximum = Duration::from_secs(5);
+    let limit = timeout.map_or(maximum, |timeout| maximum.min(timeout / 4));
+    let Ok(identity) = ExecutableIdentity::read(&context.binary) else {
+        return probe_version(context, limit, cancel).await;
+    };
+    let entry = version_entry(identity);
+    // Concurrent callers share the probe for this executable. A caller with a
+    // shorter budget can proceed while another caller's probe is still running.
+    let value = tokio::select! {
+        biased;
+        () = cancel.as_mut() => return None,
+        value = tokio::time::timeout(limit, entry.lock()) => value,
+    };
+    let Ok(mut value) = value else {
+        return Some(CliProvenance::default());
+    };
+    if let Some(cli) = &*value {
+        return Some(cli.clone());
+    }
+    if limit.is_zero() {
+        return Some(CliProvenance::default());
+    }
+    let cli = probe_version(context, limit, cancel).await?;
+    // Cache only a version. A failed or slow probe is retried on the next run.
+    if cli.version.is_some() {
+        *value = Some(cli.clone());
+    }
+    Some(cli)
+}
+
+async fn probe_version<C>(
+    context: &Context,
+    limit: Duration,
+    mut cancel: Pin<&mut C>,
+) -> Option<CliProvenance>
+where
+    C: Future<Output = ()> + Send,
+{
+    if limit.is_zero() {
+        return Some(CliProvenance::default());
+    }
     let start = crate::start::Start::begin_unless(cancel.as_mut()).await?;
     // The wrapper owns the process group, closes stdin and reaps the child.
     // No grace period is needed for a version command.
     let client = client_builder(context)
-        .timeout(Duration::from_secs(5))
+        .timeout(limit)
         .termination_grace(Duration::ZERO)
         .output_limit(4096)
         .on_spawn(Arc::new(move |_| start.done()))

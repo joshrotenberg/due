@@ -166,15 +166,22 @@ established.
 | `configured` | `{model, effort, source}`, each null without evidence. `source` is `codex_turn_context`, `codex_thread` or `claude_init`, and is null exactly when both values are null. Values follow the same bounds as reported model IDs. Absent from results saved before the field existed. |
 | `cli` | `{version, source}`. The version is nonblank and at most 64 printable ASCII bytes. Both fields are null without usable evidence. The field may be absent from older saved results. |
 
-- `claude_init` uses `claude_code_version` from the root `system` record with
-  subtype `init` for the turn, in both one-shot and resident Claude.
+- `claude_init` uses `claude_code_version` from the latest root `system` record
+  with subtype `init` for the turn, in both one-shot and resident Claude. An init
+  without a usable version clears both fields.
 - `codex_version` uses the version from a successful `codex-cli X.Y.Z`
-  response to `--version`. Due probes once before each one-shot turn with the
-  same resolved executable, working directory and environment, and no stdin.
-  Failure, unrecognized output or a five-second timeout leaves both fields
-  null. Cancellation stops the probe and cancels the run. Dry runs skip the
-  probe. A resumed rollout's `session_meta.cli_version` describes the original
-  session and is never used here.
+  response to `--version`. On a cache miss, Due probes before the one-shot turn
+  with the same resolved executable, working directory and environment, and
+  no stdin. The probe process limit is the smaller of five seconds and a
+  quarter of the run timeout, or five seconds when no run timeout is set.
+  This limit excludes waiting for the process-wide start lock. Probe time
+  counts toward `duration_ms` on surfaces that measure it. Due caches a
+  probed version by executable identity within one Due process and retries
+  after a failed probe. Failure,
+  unrecognized output, a probe timeout, or failure to start the turn process
+  leaves both fields null. Cancellation stops the probe and cancels the run.
+  Dry runs skip the probe. A resumed rollout's `session_meta.cli_version`
+  describes the original session and is never used here.
 - `codex_user_agent` uses the version from the leading product in the app
   server's `initialize` response user agent, when the wrapper exposes it.
   Resident turns use the evidence from their worker's handshake.

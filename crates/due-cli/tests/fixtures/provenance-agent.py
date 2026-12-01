@@ -80,13 +80,16 @@ if args == ["--version"]:
         with open("version-invocations", "a") as record:
             record.write("version\n")
         assert os.fstat(sys.stdin.fileno()).st_rdev == os.stat(os.devnull).st_rdev
-    if version_mode == "hang":
+    if version_mode in ("hang", "short-hang"):
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         with open("version-pid", "w") as record:
             record.write(str(os.getpid()))
-        time.sleep(30)
-    print("unrecognized output" if version_mode == "garbage" else "codex-cli 0.172.0")
+        time.sleep(30 if version_mode == "hang" else 1.5)
+    if version_mode == "unlink":
+        os.unlink(sys.argv[0])
+    version = os.environ.get("FIXTURE_CODEX_VERSION", "0.172.0")
+    print("unrecognized output" if version_mode == "garbage" else f"codex-cli {version}")
     sys.exit(9 if version_mode == "fail" else 0)
 codex = "app-server" in args or "exec" in args
 resident = "app-server" in args or "--input-format" in args
@@ -116,6 +119,9 @@ if not resident:
             {"type": "system", "subtype": "init", "session_id": "native-id", "model": "configured"}]
         if init and "no-version" not in prompt:
             init[0]["claude_code_version"] = "2.1.332"
+        if "new-session-unversioned" in prompt:
+            init[0]["session_id"] = "old-native-id"
+            init.append({"type": "system", "subtype": "init", "session_id": "native-id"})
         records = init + messages(prompt) + [terminal(prompt)]
         if "stream-json" in args:
             for record in records:

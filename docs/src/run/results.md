@@ -136,9 +136,15 @@ printable ASCII.
 
 | `source` | Where the version comes from |
 |---|---|
-| `claude_init` | Claude's root `system` `init` record for the turn, from `claude_code_version`. |
-| `codex_version` | One-shot Codex runs the resolved executable with `--version` before launching the turn, using the turn's working directory and environment. The check has a five-second limit and is skipped on dry runs. A failed check leaves the version unknown. |
+| `claude_init` | Claude's latest root `system` `init` record for the turn, from `claude_code_version`. An init without a usable version clears the fields. |
+| `codex_version` | One-shot Codex uses the resolved executable's `--version` output. On a cache miss, Due probes before launching the turn in the same working directory and environment. Dry runs skip the probe. A failed probe or a failure to launch the turn leaves the version unknown. |
 | `codex_user_agent` | Resident Codex reads the CLI version from the app server's `initialize` response user agent and uses it for that worker's turns. |
+
+Due caches a probed version per executable identity within one Due process,
+and retries after a failed probe. The
+probe process has a limit of five seconds, or one quarter of the run timeout
+if that is shorter. The limit starts after the wait for the process-wide
+start lock. Probe time counts toward `duration_ms`.
 
 `provenance.requested` records merged common `model` and `effort` values, including
 plans and resolved failures. Omitted values stay null; rejected intake uses

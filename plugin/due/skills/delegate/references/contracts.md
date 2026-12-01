@@ -152,9 +152,10 @@ validate constraints, convert incompatible schemas, repair answers, or retry.
   so their `configured` members are null.
 - `provenance.cli` holds `{ "version", "source" }`. The version is at most 64
   printable ASCII bytes. Both members are null without usable evidence.
-  `claude_init` uses `claude_code_version` from the root init for the turn.
-  `codex_version` uses a best-effort `--version` check before the one-shot
-  turn, with a five-second limit. Dry runs skip the check.
+  `claude_init` uses `claude_code_version` from the latest root init for the turn.
+  `codex_version` uses a cached `--version` check before the one-shot turn.
+  The probe process gets at most five seconds and at most a quarter of the
+  run timeout when one is set. Dry runs skip the check.
   `codex_user_agent` uses the resident Codex worker's initialization response
   user agent when the wrapper exposes it.
 - `usage` holds nullable native counters; cache accounting differs by provider.
