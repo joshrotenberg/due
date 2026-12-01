@@ -52,8 +52,9 @@ Conventions for every command:
 
 - Results go to stdout. Diagnostics and progress go to stderr.
 - A usage error prints to stderr and exits 2.
-- Exit 3 means refused: nothing was done, for a reason the caller can act
-  on. Exit 124 means a wait or deadline expired, 127 that a required
+- Exit 3 means refused: the requested action was not started, for a reason
+  the caller can act on. Files written before the refusal, such as a trace
+  file, remain. Exit 124 means a wait or deadline expired, 127 that a required
   executable is missing, 130 that the command was cancelled.
 - `NO_COLOR` suppresses color in help and usage errors.
 - `due schema` exits 0 when the schema was written and 1 when stdout failed.
@@ -281,6 +282,7 @@ the presence of the key:
 | `net` | It is `true`. `false` is accepted. |
 | `env` | It is a nonempty list. `[]` is accepted. |
 | `schema` | It is a string. `null` is accepted. |
+| `resume_check` | It is present. |
 
 Paths resolve from the server's process directory. `timeout` is a
 deadline per turn. When it passes, the turn is `timed_out`, the session

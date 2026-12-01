@@ -159,12 +159,13 @@ error text.
 - `cwd` sets the provider's working directory. It does not relocate a saved
   session.
 
-A failed resume can mean three different things. A caller MUST distinguish
-them by `error.kind` and `resume_check`, not by the exit code alone.
+A caller MUST use `error.kind` and `resume_check` to distinguish resume
+failures that share an exit code.
 
 | What happened | Provider started | Result |
 | --- | --- | --- |
 | The [resume check](#resume-check) refused the session | No | Kind `session_busy`, exit 3, `resume_check.outcome: "refused"`. |
+| Required verification could not establish that the session was clear | No | Kind `resume_unverified`, exit 3, with `resume_check.outcome` of `not_found` or `unavailable`. |
 | The session belongs to the other provider | No | Kind `invalid_input`, exit 2. The result has no `resume_check`, although local state was inspected. |
 | The provider ran but did not continue the requested Codex thread | Yes | Kind `protocol`, exit 1. The turn may have completed in another thread. The answer text, usage and the observed thread ID are kept. |
 | The provider ran and reported its own failure | Yes | The provider's failure. For Codex it takes precedence over the identity check, which is then not applied. |
@@ -183,14 +184,16 @@ nothing was written: a requested trace file already exists.
 Before starting the provider for a resume, and before reporting a dry-run
 plan, Due inspects local state to see whether the session is in use. The
 check protects against Claude Code silently forking a session that another
-process holds. `--no-resume-check` skips it.
+process holds. The CLI policy defaults to `enforce`. `require` runs the same
+check and MUST proceed only on `clear`. `--resume-check skip` and
+`--no-resume-check` both bypass the check.
 
 | Step | Condition | Outcome |
 | --- | --- | --- |
 | 1 | The check is skipped. | `skipped`. The run proceeds. |
-| 2 | No local session file was found with exactly this ID, or files of both providers have it. An ID shaped like a UUID is compared without regard to ASCII case. | `not_found`. The run proceeds and the provider decides. |
+| 2 | No local session file was found with exactly this ID, or files of both providers have it. An ID shaped like a UUID is compared without regard to ASCII case. | `not_found`. With `enforce` the run proceeds. With `require` it fails with `resume_unverified` and exit 3 before launching the provider or reporting a plan. |
 | 3 | The matching file belongs to the other provider. | The run fails with kind `invalid_input`, and no `resume_check` is reported. |
-| 4 | The session's [status](sessions.md#status) cannot be established, for example because process inspection is denied. | `unavailable` with `detail`. The run proceeds unchecked. |
+| 4 | The session's [status](sessions.md#status) cannot be established, for example because process inspection is denied. | `unavailable` with `detail`. With `enforce` the run proceeds. With `require` it fails with `resume_unverified` and exit 3 before launching the provider or reporting a plan. |
 | 5 | The session accepts a headless driver. | `clear`. The run proceeds. |
 | 6 | Anything else. | `refused`. The run fails with kind `session_busy`, exit code 3. No provider is started. |
 
@@ -200,9 +203,9 @@ strict probes: a probe that cannot run is an error, not "nobody holds it".
 `not_found` is weaker than it sounds. Session file enumeration skips
 directories and entries it cannot read, so an unreadable session directory
 looks empty and yields `not_found` in step 2, before the strict probes of
-step 4 are reached. `not_found` therefore means "not seen", and the run goes
-ahead unchecked. A caller that needs a positive check has none today. See
-[review notes](review.md).
+step 4 are reached. `not_found` means no unique match was seen. A caller
+that needs positive verification can use `require`, which blocks the run
+on this outcome.
 
 The refusal `reason` is derived from the status:
 

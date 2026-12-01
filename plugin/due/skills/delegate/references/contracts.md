@@ -27,8 +27,8 @@ remain valid.
 the file. Explicit CLI execution flags replace file values; omitted flags inherit.
 Provider (`claude` or `codex`) and a non-whitespace prompt must exist after merging,
 or use `--stdin` for the prompt. Optional file fields are `model`, `effort`,
-`access`, `net`, `env`, `cwd`, `timeout`, `schema`, `resume`, `ephemeral`, and
-`native_args`.
+`access`, `net`, `env`, `cwd`, `timeout`, `schema`, `resume`, `resume_check`,
+`ephemeral`, and `native_args`.
 
 ```sh
 due run --request - --prompt 'Summarize without changing files.' --output json <<'JSON'
@@ -151,7 +151,7 @@ validate constraints, convert incompatible schemas, repair answers, or retry.
   Trace-enabled runs also include `run_id` and a trace delivery summary.
 
 Read typed errors before interpreting prose: `authentication`, `max_turns`,
-`max_budget`, `configuration`, `session_not_found`, `session_busy`,
+`max_budget`, `configuration`, `session_not_found`, `session_busy`, `resume_unverified`,
 `worker_depth_limit`, `unsupported`, `provider`, `protocol`, `io`,
 `invalid_input`, `timeout`, `cancelled`, and `not_found`.
 Unknown native failures remain `provider`. Missing Claude structured data or
@@ -162,8 +162,8 @@ Some buffered Claude cap errors expose only session and cost; metadata can be in
 Exit codes are 0 for success/planning, 1 for execution failures, 2 for invalid
 input, 124 for timeout, 127 for a missing executable, and 130 for cancellation.
 
-**Exit 3** Refused, nothing was done, for a reason the caller can act on.
-For `due run`, the session check blocked resume before the provider started.
+**Exit 3** For `due run`, the session check blocked resume before the
+provider started.
 For `due session`, the lookup found no matching ID or several matches.
 
 On `session_busy`, act on `resume_check.reason` and `resume_check.holder`.
@@ -173,10 +173,15 @@ app-server without a client can keep the lock briefly before it exits.
 For `open-elsewhere`, `taken`, `not-at-prompt`, or `exited` with a TUI,
 desktop app, or pilot, close the session there or continue it there.
 
+On `resume_unverified`, a required check yielded `not_found` or `unavailable`.
+Read `resume_check.outcome` and, for `unavailable`, `resume_check.detail`.
+The default `enforce` policy allows both outcomes. Dry runs apply the same
+policy and keep the observed outcome.
+
 The resume check protects against Claude Code silently forking a held session.
-Codex refuses a second writer on its own. Use `--no-resume-check` to skip the
-check. The check and provider start are not atomic. Another process can take
-the session between them.
+Codex refuses a second writer on its own. Use `--resume-check skip` or
+`--no-resume-check` to bypass the check. The check and provider start are not
+atomic. Another process can take the session between them.
 
 When retrying after a refusal, choose a new `--trace-file` path if you trace to
 a file. The refused run already created the trace file and Due never overwrites
@@ -188,7 +193,7 @@ Request intake errors use `provider: null`, `invalid_input`, and exit 2. Runtime
 errors after resolution identify the selected provider in the same envelope.
 Intake precedes tracing: errors may print plain stderr even with `--trace=json`,
 and no trace file is created when intake fails.
-Dry runs have `status: planned` and an `invocation`, with no provider execution.
+Successful dry runs have `status: planned` and an `invocation`, with no provider execution.
 
 A valid schema or successful execution does not verify artifacts or side effects.
 Check claimed changes and actions against the workspace or authorized external system.

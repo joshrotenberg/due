@@ -474,3 +474,31 @@ fn skip_bypasses_the_lookup() {
         .unwrap();
     assert_eq!(result, ResumeCheckResult::Skipped);
 }
+
+#[test]
+fn require_rejects_unverified_outcomes_without_changing_busy_refusals() {
+    for (outcome, diagnostic) in [
+        (ResumeCheckResult::NotFound, "no unique match"),
+        (ResumeCheckResult::Skipped, "the check was skipped"),
+        (
+            ResumeCheckResult::Unavailable {
+                detail: "process probe failed".into(),
+            },
+            "process probe failed",
+        ),
+    ] {
+        assert!(refusal(ResumeCheck::Enforce, ID, &outcome).is_none());
+        let error = refusal(ResumeCheck::Require, ID, &outcome).unwrap();
+        assert_eq!(error.kind, ErrorKind::ResumeUnverified);
+        assert_eq!(error.exit_code(), 3);
+        assert!(error.message.contains(diagnostic));
+    }
+
+    for mode in [ResumeCheck::Require, ResumeCheck::Enforce] {
+        assert!(refusal(mode, ID, &ResumeCheckResult::Clear).is_none());
+        let outcome = refused("open-elsewhere", "idle", Some("tui"));
+        let error = refusal(mode, ID, &outcome).unwrap();
+        assert_eq!(error.kind, ErrorKind::SessionBusy);
+        assert_eq!(error.exit_code(), 3);
+    }
+}

@@ -24,8 +24,8 @@ Issue numbers refer to
 
 | Capability | Why it is missing today | Status |
 | --- | --- | --- |
-| Tighten a reusable profile for one assignment | The command line can turn `net` on but not off, and `--env` can replace a profile's pass-through list but cannot clear it. See [resolution](run.md#resolution-and-precedence). | Tracked in [#310](https://github.com/joshrotenberg/due/issues/310) |
-| Require a positively checked resume | The outcomes `not_found` and `unavailable` let the run proceed unchecked, and an unreadable session directory yields `not_found`. See [resume check](lifecycle.md#resume-check). | Tracked in [#311](https://github.com/joshrotenberg/due/issues/311) |
+| Tighten a reusable profile for one assignment | `--no-net` turns off networking a profile grants, and `--no-env` clears its pass-through list. See [resolution](run.md#resolution-and-precedence). | Addressed in [#310](https://github.com/joshrotenberg/due/issues/310) |
+| Require a positively checked resume | `--resume-check require` blocks the run on `not_found` and `unavailable`, including when unreadable session directories yield `not_found`. See [resume check](lifecycle.md#resume-check). | Addressed in [#311](https://github.com/joshrotenberg/due/issues/311) |
 | Recover a run result after a lost stdout | The result exists only on stdout. When that write fails, the caller cannot tell whether the turn succeeded. See [coinciding outcomes](results.md#coinciding-outcomes). | Tracked in [#312](https://github.com/joshrotenberg/due/issues/312) |
 | Hand selected history to a fresh run on another provider | A resume is provider-specific, and Recall output is not an input to a run. | Tracked in [#313](https://github.com/joshrotenberg/due/issues/313) |
 | A portable session reference across session, Recall, Pilot and run | Each takes a different form: a path or prefix, a prefix with a provider, a prefix, and a full ID only. See [naming a session](sessions.md#naming-a-session). | Tracked in [#314](https://github.com/joshrotenberg/due/issues/314) |
@@ -39,7 +39,7 @@ Issue numbers refer to
 | --- | --- | --- |
 | Stopping a running provider waits the full grace period even when the provider exits at once. | [Stop timing](lifecycle.md#compatibility-notes-stop-timing) | Open |
 | A one-shot Codex run is stopped with SIGINT so it can clean up its tools. A resident Codex worker is stopped with SIGTERM. | [Launch and timing](workers.md#compatibility-notes-launch-and-timing) | Open |
-| The resume check guards `due run` and the MCP `run` tool only. An RPC session opened with `resume` has no check, and the check is not atomic with the provider start. | [Resume check](lifecycle.md#resume-check) | Open. [#311](https://github.com/joshrotenberg/due/issues/311) covers the unchecked outcomes, not RPC. |
+| The resume check guards `due run` and the MCP `run` tool. The CLI and library expose the check policy. An RPC session opened with `resume` has no check, and the check is not atomic with the provider start. | [Resume check](lifecycle.md#resume-check) | Surface parity is tracked in [#306](https://github.com/joshrotenberg/due/issues/306). |
 | A signal that arrives before the cancellation handlers are installed ends Due with no result, and a trace file can already exist. | [Signals](lifecycle.md#signals) | Open |
 | Credential, rate-limit and cap failures are recognized by phrases in provider output. | [Normalizing Claude Code output](results.md#normalizing-claude-code-output) | Open |
 | The worker model has fork and resume from saved history. No MCP tool exposes them. | [Differences between surfaces](surfaces.md#differences-between-surfaces) | Open |

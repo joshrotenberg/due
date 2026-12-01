@@ -89,6 +89,7 @@ started. A null value therefore does not mean the provider did not run.
 | `invalid_input` | The request, options, paths or native arguments were rejected. | 2 |
 | `worker_depth_limit` | Starting the worker would exceed the [depth limit](run.md#worker-depth). | 1 |
 | `session_busy` | The [resume check](lifecycle.md#resume-check) refused the session. | 3 |
+| `resume_unverified` | The required [resume check](lifecycle.md#resume-check) yielded `not_found` or `unavailable`. | 3 |
 | `not_found` | The provider executable was not found. | 127 |
 | `timeout` | The deadline passed. | 124 |
 | `cancelled` | A handled signal or a cancellation request stopped the run. | 130 |
@@ -109,7 +110,7 @@ started. A null value therefore does not mean the provider did not run.
 | 0 | Success, or a dry run that planned. |
 | 1 | Execution failure, or stdout could not be written. |
 | 2 | Invalid input, including command-line usage errors and editor failures. |
-| 3 | Refused before anything was done: the resume check blocked the run. |
+| 3 | The resume check blocked the run before the provider started. |
 | 124 | Deadline. |
 | 127 | Provider executable not found. |
 | 130 | Cancellation. |
@@ -287,6 +288,7 @@ repository's command-line test suite, with a fixture provider.
 | Situation | Status, kind, exit | Fields that survive | Could a retry duplicate work? |
 | --- | --- | --- | --- |
 | The resume check refuses | `failed`, `session_busy`, 3 | `resume_check` only | No. Nothing started. |
+| A required resume check yields `not_found` or `unavailable` | `failed`, `resume_unverified`, 3 | `resume_check` with the observed outcome and any `detail` | No. Nothing started. |
 | Cancellation before a provider exists | `cancelled`, `cancelled`, 130 | None | No. |
 | Cancellation or deadline while the provider runs, whatever the provider then prints or however it exits | `cancelled` or `timed_out`, exit 130 or 124, `provider_exit_code` null | In traced runs, the session ID and the latest assistant text, or a terminal record's data when one had arrived. In untraced runs, none. | Yes. Effects before the stop remain. |
 | Cancellation or deadline, and the provider's stderr looks like a rate limit | As the row above. The stop reason wins. | As above | Yes. |

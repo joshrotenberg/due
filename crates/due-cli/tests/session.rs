@@ -179,6 +179,66 @@ mod resume {
     }
 
     #[test]
+    fn require_only_allows_clear_sessions_for_runs_and_plans() {
+        for dry_run in [false, true] {
+            for (provider, id, outcome, error) in [
+                ("codex", CODEX_ID_1, "clear", None),
+                ("claude", CLAUDE_ID, "refused", Some("session_busy")),
+                ("claude", "unknown", "not_found", Some("resume_unverified")),
+                (
+                    "claude",
+                    CLAUDE_ID,
+                    "unavailable",
+                    Some("resume_unverified"),
+                ),
+            ] {
+                let machine = Machine::new();
+                if outcome == "refused" {
+                    show_claude_holder(&machine);
+                } else if outcome == "unavailable" {
+                    write_holder(&machine);
+                }
+                let mut command = command(&machine, provider);
+                command.args([
+                    "--resume",
+                    id,
+                    "--resume-check",
+                    "require",
+                    "--output",
+                    "json",
+                ]);
+                if dry_run {
+                    command.arg("--dry-run");
+                }
+                let output = command.output().unwrap();
+                let value = result(&output, if error.is_some() { 3 } else { 0 });
+                assert_eq!(value["resume_check"]["outcome"], outcome);
+                if let Some(kind) = error {
+                    assert_eq!(value["status"], "failed");
+                    assert_eq!(value["error"]["kind"], kind);
+                    assert!(value["error"]["provider_exit_code"].is_null());
+                    assert!(value.get("invocation").is_none());
+                } else {
+                    assert_eq!(
+                        value["status"],
+                        if dry_run { "planned" } else { "succeeded" }
+                    );
+                    assert_eq!(value["invocation"].is_object(), dry_run, "{value}");
+                }
+                if outcome == "refused" {
+                    assert_eq!(value["resume_check"]["reason"], "open-elsewhere");
+                    assert_eq!(value["resume_check"]["holder"], "tui");
+                } else if outcome == "unavailable" {
+                    let detail = value["resume_check"]["detail"].as_str().unwrap();
+                    assert!(detail.starts_with("run ps: "));
+                    assert!(stderr(&output).contains(detail));
+                }
+                assert_eq!(started(&machine), error.is_none() && !dry_run);
+            }
+        }
+    }
+
+    #[test]
     fn open_turn_does_not_start_the_provider() {
         let machine = Machine::new();
         let mut command = command(&machine, "claude");
@@ -192,7 +252,7 @@ mod resume {
             value["resume_check"],
             json!({"outcome":"refused","reason":"turn-open","state":"working"})
         );
-        assert!(stderr(&output).contains("--no-resume-check"));
+        assert!(stderr(&output).contains("--resume-check skip"));
         assert!(!started(&machine));
     }
 
@@ -334,6 +394,43 @@ mod resume {
     }
 
     #[test]
+    fn explicit_policy_requires_a_resume_id_in_every_mode() {
+        let machine = Machine::new();
+        for mode in ["enforce", "require", "skip"] {
+            let output = run(
+                &machine,
+                "codex",
+                &["--resume-check", mode, "--output", "json"],
+            );
+            let value = result(&output, 2);
+            assert_eq!(value["error"]["kind"], "invalid_input");
+            assert!(stderr(&output).contains("--resume-check requires a resume ID"));
+            assert!(!started(&machine));
+        }
+    }
+
+    #[test]
+    fn resume_check_flags_conflict_even_when_both_skip() {
+        let machine = Machine::new();
+        let output = run(
+            &machine,
+            "codex",
+            &[
+                "--resume",
+                CODEX_ID_1,
+                "--no-resume-check",
+                "--resume-check",
+                "skip",
+            ],
+        );
+        assert_eq!(output.status.code(), Some(2));
+        let message = stderr(&output);
+        assert!(message.contains("cannot be used with"));
+        assert!(message.contains("--no-resume-check") && message.contains("--resume-check"));
+        assert!(!started(&machine));
+    }
+
+    #[test]
     fn unknown_id_is_left_to_the_provider() {
         let machine = Machine::new();
         let output = run(
@@ -389,7 +486,7 @@ mod resume {
         assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
         assert!(stdout(&output).is_empty());
         assert!(stderr(&output).contains("open-elsewhere"));
-        assert!(stderr(&output).contains("--no-resume-check"));
+        assert!(stderr(&output).contains("--resume-check skip"));
     }
 
     #[test]
