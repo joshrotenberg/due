@@ -2,11 +2,12 @@
 
 use std::{io, path::PathBuf};
 
-use due_core::oneshot::{ResumeCheck, validate_env_names};
+use clap::ValueEnum;
+use due_core::oneshot::validate_env_names;
 use serde::{Deserialize, Deserializer, de};
 
 use crate::{
-    cli::{PromptSource, Provider, RunArgs, RunCommand, parse_timeout},
+    cli::{PromptSource, Provider, ResumeCheckMode, RunArgs, RunCommand, parse_timeout},
     result::RunError,
 };
 
@@ -32,6 +33,8 @@ pub(crate) struct Request {
     pub(crate) timeout: Option<String>,
     pub(crate) schema: Option<PathBuf>,
     pub(crate) resume: Option<String>,
+    #[serde(default, deserialize_with = "present_string")]
+    pub(crate) resume_check: Option<String>,
     #[serde(default)]
     pub(crate) ephemeral: bool,
     #[serde(default)]
@@ -128,11 +131,25 @@ pub fn resolve(
             "resume conflicts with ephemeral after merging the request and CLI options; use --no-ephemeral",
         ));
     }
-    if input.no_resume_check && resume.is_none() {
-        return Err(RunError::invalid(
-            "--no-resume-check requires a resume ID after merging the request and CLI options",
-        ));
-    }
+    let cli_resume_check = if input.no_resume_check {
+        Some(("--no-resume-check", ResumeCheckMode::Skip))
+    } else {
+        input.resume_check.map(|mode| ("--resume-check", mode))
+    };
+    let resume_check = match cli_resume_check {
+        Some((flag, _)) if resume.is_none() => {
+            return Err(RunError::invalid(format!(
+                "{flag} requires a resume ID after merging the request and CLI options"
+            )));
+        }
+        Some((_, mode)) => Some(mode),
+        None => request
+            .resume_check
+            .as_deref()
+            .map(|mode| ResumeCheckMode::from_str(mode, false))
+            .transpose()
+            .map_err(|error| RunError::invalid(format!("invalid request resume_check: {error}")))?,
+    };
     let effort = match input.effort {
         Some(effort) => Some(effort),
         None => request
@@ -186,11 +203,7 @@ pub fn resolve(
         output: input.output,
         schema: input.schema.or(request.schema),
         resume,
-        resume_check: if input.no_resume_check {
-            ResumeCheck::Skip
-        } else {
-            ResumeCheck::Enforce
-        },
+        resume_check: resume_check.map(Into::into).unwrap_or_default(),
         ephemeral,
         dry_run: input.dry_run,
         binary: input.binary,

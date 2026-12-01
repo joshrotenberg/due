@@ -89,6 +89,11 @@ impl OpenInput {
         if !profile.env.is_empty() {
             return Err("request profile contains env, which is supported only by due run".into());
         }
+        if profile.resume_check.is_some() {
+            return Err(
+                "request profile contains resume_check, which is supported only by due run".into(),
+            );
+        }
         if profile.schema.is_some() {
             return Err(
                 "request profile contains schema; resident answer schemas are unsupported".into(),

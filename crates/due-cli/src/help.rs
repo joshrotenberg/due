@@ -306,10 +306,12 @@ PROFILES AND RESUME:
   For open-elsewhere, taken, not-at-prompt, or exited with a TUI, desktop
   app, or pilot, close the session there or continue it there.
 
-  If the outcome is unavailable, the run went ahead unchecked.
-  resume_check.detail says why. This usually happens in a sandbox that
-  hides other processes or denies ps or lsof. --no-resume-check skips the
-  check and requires a resume ID.
+  The default policy, enforce, allows not_found and unavailable outcomes.
+  Use --resume-check require to proceed only on clear. An unavailable check
+  reports why in resume_check.detail, such as a sandbox denying ps or lsof.
+  With require, not_found and unavailable fail with resume_unverified and
+  exit 3. --resume-check skip and --no-resume-check bypass the check.
+  Either flag overrides profile resume_check and requires a resume ID.
 
   A retry after a refusal needs a new --trace-file path if tracing to a file.
   The refused run already created the trace file. Due never overwrites it.
@@ -434,8 +436,8 @@ OUTPUT AND EXIT CODES:
   and structured_output_present, then independently verify task artifacts.
   0 success/planned, 1 execution failure, 2 invalid input, 124 timeout,
   127 missing executable, 130 cancellation.
-  3  Refused, nothing was done, for a reason the caller can act on.
-     For due run, the session check blocked resume before the provider started.
+  3  The resume check blocked the run before the provider started.
+     Inspect error.kind and resume_check for the reason.
   After parsing, JSON mode returns an envelope on failure too.
   CLI syntax errors use stderr and exit 2.
 

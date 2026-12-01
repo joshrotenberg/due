@@ -19,8 +19,8 @@ line.
 | Model | `--model ID` | `model` | string or null | provider default |
 | Effort | `--effort low\|medium\|high` | `effort` | string or null | provider default |
 | Access | `--access read\|edit` | `access` | string | none (inherit) |
-| Network | `--net` | `net` | boolean | `false` |
-| Pass-through names | `--env NAME` (repeatable) | `env` | array of strings | empty |
+| Network | `--net`, `--no-net` | `net` | boolean | `false` |
+| Pass-through names | `--env NAME` (repeatable), `--no-env` | `env` | array of strings | empty |
 | Working directory | `-C`, `--cwd DIR` | `cwd` | string or null | caller directory |
 | Deadline | `--timeout DURATION` | `timeout` | string or null | none |
 | Answer schema | `--schema FILE` | `schema` | string or null | none |
@@ -28,7 +28,7 @@ line.
 | Ephemeral | `--ephemeral`, `--no-ephemeral` | `ephemeral` | boolean | `false` |
 | Native arguments | tokens after `--`, `--clear-native-args` | `native_args` | array of strings | empty |
 | Request file | `--request FILE\|-` | none | path | none |
-| Resume check | `--no-resume-check` | none | flag | check enforced |
+| Resume check | `--resume-check enforce\|require\|skip`, `--no-resume-check` | `resume_check` | string | `enforce` |
 | Output format | `--output text\|json` | none | choice | `text` |
 | Dry run | `--dry-run` | none | flag | off |
 | Executable | `--binary PATH` | none | path | provider name on `PATH` |
@@ -57,6 +57,8 @@ code is 2, in both output formats.
   present. At most one of the three may be given.
 - `--resume` conflicts with `--ephemeral`. `--ephemeral` conflicts with
   `--no-ephemeral`.
+- `--no-resume-check` is shorthand for `--resume-check skip` and conflicts
+  with `--resume-check`.
 - `--clear-native-args` conflicts with native arguments after `--`.
 - `--trace-detail` requires `--trace` or `--trace-file`.
 - `--model` and `--resume` reject an empty value. `--prompt` accepts a value
@@ -74,7 +76,8 @@ JSON object with these properties:
 - `schema_version` is required and MUST equal `1`.
 - Unknown keys, duplicate keys, wrong JSON types and trailing content MUST be
   rejected.
-- `provider`, `prompt` and `access` may be omitted but MUST NOT be `null`.
+- `provider`, `prompt`, `access` and `resume_check` may be omitted but MUST NOT
+  be `null`.
 - `model`, `effort`, `cwd`, `timeout`, `schema` and `resume` may be `null`,
   which means the same as omitting them.
 - `net` and `ephemeral` are booleans. `env` and `native_args` are arrays of
@@ -86,7 +89,7 @@ JSON object with these properties:
   such as `SSH_AUTH_SOCK` is therefore accepted when `--env` replaces the
   list.
 
-The string fields `provider`, `effort`, `access` and `timeout` are not
+The string fields `provider`, `effort`, `access`, `timeout` and `resume_check` are not
 interpreted when the command line overrides them. For example an unknown
 `provider` or `access` value in the file is accepted when `--provider` or
 `--access` is given. A request file is also called a profile when it omits
@@ -113,11 +116,11 @@ After parsing, each field is resolved once. Rows apply top to bottom.
 | Prompt | With `--editor`, the edited text; the request `prompt` is the initial text. With `--stdin`, all of stdin. Otherwise `--prompt`, else request `prompt`, else invalid input. |
 | Model, resume, cwd, schema | The flag, else the request value. |
 | Effort, access, timeout | The flag, else the request value parsed with the same grammar as the flag. |
-| Net | True when `--net` is given or request `net` is true. Only the request can leave it false. |
-| Pass-through names | The `--env` list when at least one is given, else request `env`. Lists are not merged. |
+| Net | True with `--net`. False with `--no-net`. Otherwise request `net`. The two flags conflict. |
+| Pass-through names | Empty with `--no-env`. The `--env` list when at least one is given. Otherwise request `env`. Lists are not merged, and the two flags conflict. |
 | Ephemeral | True with `--ephemeral`. False with `--no-ephemeral`. Otherwise request `ephemeral`. |
 | Native arguments | Empty with `--clear-native-args`. The tokens after `--` when at least one is given. Otherwise request `native_args`. A bare `--` inherits. |
-| Resume check | Skipped with `--no-resume-check`, otherwise enforced. |
+| Resume check | `--resume-check` or `--no-resume-check`, else request `resume_check`, else `enforce`. Either flag requires a merged resume ID. The request field may supply a policy without a resume ID and applies only to resumes. |
 
 A provider default is whatever the provider CLI selects when Due passes no
 model or effort option. Due does not read provider configuration to learn it.
@@ -172,13 +175,13 @@ violations the reported one is otherwise unspecified.
 
 | Stage | Checks | Side effects by the end of the stage |
 | --- | --- | --- |
-| 1. Intake | The request file is readable, well formed and version 1, with valid `env` names. Provider and prompt are present after merging. A prompt from `--prompt` or the request is not blank. `model` and `resume` are not empty. `resume` conflicts with `ephemeral`. `--no-resume-check` requires a resume ID. Request `effort`, `access` and `timeout` parse. `net` and pass-through names require an access mode, and the merged names pass the `net` exclusions. | A request given as `-` has been read from stdin. |
+| 1. Intake | The request file is readable, well formed and version 1, with valid `env` names. Provider and prompt are present after merging. A prompt from `--prompt` or the request is not blank. `model` and `resume` are not empty. `resume` conflicts with `ephemeral`. `--resume-check` and `--no-resume-check` each require a resume ID. Merged request `effort`, `access`, `timeout` and `resume_check` parse. `net` and pass-through names require an access mode, and the merged names pass the `net` exclusions. | A request given as `-` has been read from stdin. |
 | 2. Trace setup | `--trace-detail` and `--trace-interval` have a sink. The trace file is created. A creation failure is kind `io`. | The trace file exists. |
 | 3. Native options | The [native argument policy](#native-argument-policy). | None. |
 | 4. Prompt | With `--stdin`, stdin is read to its end. With `--editor`, the editor runs after a full plan of stages 3, 5, 6 and 7 with a placeholder prompt. The prompt is not blank. | Stdin has been consumed, or the editor has run. |
 | 5. Sizes and identifiers | Native arguments: at most 4,096 tokens and 1 MiB in total. Model: not blank, at most 1 MiB. Prompt: at most 1 MiB. Resume ID: not blank, at most 1 MiB, does not start with `-`, no control characters. The timeout is positive and fits the clock. | None. |
 | 6. Resolution | In this order: [worker depth](#worker-depth), skipped for a dry run, kind `worker_depth_limit`; working directory and executable, see [paths](#paths), kinds `invalid_input` and `not_found`; the [answer schema](results.md#structured-answers) file; for a resume that is not a dry run, the resolved executable exists, kind `not_found`; the environment plan and, for Claude with access, the [deny rules](access.md#claude-deny-rules). | The schema file has been read and copied, also when the resume executable is then found missing. |
-| 7. Resume check | For a resume, the [resume check](lifecycle.md#resume-check). A refusal is kind `session_busy`. | Process and file probes have run. |
+| 7. Resume check | For a resume, apply the [resume check policy](lifecycle.md#resume-check). A refused session is kind `session_busy`. A required check that yields `not_found` or `unavailable` is kind `resume_unverified`. | Unless skipped, process and file probes have run as needed. |
 
 What callers can rely on:
 

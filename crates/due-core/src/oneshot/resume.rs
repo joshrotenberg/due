@@ -16,6 +16,8 @@ pub enum ResumeCheck {
     /// Inspect local state and refuse a session that appears to be in use.
     #[default]
     Enforce,
+    /// Resume only when the local check confirms the session can accept a turn.
+    Require,
     /// Ask the provider to resume without inspecting local state.
     Skip,
 }
@@ -131,12 +133,43 @@ fn check_session(
     })
 }
 
-pub(super) fn busy(id: &str, reason: &str, holder: Option<&str>) -> RunError {
+pub(super) fn refusal(
+    mode: ResumeCheck,
+    id: &str,
+    outcome: &ResumeCheckResult,
+) -> Option<RunError> {
+    match outcome {
+        ResumeCheckResult::Refused { reason, holder, .. } => {
+            Some(busy(id, reason, holder.as_deref()))
+        }
+        ResumeCheckResult::NotFound if mode == ResumeCheck::Require => Some(RunError::new(
+            ErrorKind::ResumeUnverified,
+            format!("cannot verify session {id}: no unique match in local history"),
+        )),
+        ResumeCheckResult::Unavailable { detail } if mode == ResumeCheck::Require => {
+            Some(RunError::new(
+                ErrorKind::ResumeUnverified,
+                format!("cannot verify session {id}: {detail}"),
+            ))
+        }
+        // Require never skips; a skipped outcome is not a verification.
+        ResumeCheckResult::Skipped if mode == ResumeCheck::Require => Some(RunError::new(
+            ErrorKind::ResumeUnverified,
+            format!("cannot verify session {id}: the check was skipped"),
+        )),
+        ResumeCheckResult::Clear
+        | ResumeCheckResult::Skipped
+        | ResumeCheckResult::NotFound
+        | ResumeCheckResult::Unavailable { .. } => None,
+    }
+}
+
+fn busy(id: &str, reason: &str, holder: Option<&str>) -> RunError {
     let holder = holder.map_or_else(String::new, |kind| format!(", holder {kind}"));
     RunError::new(
         ErrorKind::SessionBusy,
         format!(
-            "cannot resume session {id} ({reason}{holder}). You can skip the resume check with ResumeCheck::Skip or --no-resume-check."
+            "cannot resume session {id} ({reason}{holder}). You can skip the resume check with ResumeCheck::Skip or --resume-check skip."
         ),
     )
 }

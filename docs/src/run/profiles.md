@@ -43,6 +43,7 @@ are examples. There is no profile search path, inheritance chain, or config stor
 | `timeout` | Positive duration string such as `30s` or `5m`, or null for no deadline. Omitting `--timeout` inherits it. |
 | `schema` | Answer-schema filename string or null. |
 | `resume` | Nonempty native session ID string or null. |
+| `resume_check` | `enforce` (default), `require`, or `skip`. Applies when a resume ID is supplied. |
 | `ephemeral` | Boolean, default false; true conflicts with a non-null `resume`. |
 | `native_args` | Ordered array of strings, default empty. |
 
@@ -59,6 +60,9 @@ invalid duration string. The request schema therefore documents structure;
 with a schema regex.
 
 `--ephemeral` and `--no-ephemeral` explicitly override the profile's boolean.
+`--resume-check` or `--no-resume-check` overrides the profile's `resume_check`
+policy and requires a resume ID after merging. The profile field may be set
+without a resume ID to supply a policy for future resumes with the profile.
 `--net` sets `net` to `true` for the run. `--no-net` sets it to `false`.
 The two flags conflict.
 Native arguments after `--` replace the **entire** `native_args` list; they do not

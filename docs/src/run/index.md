@@ -39,7 +39,8 @@ the invocation at the limit.
 | `--output text\|json` | Final answer text by default, or one versioned JSON result. |
 | `--schema FILE` | Request a structured answer using a JSON Schema; preserve it as a JSON value in the result. |
 | `--resume ID` | Continue a native session/thread with the supplied prompt. |
-| `--no-resume-check` | Skip the session check. Requires a resume ID from the CLI or profile. |
+| `--resume-check <enforce\|require\|skip>` | Override the profile's session check policy. Defaults to `enforce`. Requires a resume ID from the CLI or profile. |
+| `--no-resume-check` | Shorthand for `--resume-check skip`. Conflicts with `--resume-check` and requires a resume ID from the CLI or profile. |
 | `--ephemeral` / `--no-ephemeral` | Explicitly disable / allow native session persistence, overriding the profile. Ephemeral conflicts with resume. |
 | `--clear-native-args` | Replace profile native arguments with an empty list. Conflicts with arguments after `--`. |
 | `--dry-run` | Validate the merged request and show executable, argv, cwd, and stdin size without launching a provider. JSON also reports resolved networking and environment changes. |
@@ -373,8 +374,8 @@ a dry-run plan. UUIDs match regardless of letter case. This protects against
 Claude Code silently forking a held session. Codex refuses a second writer on
 its own.
 
-If the check refuses the resume, no provider starts. The result describes the
-reason and the action depends on it.
+An observed `refused` outcome returns `session_busy` and exit 3 before the
+provider starts. The result describes the reason and the action depends on it.
 
 | Reason | Action |
 | --- | --- |
@@ -385,11 +386,16 @@ reason and the action depends on it.
 If a headless client holds the session between turns, resume through that
 client or end it before retrying.
 
-If the outcome is `unavailable`, the run went ahead unchecked.
-`resume_check.detail` says why. This usually happens when Due runs in a
-sandbox that hides other processes or denies `ps` or `lsof`. An ID found
-under another provider is invalid input. If no single local session matches
-the full ID, Due lets the provider decide. Use `--no-resume-check` to skip
+The default policy, `enforce`, lets the provider decide when there is no
+unique local match (`not_found`) or the check fails (`unavailable`).
+`resume_check.detail` explains `unavailable`, for example when a sandbox
+denies `ps` or `lsof`. An ID found under another provider is invalid input.
+
+Use `--resume-check require` to proceed only when the check reports `clear`.
+With `require`, `not_found` and `unavailable` return `resume_unverified` and
+exit 3. The result preserves the observed outcome, and the provider or
+dry-run plan is blocked. Set `resume_check` in a [profile](profiles.md) to
+reuse the policy. Use `--resume-check skip` or `--no-resume-check` to bypass
 the check.
 
 When retrying after a refusal, use a new `--trace-file` path if you trace to a

@@ -256,7 +256,7 @@ Read `exit-N` and `result-N.json`, then act on the first row that applies:
 | What you see | Do |
 | --- | --- |
 | Exit 2 or 127 | Your invocation is wrong. Fix the command or profile. This is not an attempt |
-| Exit 3, refusal | Read the refusal reason. For `session_busy`, check `resume_check.reason` and `resume_check.holder`. Wait for an open turn to finish or continue in the client holding the session. For other refusals, resolve the reported cause before retrying. Use a fresh trace path on retry. |
+| Exit 3, refusal | For `session_busy`, check `resume_check.reason` and `resume_check.holder`. Wait for an open turn to finish or continue in the client holding the session. For `resume_unverified`, inspect `resume_check.outcome` and any `detail` to resolve the missing match or failed check. Use a fresh trace path on retry. |
 | Exit 1, `error.kind: authentication`, or `error.kind: provider` with a usage or rate limit in `error.message` | Do not retry on the same provider. Switch the piece to the other provider if the order allows it. If neither provider works, add an inbox item |
 | Exit 0, `status` succeeded, result says `done` | Run the finish line yourself in the worktree and save the output as `check-N.txt`. Read the diff. If both hold, go to review or publish. If not, retry with the check output |
 | Result says `needs_decision` | If you can decide under the rules above, decide, record the assumption, and resume the worker with the decision. Otherwise add an inbox item, mark the piece `parked`, and continue with other pieces |

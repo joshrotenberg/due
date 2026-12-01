@@ -175,11 +175,13 @@ results after provider resolution identify `claude` or `codex`.
 
 After a resume check, `resume_check.outcome` is `clear`, `refused`, `not_found`,
 `unavailable`, or `skipped`. Refusals include the session's `reason`, `state`,
-and `holder` kind when known. With `unavailable`, the run went ahead unchecked
-and `detail` says why. Dry runs report the same outcomes.
+and `holder` kind when known. `unavailable` includes `detail` explaining why
+the check failed. The default `enforce` policy allows `not_found` and
+`unavailable`. With `require`, both outcomes block the run and return
+`resume_unverified`. Dry runs apply the same policy and report the same outcomes.
 
 Error kinds are `invalid_input`, `authentication`, `max_turns`, `max_budget`,
-`configuration`, `session_not_found`, `session_busy`, `worker_depth_limit`,
+`configuration`, `session_not_found`, `session_busy`, `resume_unverified`, `worker_depth_limit`,
 `unsupported`, `provider`, `protocol`, `io`, `timeout`, `cancelled`, and
 `not_found`. Typed wrapper failures and verified
 native error codes supply most of these categories; unrecognized native failures
@@ -206,7 +208,7 @@ for ordinary runs. With `--editor`, measurement starts after prompt editing.
 | `0` | Successful turn or dry run |
 | `1` | Provider, protocol, or I/O failure |
 | `2` | Invalid invocation, input, or conflicting options. Includes a missing editor terminal, an editor failure, or empty edited text. |
-| `3` | Refused, nothing was done, for a reason the caller can act on. |
+| `3` | The resume check blocked the run with `session_busy` or `resume_unverified`. |
 | `124` | Execution timeout |
 | `127` | Provider executable not found |
 | `130` | Cancelled by Ctrl-C during provider execution or by Unix SIGTERM/SIGHUP during editing or provider execution |

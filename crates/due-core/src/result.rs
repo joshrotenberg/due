@@ -322,7 +322,7 @@ pub enum ResumeCheckResult {
     },
     /// The session could not be uniquely located in local history.
     NotFound,
-    /// The session was located but its state could not be checked.
+    /// The local check could not determine the session's state.
     Unavailable {
         /// Diagnostic from the failed state check.
         detail: String,
@@ -504,6 +504,8 @@ pub enum ErrorKind {
     SessionNotFound,
     /// The local resume preflight refused a session in use.
     SessionBusy,
+    /// A required local resume check could not verify that the session was clear.
+    ResumeUnverified,
     /// The selected provider or execution mode lacks a requested capability.
     Unsupported,
     /// The provider reported an execution failure without a more specific category.
@@ -575,7 +577,7 @@ impl RunError {
     pub fn exit_code(&self) -> u8 {
         match self.kind {
             ErrorKind::InvalidInput => 2,
-            ErrorKind::SessionBusy => 3,
+            ErrorKind::SessionBusy | ErrorKind::ResumeUnverified => 3,
             ErrorKind::Timeout => 124,
             ErrorKind::Cancelled => 130,
             ErrorKind::NotFound => 127,
