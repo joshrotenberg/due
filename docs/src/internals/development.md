@@ -34,6 +34,11 @@ consumer. Protocol fixtures follow the wrappers' recorded CLI shapes. These
 `due run` paths remain one noninteractive turn. Separate RPC tests cover
 resident sessions, streamed items and process settlement.
 
+The Provider flags workflow runs weekly on Linux and can also be dispatched
+manually. It checks the latest npm releases of Claude Code and Codex against
+the long options emitted by `due run --dry-run`. It uses native help for each
+command, including `codex exec resume`, and requires no provider sign-in.
+
 The implementation uses Clap, one shared request/result contract, and separate
 provider adapters over the existing wrappers' cancellable execution APIs. The
 `due run` scope is one invocation, one provider run, one result, and optional observation.
@@ -45,6 +50,27 @@ The plugin and embedded skills select the installed one-shot or supervised
 interface. A run request still describes one execution. Artifacts and external
 effects still need the caller's independent verification; Due does not collect
 verified effect receipts.
+
+## Native provider checks
+
+On Unix, run the same flag check against installed providers:
+
+```sh
+cargo test --offline -p due-cli --test provider_flags -- --ignored --nocapture
+```
+
+The check looks for `claude` and `codex` on `PATH`. Set `DUE_FLAGS_CLAUDE` or
+`DUE_FLAGS_CODEX` to override the corresponding executable. Missing executables
+are reported and skipped by default. Set `DUE_FLAGS_REQUIRE=1` to require both.
+The check covers option names only. Option values, including permission mode
+names, and Codex `-c` configuration keys are outside its scope.
+
+Run the live access probes separately on Unix, outside the host sandbox, with
+signed-in providers and network access. CI skips these probes.
+
+```sh
+cargo test --offline -p due-cli --test access_probe -- --ignored --nocapture --test-threads=1
+```
 
 ## Archived workflow experiments
 

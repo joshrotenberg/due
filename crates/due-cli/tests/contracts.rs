@@ -75,6 +75,11 @@ fn matches(schema: &Value, value: &Value, root: &Value) -> bool {
         {
             return false;
         }
+        if schema["pattern"] == r"^[ -~]*[!-~][ -~]*(?![\s\S])"
+            && (text.trim().is_empty() || !text.bytes().all(|byte| (b' '..=b'~').contains(&byte)))
+        {
+            return false;
+        }
         if schema
             .get("minLength")
             .and_then(Value::as_u64)
@@ -254,6 +259,30 @@ fn result_schema_accepts_saved_v1_without_provenance() {
             valid,
             "configured={configured}"
         );
+    }
+    saved["provenance"]["configured"] = json!({"model":null,"effort":null,"source":null});
+    assert!(matches(&schema, &saved, &schema));
+    for (cli, valid) in [
+        (json!({"version":null,"source":null}), true),
+        (json!({"version":"2.1.332","source":"claude_init"}), true),
+        (json!({"version":"0.172.0","source":"codex_version"}), true),
+        (
+            json!({"version":"0.149.0","source":"codex_user_agent"}),
+            true,
+        ),
+        (json!({"version":null,"source":"claude_init"}), false),
+        (json!({"version":"1.2.3","source":null}), false),
+        (json!({"version":"1.2.3","source":"guess"}), false),
+        (json!({"version":"1.2.3"}), false),
+        (json!({"version":"é","source":"claude_init"}), false),
+        (json!({"version":"1.2.3\n","source":"codex_version"}), false),
+        (
+            json!({"version":"x".repeat(65),"source":"claude_init"}),
+            false,
+        ),
+    ] {
+        saved["provenance"]["cli"] = cli.clone();
+        assert_eq!(matches(&schema, &saved, &schema), valid, "cli={cli}");
     }
 }
 

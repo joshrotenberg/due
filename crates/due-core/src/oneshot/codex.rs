@@ -1,15 +1,26 @@
-use std::{future::Future, io::ErrorKind as IoErrorKind, path::Path, sync::Arc};
+use std::{
+    collections::VecDeque,
+    future::Future,
+    io::ErrorKind as IoErrorKind,
+    path::{Path, PathBuf},
+    pin::Pin,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, SystemTime},
+};
 
 use codex_wrapper::{
-    Codex, CodexCommand, Error, ExecCommand, ExecResumeCommand, JsonLineEvent, QueryResult,
-    TerminationSignal, TokenUsage,
+    Codex, CodexBuilder, CodexCommand, Error, ExecCommand, ExecResumeCommand, JsonLineEvent,
+    QueryResult, TerminationSignal, TokenUsage, VersionCommand, exec::run_codex_cancellable,
 };
 
 use super::{
     ActivityKind, ActivityStatus, Context, Progress, RunOptions, access, cleanup, output, rollout,
 };
 use crate::{
-    result::{ErrorKind, RunError, RunResult, Usage},
+    result::{CliProvenance, ErrorKind, RunError, RunResult, Usage},
     types::Provider,
 };
 
@@ -128,41 +139,37 @@ where
     if run.dry_run {
         return RunResult::planned(Provider::Codex, context.invocation(command.args(), prompt));
     }
+    let mut cancel = std::pin::pin!(cancel);
+    let report = progress.enabled();
+    let cancelled = || {
+        let error = Error::Cancelled { grace_seconds: 0 };
+        if report {
+            StreamState::default().fail(error, &output_path)
+        } else {
+            failure(error, &output_path)
+        }
+    };
+    let Some(cli) = cli_version(context, run.timeout, cancel.as_mut()).await else {
+        return cancelled();
+    };
     let rollout = mark_rollout(run, context).await;
-    let mut builder = Codex::builder()
-        // Spawn on a long-lived runtime thread for the Linux parent-death signal.
-        .die_with_parent(true)
-        .binary(&context.binary)
-        .working_dir(&context.cwd)
+    let mut builder = client_builder(context)
         .output_limit(output::STREAM_LIMIT)
         // The CLI owns tool groups that a forced provider-group kill cannot
         // reach. Give its interrupt handler a bounded chance to clean them up.
         .termination_signal(TerminationSignal::Interrupt)
         .termination_grace(super::stop_grace());
-    if let Some(vars) = &context.filtered_vars {
-        builder = builder.clear_env().envs(vars);
-    } else {
-        builder = builder.envs(&context.env_changes.set);
-        for name in &context.env_changes.removed {
-            builder = builder.env_remove(name);
-        }
-    }
-    let report = progress.enabled();
-    let mut cancel = std::pin::pin!(cancel);
     let Some(start) = crate::start::Start::begin_unless(cancel.as_mut()).await else {
-        // Cancelled while another provider was being started: nothing ran.
-        let cancelled = Error::Cancelled { grace_seconds: 0 };
-        return if report {
-            StreamState::default().fail(cancelled, &output_path)
-        } else {
-            failure(cancelled, &output_path)
-        };
+        return cancelled();
     };
+    let spawned = Arc::new(AtomicBool::new(false));
     let monitor = Arc::new(cleanup::Monitor::default());
     builder = builder.on_spawn(Arc::new({
         let progress = progress.clone();
+        let spawned = spawned.clone();
         let monitor = monitor.clone();
         move |info| {
+            spawned.store(true, Ordering::Relaxed);
             monitor.started(info.pid, info.pgid);
             start.done();
             if report {
@@ -210,6 +217,9 @@ where
         }
     };
     monitor.finish(&mut result, progress).await;
+    if spawned.load(Ordering::Relaxed) {
+        result.provenance.cli = cli;
+    }
     if !turn_started {
         // A run that failed before its turn, for example on the thread's
         // writer lock, wrote no turn_context of its own.
@@ -230,6 +240,145 @@ fn restore_timeout(error: Error, timed_out: Option<u64>) -> Error {
             }
         }
         (error, _) => error,
+    }
+}
+
+fn client_builder(context: &Context) -> CodexBuilder {
+    let mut builder = Codex::builder()
+        // Spawn on a long-lived runtime thread for the Linux parent-death signal.
+        .die_with_parent(true)
+        .binary(&context.binary)
+        .working_dir(&context.cwd);
+    if let Some(vars) = &context.filtered_vars {
+        builder.clear_env().envs(vars)
+    } else {
+        builder = builder.envs(&context.env_changes.set);
+        for name in &context.env_changes.removed {
+            builder = builder.env_remove(name);
+        }
+        builder
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct ExecutableIdentity {
+    path: PathBuf,
+    size: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+}
+
+impl ExecutableIdentity {
+    fn read(path: &Path) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+
+        // Follow symlinks so replacing the executable behind one invalidates the entry.
+        let metadata = std::fs::metadata(path)?;
+        Ok(Self {
+            path: path.to_owned(),
+            size: metadata.len(),
+            modified: metadata.modified()?,
+            #[cfg(unix)]
+            device: metadata.dev(),
+            #[cfg(unix)]
+            inode: metadata.ino(),
+        })
+    }
+}
+
+type VersionEntry = Arc<tokio::sync::Mutex<Option<CliProvenance>>>;
+static VERSION_CACHE: Mutex<VecDeque<(ExecutableIdentity, VersionEntry)>> =
+    Mutex::new(VecDeque::new());
+const VERSION_CACHE_CAPACITY: usize = 8;
+
+fn version_entry(identity: ExecutableIdentity) -> VersionEntry {
+    let mut cache = VERSION_CACHE.lock().unwrap();
+    let entry = if let Some(index) = cache.iter().position(|(key, _)| *key == identity) {
+        cache.remove(index).expect("matching cache entry")
+    } else {
+        if cache.len() == VERSION_CACHE_CAPACITY {
+            cache.pop_front();
+        }
+        (identity, VersionEntry::default())
+    };
+    let value = entry.1.clone();
+    cache.push_back(entry);
+    value
+}
+
+/// Probe failure yields empty evidence. None means the run itself was cancelled.
+async fn cli_version<C>(
+    context: &Context,
+    timeout: Option<Duration>,
+    mut cancel: Pin<&mut C>,
+) -> Option<CliProvenance>
+where
+    C: Future<Output = ()> + Send,
+{
+    let maximum = Duration::from_secs(5);
+    let limit = timeout.map_or(maximum, |timeout| maximum.min(timeout / 4));
+    let Ok(identity) = ExecutableIdentity::read(&context.binary) else {
+        return probe_version(context, limit, cancel).await;
+    };
+    let entry = version_entry(identity);
+    // Concurrent callers share the probe for this executable. A caller with a
+    // shorter budget can proceed while another caller's probe is still running.
+    let value = tokio::select! {
+        biased;
+        () = cancel.as_mut() => return None,
+        value = tokio::time::timeout(limit, entry.lock()) => value,
+    };
+    let Ok(mut value) = value else {
+        return Some(CliProvenance::default());
+    };
+    if let Some(cli) = &*value {
+        return Some(cli.clone());
+    }
+    if limit.is_zero() {
+        return Some(CliProvenance::default());
+    }
+    let cli = probe_version(context, limit, cancel).await?;
+    // Cache only a version. A failed or slow probe is retried on the next run.
+    if cli.version.is_some() {
+        *value = Some(cli.clone());
+    }
+    Some(cli)
+}
+
+async fn probe_version<C>(
+    context: &Context,
+    limit: Duration,
+    mut cancel: Pin<&mut C>,
+) -> Option<CliProvenance>
+where
+    C: Future<Output = ()> + Send,
+{
+    if limit.is_zero() {
+        return Some(CliProvenance::default());
+    }
+    let start = crate::start::Start::begin_unless(cancel.as_mut()).await?;
+    // The wrapper owns the process group, closes stdin and reaps the child.
+    // No grace period is needed for a version command.
+    let client = client_builder(context)
+        .timeout(limit)
+        .termination_grace(Duration::ZERO)
+        .output_limit(4096)
+        .on_spawn(Arc::new(move |_| start.done()))
+        .build();
+    let Ok(client) = client else {
+        return Some(CliProvenance::default());
+    };
+    match run_codex_cancellable(&client, VersionCommand::new().args(), cancel).await {
+        Ok(output) => Some(super::provenance::codex_version(&output.stdout)),
+        Err(Error::Cancelled { .. }) => None,
+        Err(Error::CleanupFailed { reason, .. }) if matches!(*reason, Error::Cancelled { .. }) => {
+            None
+        }
+        Err(_) => Some(CliProvenance::default()),
     }
 }
 

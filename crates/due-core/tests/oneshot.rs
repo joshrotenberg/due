@@ -2,7 +2,15 @@
 // Run it with `cargo test --offline --locked -p due-core --features oneshot --test oneshot`.
 #![cfg(unix)]
 
-use std::{fs, future::pending, io, os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
+use std::{
+    fs,
+    future::pending,
+    io,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 
 use due_core::{
     Provider,
@@ -14,15 +22,25 @@ use tempfile::TempDir;
 const PROMPT: &str = "Read this from stdin.\nThis is the second line.\n";
 const PROVIDERS: [Provider; 2] = [Provider::Claude, Provider::Codex];
 const FAKE_PROVIDER: &str = r#"
+block_group() {
+    /bin/sleep 30 &
+    printf '%s\n%s\n' "$$" "$!" > pids.tmp
+    /bin/mv pids.tmp pids
+    exec /bin/sleep 30
+}
+if [ "${1:-}" = --version ]; then
+    printf 'probe\n' >> version-invocations
+    if [ "$mode" = version-block ]; then
+        trap '' INT TERM
+        block_group
+    fi
+    printf 'codex-cli %s\n' "$version"
+    exit 0
+fi
 /bin/cat > stdin
 case "$mode" in
     fail) printf 'fixture provider failure\n' >&2; exit 7 ;;
-    block)
-        /bin/sleep 30 &
-        printf '%s\n%s\n' "$$" "$!" > pids.tmp
-        /bin/mv pids.tmp pids
-        exec /bin/sleep 30
-        ;;
+    block) block_group ;;
 esac
 
 if [ "${0##*/}" = claude ]; then
@@ -48,12 +66,7 @@ impl Fixture {
     fn new(provider: Provider, mode: &str) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let binary = directory.path().join(provider.as_str());
-        fs::write(
-            &binary,
-            format!("#!/bin/sh\nset -eu\nmode={mode}\n{FAKE_PROVIDER}"),
-        )
-        .unwrap();
-        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+        write_provider(&binary, mode, "0.172.0");
         let mut options = RunOptions::new(provider);
         options.cwd = Some(directory.path().to_owned());
         options.binary = Some(binary);
@@ -78,6 +91,15 @@ impl Fixture {
         .await
         .unwrap_or_else(|_| panic!("{} fixture did not start", self.options.provider))
     }
+}
+
+fn write_provider(binary: &Path, mode: &str, version: &str) {
+    fs::write(
+        binary,
+        format!("#!/bin/sh\nset -eu\nmode={mode}\nversion={version}\n{FAKE_PROVIDER}"),
+    )
+    .unwrap();
+    fs::set_permissions(binary, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 async fn assert_reaped(pid: i32) {
@@ -119,6 +141,46 @@ async fn library_run_returns_answer_and_sends_prompt_on_stdin() {
 }
 
 #[tokio::test]
+async fn codex_caches_versions_until_the_executable_is_touched_or_replaced() {
+    let fixture = Fixture::new(Provider::Codex, "success");
+    let binary = fixture.options.binary.as_ref().unwrap();
+    let invocations = fixture.directory.path().join("version-invocations");
+    let run = || execute_with_parent_env(&fixture.options, PROMPT, Arc::new(()), pending(), || []);
+    for _ in 0..2 {
+        let result = run().await;
+        assert!(matches!(result.status, Status::Succeeded), "{result:?}");
+        assert_eq!(result.provenance.cli.version.as_deref(), Some("0.172.0"));
+    }
+    assert_eq!(fs::read_to_string(&invocations).unwrap(), "probe\n");
+
+    let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    fs::File::open(binary)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    let result = run().await;
+    assert!(matches!(result.status, Status::Succeeded), "{result:?}");
+    assert_eq!(result.provenance.cli.version.as_deref(), Some("0.172.0"));
+    assert_eq!(fs::read_to_string(&invocations).unwrap(), "probe\nprobe\n");
+
+    // Keep the size and mtime equal to exercise the inode in the cache key.
+    let replacement = binary.with_extension("new");
+    write_provider(&replacement, "success", "0.173.0");
+    fs::File::open(&replacement)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    fs::rename(replacement, binary).unwrap();
+    let result = run().await;
+    assert!(matches!(result.status, Status::Succeeded), "{result:?}");
+    assert_eq!(result.provenance.cli.version.as_deref(), Some("0.173.0"));
+    assert_eq!(
+        fs::read_to_string(&invocations).unwrap(),
+        "probe\nprobe\nprobe\n"
+    );
+}
+
+#[tokio::test]
 async fn library_run_reports_typed_provider_failure() {
     for provider in PROVIDERS {
         let fixture = Fixture::new(provider, "fail");
@@ -150,6 +212,31 @@ async fn a_run_cancelled_before_it_starts_never_launches_the_provider() {
             "{provider}"
         );
     }
+}
+
+#[tokio::test]
+async fn cancelling_a_codex_version_probe_stops_its_group_without_starting_the_turn() {
+    let fixture = Fixture::new(Provider::Codex, "version-block");
+    let result = tokio::time::timeout(
+        Duration::from_secs(3),
+        execute_with_parent_env(
+            &fixture.options,
+            PROMPT,
+            Arc::new(()),
+            async {
+                fixture.launched_pids().await;
+            },
+            || [],
+        ),
+    )
+    .await
+    .expect("cancellation did not stop the version probe promptly");
+    assert!(matches!(result.status, Status::Cancelled), "{result:?}");
+    assert_eq!(result.error.unwrap().kind, ErrorKind::Cancelled);
+    assert!(result.provenance.cli.version.is_none());
+    assert!(!fixture.directory.path().join("stdin").exists());
+    let [provider_pid, grandchild_pid] = fixture.launched_pids().await;
+    tokio::join!(assert_reaped(provider_pid), assert_reaped(grandchild_pid));
 }
 
 #[tokio::test]

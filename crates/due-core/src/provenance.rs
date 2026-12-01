@@ -1,13 +1,14 @@
-//! Only validated native message metadata is evidence of a model used this turn.
-//! Configuration records are kept apart, in `configured`.
+//! Read model, effort and CLI version evidence from native provider output.
 
 use serde_json::Value;
 
-use crate::result::{ConfiguredSettings, ConfiguredSource, ReportedSettings};
+use crate::result::{
+    CliProvenance, CliSource, ConfiguredSettings, ConfiguredSource, ReportedSettings,
+};
 
-/// Record the model from Claude's `system` `init` record. Claude reports no
-/// effort there. A record without a usable model leaves `configured` unchanged.
-pub fn claude_init(configured: &mut ConfiguredSettings, event: &Value) {
+/// Record the model and CLI version from Claude's root `system` `init` record.
+/// Every root init replaces the version. The model updates when usable.
+pub fn claude_init(configured: &mut ConfiguredSettings, cli: &mut CliProvenance, event: &Value) {
     if event.get("type").and_then(Value::as_str) != Some("system")
         || event.get("subtype").and_then(Value::as_str) != Some("init")
         || event
@@ -23,6 +24,67 @@ pub fn claude_init(configured: &mut ConfiguredSettings, event: &Value) {
     );
     if !found.is_empty() {
         *configured = found;
+    }
+    *cli = event
+        .get("claude_code_version")
+        .and_then(Value::as_str)
+        .map(|version| CliProvenance::new(CliSource::ClaudeInit, version))
+        .unwrap_or_default();
+}
+
+/// Parse the output of a successful one-shot Codex `--version` command.
+#[cfg(feature = "oneshot")]
+pub fn codex_version(stdout: &str) -> CliProvenance {
+    let line = stdout
+        .strip_suffix("\r\n")
+        .or_else(|| stdout.strip_suffix('\n'))
+        .unwrap_or(stdout);
+    line.strip_prefix("codex-cli ")
+        .map(|version| codex_cli(CliSource::CodexVersion, version))
+        .unwrap_or_default()
+}
+
+/// Parse the first product's version in the Codex app-server user agent.
+#[cfg(feature = "resident")]
+pub fn codex_user_agent(user_agent: &str) -> CliProvenance {
+    user_agent
+        .split(' ')
+        .next()
+        .and_then(|product| product.split_once('/'))
+        .filter(|(name, _)| !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_graphic()))
+        .map(|(_, version)| codex_cli(CliSource::CodexUserAgent, version))
+        .unwrap_or_default()
+}
+
+#[cfg(any(feature = "oneshot", feature = "resident"))]
+fn codex_cli(source: CliSource, version: &str) -> CliProvenance {
+    let valid_suffix = |suffix: &str| {
+        suffix.split('.').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+    };
+    let (release, build) = version
+        .split_once('+')
+        .map_or((version, None), |(release, build)| (release, Some(build)));
+    let (base, prerelease) = release
+        .split_once('-')
+        .map_or((release, None), |(base, prerelease)| {
+            (base, Some(prerelease))
+        });
+    if version.len() <= 64
+        && base.split('.').count() == 3
+        && base
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+        && prerelease.is_none_or(valid_suffix)
+        && build.is_none_or(valid_suffix)
+    {
+        CliProvenance::new(source, version)
+    } else {
+        CliProvenance::default()
     }
 }
 
@@ -154,6 +216,7 @@ mod tests {
     #[test]
     fn claude_init_configures_the_model_and_never_an_effort() {
         let mut configured = ConfiguredSettings::default();
+        let mut cli = CliProvenance::default();
         assert_eq!(
             encoded(&configured),
             json!({"model":null,"effort":null,"source":null})
@@ -168,11 +231,12 @@ mod tests {
             json!({"type":"system","subtype":"init","model":"x".repeat(257)}),
             json!({"type":"system","subtype":"init","parent_tool_use_id":"child","model":"child-model"}),
         ] {
-            claude_init(&mut configured, &event);
+            claude_init(&mut configured, &mut cli, &event);
         }
         assert!(configured.is_empty());
         claude_init(
             &mut configured,
+            &mut cli,
             &json!({"type":"system","subtype":"init","model":"configured","effort":"high"}),
         );
         assert_eq!(
@@ -182,14 +246,87 @@ mod tests {
         // A later malformed init keeps the earlier configuration.
         claude_init(
             &mut configured,
+            &mut cli,
             &json!({"type":"system","subtype":"init","model":""}),
         );
         assert_eq!(configured.model.as_deref(), Some("configured"));
         claude_init(
             &mut configured,
+            &mut cli,
             &json!({"type":"system","subtype":"init","model":"x".repeat(256)}),
         );
         assert_eq!(configured.model.as_deref().map(str::len), Some(256));
+    }
+
+    #[test]
+    fn claude_cli_version_requires_a_root_init_and_bounded_printable_ascii() {
+        let mut configured = ConfiguredSettings::default();
+        let mut cli = CliProvenance::default();
+        let mut event = json!({"type":"system","subtype":"init"});
+        for value in [
+            json!(42),
+            json!(""),
+            json!(" "),
+            json!("2.1.é"),
+            json!("2.1.0\n"),
+            json!("x".repeat(65)),
+        ] {
+            event["claude_code_version"] = value;
+            claude_init(&mut configured, &mut cli, &event);
+            assert_eq!(cli, CliProvenance::default());
+        }
+        event["claude_code_version"] = json!("x".repeat(64));
+        event["parent_tool_use_id"] = json!("child");
+        claude_init(&mut configured, &mut cli, &event);
+        assert_eq!(cli, CliProvenance::default());
+        event["parent_tool_use_id"] = Value::Null;
+        claude_init(&mut configured, &mut cli, &event);
+        assert_eq!(cli.version.as_deref().map(str::len), Some(64));
+        assert_eq!(cli.source, Some(CliSource::ClaudeInit));
+        assert!(configured.is_empty());
+    }
+
+    #[cfg(feature = "oneshot")]
+    #[test]
+    fn codex_version_requires_a_single_version_line() {
+        let cli = codex_version("codex-cli 0.172.0-alpha.1+build\r\n");
+        assert_eq!(cli.version.as_deref(), Some("0.172.0-alpha.1+build"));
+        assert_eq!(cli.source, Some(CliSource::CodexVersion));
+        let version = format!("0.172.0-{}", "x".repeat(56));
+        assert_eq!(version.len(), 64);
+        assert_eq!(
+            codex_version(&format!("codex-cli {version}\n")).version,
+            Some(version.clone())
+        );
+        assert_eq!(
+            codex_version(&format!("codex-cli {version}x\n")),
+            CliProvenance::default()
+        );
+        for stdout in [
+            "0.172.0",
+            "other-cli 0.172.0",
+            "codex-cli pending",
+            "codex-cli 0.172.0-",
+            "codex-cli 0.172.0\t",
+            "codex-cli 0.172.0\nextra",
+        ] {
+            assert_eq!(
+                codex_version(stdout),
+                CliProvenance::default(),
+                "{stdout:?}"
+            );
+        }
+    }
+
+    #[cfg(feature = "resident")]
+    #[test]
+    fn codex_user_agent_uses_only_the_leading_product() {
+        let cli = codex_user_agent("due/0.172.0 (Mac OS 15.0; arm64) (due; 0.2.1)");
+        assert_eq!(cli.version.as_deref(), Some("0.172.0"));
+        assert_eq!(cli.source, Some(CliSource::CodexUserAgent));
+        for user_agent in ["", "due/unknown (due; 0.2.1)", "fixture due/0.2.1"] {
+            assert_eq!(codex_user_agent(user_agent), CliProvenance::default());
+        }
     }
 
     #[test]

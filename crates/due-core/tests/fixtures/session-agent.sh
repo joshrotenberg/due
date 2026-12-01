@@ -76,7 +76,7 @@ begin() {
   case "$line" in *'"startup-ask"'*) startup_permission=1 ;; esac
   if [ "$provider" = claude ]; then
     case "$line" in *'"no-init-hold"'*) return ;; esac
-    emit '{"type":"system","subtype":"init","session_id":"'"$native"'","fixtureInit":{"tools":["Read"],"unknown":true}}'
+    emit '{"type":"system","subtype":"init","session_id":"'"$native"'","claude_code_version":"2.1.332","fixtureInit":{"tools":["Read"],"unknown":true}}'
     case "$line" in
       *'"interrupted-partial-empty"'*) claude_partial_mode=empty ;;
       *'"interrupted-partial-terminal"'*) claude_partial_mode=terminal ;;

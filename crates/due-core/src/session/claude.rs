@@ -675,7 +675,11 @@ fn normalize_turn(native: Value, events: &[Value], interrupted: bool) -> RunResu
     let mut result = normalize(native);
     for event in events {
         crate::provenance::claude_message(&mut result.provenance.reported, event);
-        crate::provenance::claude_init(&mut result.provenance.configured, event);
+        crate::provenance::claude_init(
+            &mut result.provenance.configured,
+            &mut result.provenance.cli,
+            event,
+        );
     }
     if result.text.is_empty() && (interrupted || result.error.is_some()) {
         result.text = partial_text(events);

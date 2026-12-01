@@ -105,7 +105,8 @@ trace start when tracing is initialized. The label stays with Due.
   "provenance": {
     "requested": {"model": null, "effort": null},
     "reported": {"models": [], "effort": null, "truncated": false},
-    "configured": {"model": "gpt-6.2-astra", "effort": "high", "source": "codex_turn_context"}
+    "configured": {"model": "gpt-6.2-astra", "effort": "high", "source": "codex_turn_context"},
+    "cli": {"version": "0.172.0", "source": "codex_version"}
   },
   "structured_output": null,
   "structured_output_present": false,
@@ -132,8 +133,25 @@ CLI version. `schema_version` versions each data contract.
 Additive result fields may appear within v1. Consumers should ignore unfamiliar
 fields and validate against the producing binary's exported schema. Older strict
 schemas can still reject newer fields through `additionalProperties`. Current
-results always emit `provenance`, including `provenance.configured`; the
-exported v1 schema makes both optional so older saved records remain valid.
+results always emit `provenance`, including `provenance.configured` and
+`provenance.cli`. The exported v1 schema makes those fields optional so older
+saved records remain valid.
+
+`provenance.cli` records the provider CLI's `version` and `source`. Both are
+null when no usable version is available. Versions are at most 64 bytes of
+printable ASCII.
+
+| `source` | Where the version comes from |
+|---|---|
+| `claude_init` | Claude's latest root `system` `init` record for the turn, from `claude_code_version`. An init without a usable version clears the fields. |
+| `codex_version` | One-shot Codex uses the resolved executable's `--version` output. On a cache miss, Due probes before launching the turn in the same working directory and environment. Dry runs skip the probe. A failed probe or a failure to launch the turn leaves the version unknown. |
+| `codex_user_agent` | Resident Codex reads the CLI version from the app server's `initialize` response user agent and uses it for that worker's turns. |
+
+Due caches a probed version per executable identity within one Due process,
+and retries after a failed probe. The
+probe process has a limit of five seconds, or one quarter of the run timeout
+if that is shorter. The limit starts after the wait for the process-wide
+start lock. Probe time counts toward `duration_ms`.
 
 `provenance.requested` records merged common `model` and `effort` values, including
 plans and resolved failures. Omitted values stay null; rejected intake uses
