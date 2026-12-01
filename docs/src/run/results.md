@@ -92,7 +92,8 @@ argument syntax errors go to stderr with exit code 2.
   "text": "The final answer",
   "provenance": {
     "requested": {"model": null, "effort": null},
-    "reported": {"models": [], "effort": null, "truncated": false}
+    "reported": {"models": [], "effort": null, "truncated": false},
+    "configured": {"model": "gpt-6.2-astra", "effort": "high", "source": "codex_turn_context"}
   },
   "structured_output": null,
   "structured_output_present": false,
@@ -112,8 +113,8 @@ CLI version. `schema_version` versions each data contract.
 Additive result fields may appear within v1. Consumers should ignore unfamiliar
 fields and validate against the producing binary's exported schema. Older strict
 schemas can still reject newer fields through `additionalProperties`. Current
-results always emit `provenance`; the exported v1 schema makes it optional so
-older saved records remain valid.
+results always emit `provenance`, including `provenance.configured`; the
+exported v1 schema makes both optional so older saved records remain valid.
 
 `provenance.requested` records merged common `model` and `effort` values, including
 plans and resolved failures. Omitted values stay null; rejected intake uses
@@ -122,11 +123,48 @@ message metadata observed during the turn, including streaming message starts
 and child messages. The reserved `<synthetic>` placeholder, requested aliases,
 assistant prose, configuration/init metadata and accounting such as `modelUsage`
 do not establish a reported model for the turn. Codex's pinned turn surfaces
-supply no actual model report, so its list stays empty. Actual effort is unknown
-for both providers and remains null. The list is capped at 16 IDs of 256 UTF-8
+supply no actual model report, so its list stays empty; see `configured`
+below. Actual effort is unknown for both providers and remains null. The list is capped at 16 IDs of 256 UTF-8
 bytes each; `truncated` marks omitted IDs at either bound. Empty means unknown,
 and multiple IDs do not select one effective model. RPC turn results use the
 same field; observations survive failures and reset each turn.
+
+`provenance.configured` is `{"model", "effort", "source"}`: the model and
+effort the provider recorded as its configuration for the turn. It answers which
+model ran when the caller omitted `--model`, and stays apart from `reported`
+because a configuration record is not per-message evidence. `source` names the
+record:
+
+| `source` | Where the values come from |
+|---|---|
+| `codex_turn_context` | A persisted one-shot Codex run whose turn Due saw start: the first `turn_context` record after the point where the run began in its rollout. The rollout is found by thread ID under the child's `CODEX_HOME` (or `~/.codex`), including archived, compressed and post-`thread/revert` rollouts. A fresh run begins at the start of its rollout; a resumed run begins where the rollout ended before launch. |
+| `codex_thread` | A resident Codex session: `model` and `reasoningEffort` from the `thread/start`, `thread/resume` or `thread/fork` response. Once Codex accepts a `turn/start` carrying the effort Due sends, that effort is the configured effort for that turn and later ones. |
+| `claude_init` | Claude, one-shot and resident: `model` from the root `system` `init` record. Claude names no effort there, so `effort` is null. |
+
+The object is always present. All three members are null when no usable
+record was available, for example:
+
+- an ephemeral Codex run, or a run whose rollout cannot be found or read;
+- a resumed Codex run whose rollout cannot be found before launch;
+- a Codex run that stopped before its turn started, such as a resume refused
+  by another writer, even if another client wrote a record meanwhile;
+- a rollout lookup that takes longer than two seconds;
+- a first `turn_context` longer than 1 MiB, which Due does not read;
+- a Claude run that emitted no `init`.
+
+A value that is blank, holds control characters or exceeds 256 UTF-8 bytes is
+null. When the first `turn_context` after the run began names neither value,
+`configured` is `{"model": null, "effort": null, "source": null}`; Due does not
+use a later or earlier record.
+
+Resident turns without a record of their own keep the session's latest
+configuration until a root `init` names another native session. Failed and
+cancelled resident turns keep it too. A one-shot Codex turn that fails, times
+out or is cancelled keeps its configuration only when Due observed the turn's
+events and its session ID: always with `--trace`, where Due reads native events
+as they arrive. Without tracing, a provider failure keeps it from the captured
+output, but timeout and cancellation discard that output, so `configured` is
+null.
 
 `status` is `succeeded`, `failed`, `timed_out`, `cancelled`, or `planned`. Dry runs
 add `invocation` with `binary`, `cwd`, `args`, and `stdin_bytes`. Errors contain

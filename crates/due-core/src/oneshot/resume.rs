@@ -28,19 +28,29 @@ fn is_uuid(id: &str) -> bool {
         })
 }
 
-fn exact_session(roots: &Roots, id: &str) -> Option<SessionFile> {
+pub(super) fn exact_session(
+    files: impl IntoIterator<Item = SessionFile>,
+    id: &str,
+) -> Option<SessionFile> {
     let uuid = is_uuid(id);
-    let mut matches = all(roots).into_iter().filter(|file| {
+    let mut matches = files.into_iter().filter(|file| {
         if uuid {
             file.id.eq_ignore_ascii_case(id)
         } else {
             file.id == id
         }
     });
-    let file = matches.next()?;
-    // One provider may have both a plain and compressed copy of the file.
-    if matches.any(|other| other.provider != file.provider) {
-        return None;
+    let mut file = matches.next()?;
+    // One provider may have several files for the session: a plain and a
+    // compressed copy, or a newer rollout after thread/revert. Take the one
+    // the provider writes.
+    for other in matches {
+        if other.provider != file.provider {
+            return None;
+        }
+        if other.supersedes(&file) {
+            file = other;
+        }
     }
     Some(file)
 }
@@ -87,7 +97,7 @@ fn check_session(
     host: &dyn Host,
     now: SystemTime,
 ) -> Result<ResumeCheckResult, RunError> {
-    let Some(file) = exact_session(roots, id) else {
+    let Some(file) = exact_session(all(roots), id) else {
         return Ok(ResumeCheckResult::NotFound);
     };
     if file.provider.name() != provider.as_str() {

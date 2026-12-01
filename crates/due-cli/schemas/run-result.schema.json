@@ -155,7 +155,7 @@
               "uniqueItems": true,
               "maxItems": 16,
               "items": {"type": "string", "minLength": 1, "maxLength": 256},
-              "description": "Unique model IDs from validated native metadata for this turn, in observation order, each at most 256 UTF-8 bytes. Empty means unknown. Never inferred from requested aliases, assistant text, init/configuration or session accounting."
+              "description": "Unique model IDs from validated native metadata for this turn, in observation order, each at most 256 UTF-8 bytes. Empty means unknown. Never inferred from requested aliases, assistant text, init/configuration (see configured) or session accounting."
             },
             "effort": {
               "type": ["string", "null"],
@@ -164,6 +164,30 @@
             "truncated": {
               "type": "boolean",
               "description": "True if a reported model ID was omitted due to the count or byte bound. IDs are never shortened. False does not guarantee the provider supplied complete metadata."
+            }
+          }
+        },
+        "configured": {
+          "description": "Model and effort the provider recorded as its configuration for the turn, kept apart from per-message evidence in reported. Always emitted by current results; optional here so saved v1 results from earlier binaries remain valid. The object is always present in current results; all members are null when no usable configuration record was available.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["model", "effort", "source"],
+          "properties": {
+            "model": {
+              "type": ["string", "null"],
+              "minLength": 1,
+              "maxLength": 256,
+              "description": "Native model name from the configuration record, at most 256 UTF-8 bytes and without control characters. Null when the record names none or names one outside those bounds."
+            },
+            "effort": {
+              "type": ["string", "null"],
+              "minLength": 1,
+              "maxLength": 256,
+              "description": "Native effort name from the configuration record, under the same bounds as model. Claude's init names no effort, so it is null for claude_init."
+            },
+            "source": {
+              "enum": ["codex_turn_context", "codex_thread", "claude_init", null],
+              "description": "codex_turn_context: the first turn_context record after a persisted one-shot Codex run began in its rollout, read only when Due saw the run's turn start. codex_thread: the resident thread/start, thread/resume or thread/fork response; the effort Due sends counts once Codex accepts the turn/start carrying it. claude_init: Claude's root system init record. Null exactly when model and effort are both null."
             }
           }
         }

@@ -16,8 +16,8 @@ use serde_json::Value;
 use super::{ActivityKind, ActivityStatus, Context, Progress, RunOptions, access, output};
 use crate::{
     result::{
-        ErrorKind, PermissionDenial, PermissionDenials, ReportedSettings, RunError, RunResult,
-        Usage,
+        ConfiguredSettings, ErrorKind, PermissionDenial, PermissionDenials, ReportedSettings,
+        RunError, RunResult, Usage,
     },
     types::{Effort, Provider},
 };
@@ -146,6 +146,7 @@ where
 #[derive(Default)]
 struct StreamState {
     reported: ReportedSettings,
+    configured: ConfiguredSettings,
     terminal: Option<Value>,
     invalid_terminal: Option<Value>,
     segments: ResultSegments,
@@ -162,6 +163,7 @@ struct StreamState {
 impl StreamState {
     fn observe(&mut self, event: StreamEvent, progress: &Progress) {
         super::provenance::claude_message(&mut self.reported, &event.data);
+        super::provenance::claude_init(&mut self.configured, &event.data);
         self.progress = Some(progress.clone());
         let root = event
             .data
@@ -460,6 +462,7 @@ impl StreamState {
             );
         }
         result.provenance.reported.merge(self.reported);
+        result.provenance.configured = self.configured;
         result
     }
 }
@@ -531,8 +534,10 @@ fn parse_document(document: &Value) -> RunResult {
     let mut terminal = None;
     let mut invalid_terminal = None;
     let mut reported = ReportedSettings::default();
+    let mut configured = ConfiguredSettings::default();
     for record in records {
         super::provenance::claude_message(&mut reported, record);
+        super::provenance::claude_init(&mut configured, record);
         if record
             .get("parent_tool_use_id")
             .is_some_and(|id| !id.is_null())
@@ -576,6 +581,7 @@ fn parse_document(document: &Value) -> RunResult {
             output::diagnostic(&format!("Claude root result segments: {}", segments.count));
     }
     result.provenance.reported = reported;
+    result.provenance.configured = configured;
     result
 }
 
@@ -1375,6 +1381,43 @@ mod tests {
         let result = failure(process_error(json!([records[0]]).to_string()));
         assert_eq!(result.provenance.reported.models, ["native-a"]);
         assert_eq!(result.error.unwrap().kind, ErrorKind::Provider);
+    }
+
+    #[test]
+    fn init_configures_the_model_in_buffered_and_streamed_runs() {
+        let process_error = |stdout| Error::CommandFailed {
+            command: "fixture".into(),
+            working_dir: None,
+            exit_code: 9,
+            stdout,
+            stderr: String::new(),
+        };
+        let records = json!([
+            {"type":"system","subtype":"init","session_id":"native-id","model":"configured-model"},
+            {"type":"assistant","message":{"role":"assistant","model":"native-a","content":"partial"}},
+            {"type":"result","subtype":"error_during_execution","is_error":true,
+             "result":"partial","session_id":"native-id"}
+        ]);
+        let buffered = failure(process_error(records.to_string()));
+        let mut state = StreamState::default();
+        for data in records.as_array().unwrap() {
+            state.observe(
+                StreamEvent { data: data.clone() },
+                &(Arc::new(()) as Progress),
+            );
+        }
+        let streamed = state.finish(Err(process_error(String::new())));
+        for result in [buffered, streamed] {
+            let encoded = serde_json::to_value(&result).unwrap();
+            assert_eq!(
+                encoded["provenance"]["configured"],
+                json!({"model":"configured-model","effort":null,"source":"claude_init"})
+            );
+            // Init stays out of per-message evidence.
+            assert_eq!(result.provenance.reported.models, ["native-a"]);
+        }
+        let without_init = failure(process_error(json!([records[1], records[2]]).to_string()));
+        assert!(without_init.provenance.configured.is_empty());
     }
 
     fn output() -> claude_wrapper::CommandOutput {

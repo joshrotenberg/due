@@ -212,6 +212,44 @@ fn result_schema_accepts_saved_v1_without_provenance() {
     // Optional does not relax the shape when a record supplies provenance.
     saved["provenance"] = json!({"requested":null});
     assert!(!matches(&schema, &saved, &schema));
+    // Provenance saved before configured existed stays valid.
+    saved["provenance"] = json!({
+        "requested":null,
+        "reported":{"models":[],"effort":null,"truncated":false}
+    });
+    assert!(matches(&schema, &saved, &schema));
+    for (configured, valid) in [
+        (json!({"model":null,"effort":null,"source":null}), true),
+        (
+            json!({"model":"gpt-6.2-astra","effort":"xhigh","source":"codex_turn_context"}),
+            true,
+        ),
+        (
+            json!({"model":"configured","effort":null,"source":"claude_init"}),
+            true,
+        ),
+        (
+            json!({"model":null,"effort":"high","source":"codex_thread"}),
+            true,
+        ),
+        (json!({"model":"m","effort":null}), false),
+        (json!({"model":"m","effort":null,"source":"guess"}), false),
+        (
+            json!({"model":"","effort":null,"source":"claude_init"}),
+            false,
+        ),
+        (
+            json!({"model":"m","effort":null,"source":"claude_init","extra":1}),
+            false,
+        ),
+    ] {
+        saved["provenance"]["configured"] = configured.clone();
+        assert_eq!(
+            matches(&schema, &saved, &schema),
+            valid,
+            "configured={configured}"
+        );
+    }
 }
 
 #[test]

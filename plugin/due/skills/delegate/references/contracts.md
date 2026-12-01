@@ -18,8 +18,9 @@ installed contracts as JSON Schema without a provider or network.
 Additive result fields may appear within v1. Consumers should ignore unfamiliar
 fields and validate against the producing binary's exported schema. An older
 strict schema can still reject newer fields through `additionalProperties`.
-Current results always emit `provenance`; it is optional in the exported v1
-schema so older saved results without it remain valid.
+Current results always emit `provenance`, including `provenance.configured`;
+both are optional in the exported v1 schema so older saved results without them
+remain valid.
 
 `due run --request FILE` accepts a complete task or partial profile;
 `--request -` reads the document from stdin. Only `schema_version: 1` must be in
@@ -110,7 +111,8 @@ validate constraints, convert incompatible schemas, repair answers, or retry.
   initialization/configuration and session accounting such as `modelUsage` do
   not establish which model served this turn. The pinned Codex exec/App Server
   turn surfaces supply no actual model or effort report; thread configuration
-  is not a turn report. Neither provider currently supplies actual effort here.
+  is not a turn report; it appears in `configured`. Neither provider currently
+  supplies actual effort here.
   Models are unique in observation order, capped at 16 IDs of 256 UTF-8 bytes
   each; oversized IDs are omitted whole and `truncated` marks either limit.
   Several IDs can be reported, so do not select one as the effective model.
@@ -118,6 +120,24 @@ validate constraints, convert incompatible schemas, repair answers, or retry.
   turn results. Observations reset each turn, survive failures when available,
   and do not modify raw RPC items. Missing native metadata, including metadata
   discarded by a wrapper error, stays unknown.
+- `provenance.configured` is `{ "model", "effort", "source" }`, the model and
+  effort the provider recorded as its configuration for the turn. Use it to see
+  which model ran when no model was requested. It is configuration, not
+  per-message evidence, so it never feeds `reported`. `source` is
+  `codex_turn_context` (the first rollout `turn_context` after a persisted
+  one-shot Codex run began, read only when Due saw the run's turn start; a
+  resumed run begins where its rollout ended before launch), `codex_thread`
+  (the resident `thread/start`, `thread/resume` or `thread/fork` response; the
+  effort Due sends counts once Codex accepts the `turn/start` carrying it) or
+  `claude_init` (Claude's root `system` `init` record, which names no effort).
+  The object is always present; its members are null without a usable record,
+  including ephemeral Codex runs, rollouts that cannot be found or take over
+  two seconds to read, and Codex runs that stopped before their turn started.
+  Values are at most 256 UTF-8 bytes without control characters; others are
+  null. Resident turns without a record of their own keep the session's latest
+  configuration until a root `init` names another native session. Untraced
+  one-shot Codex runs that time out or are cancelled lose their native output,
+  so their `configured` members are null.
 - `usage` holds nullable native counters; cache accounting differs by provider.
   Do not infer missing totals. `cost_usd` is available Claude cost, otherwise null.
 - `duration_ms` includes Due input, setup, execution, and cleanup time.

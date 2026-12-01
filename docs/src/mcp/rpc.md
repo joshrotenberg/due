@@ -183,7 +183,13 @@ and `wait_ms: 10000`, then advance `after` to its returned `cursor`. Each read
 waits at most 10 seconds and returns immediately for pending input or a terminal
 result. States are `running`, `awaiting_input` and `finished`; inspect the final
 `result.status` and `result.error` for success or failure. The normalized result
-uses Due's existing vocabulary, with `run_id` set to the Due turn ID.
+uses Due's existing vocabulary, with `run_id` set to the Due turn ID. Its
+`provenance.configured` reports the model and effort from the Codex thread
+response (`source: "codex_thread"`; the effort Due sends counts once Codex
+accepts the `turn/start` carrying it) or from Claude's root `init` record
+(`source: "claude_init"`). A turn without a record of its own keeps the
+session's latest one until a root `init` names another native session. See
+[Results](../run/results.md) for the field.
 
 After the turn settles, send a follow-up through the same handle:
 

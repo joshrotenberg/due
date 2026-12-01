@@ -76,6 +76,14 @@ fn provenance_run_merges_requests_and_preserves_reports_and_failures() {
                     value["provenance"]["reported"],
                     json!({"models":expected,"effort":null,"truncated":false})
                 );
+                // Claude's init names the configured model. Codex has no
+                // rollout under the absent CODEX_HOME support::due_command sets.
+                let configured = if provider == "claude" && prompt != "unknown" {
+                    json!({"model":"configured","effort":null,"source":"claude_init"})
+                } else {
+                    json!({"model":null,"effort":null,"source":null})
+                };
+                assert_eq!(value["provenance"]["configured"], configured);
                 assert_eq!(value["session_id"], "native-id");
                 if prompt == "fail" {
                     assert_eq!(value["status"], "failed");
@@ -112,7 +120,8 @@ fn provenance_planned_defaults_pre_spawn_failures_and_rejected_intake() {
             value["provenance"],
             json!({
                 "requested":{"model":null,"effort":null},
-                "reported":{"models":[],"effort":null,"truncated":false}
+                "reported":{"models":[],"effort":null,"truncated":false},
+                "configured":{"model":null,"effort":null,"source":null}
             })
         );
         command.args(["--model", "alias", "--effort", "medium", "--dry-run"]);
@@ -139,4 +148,79 @@ fn provenance_planned_defaults_pre_spawn_failures_and_rejected_intake() {
     );
     assert!(value["provider"].is_null());
     assert!(value["provenance"]["requested"].is_null());
+}
+
+#[test]
+fn provenance_codex_run_reads_configuration_from_the_rollout_it_wrote() {
+    let directory = tempfile::tempdir().unwrap();
+    let binary = fixture(directory.path());
+    let codex_home = directory.path().join("codex-home");
+    let rollout =
+        codex_home.join("sessions/2026/12/01/rollout-2026-12-01T00-00-00-native-id.jsonl");
+    let none = json!({"model":null,"effort":null,"source":null});
+    let run = |prompt: &str, extra: &[&str], traced: bool| {
+        let mut command = support::due_command();
+        command
+            .env("CODEX_HOME", &codex_home)
+            .args([
+                "run",
+                "--provider",
+                "codex",
+                "--prompt",
+                prompt,
+                "--output",
+                "json",
+                "--binary",
+            ])
+            .arg(&binary)
+            .args(extra);
+        if traced {
+            command.arg("--trace=json");
+        }
+        result(&mut command, if prompt.contains("fail") { 1 } else { 0 })
+    };
+    for traced in [false, true] {
+        let _ = fs::remove_dir_all(&codex_home);
+        fs::create_dir(&codex_home).unwrap();
+        // Ephemeral runs write no rollout and report no configuration.
+        let value = run("reported", &["--ephemeral"], traced);
+        assert_eq!(value["provenance"]["configured"], none);
+        assert!(!rollout.exists());
+        // A run that leaves no rollout behind reports none either.
+        let value = run("norollout", &[], traced);
+        assert_eq!(value["provenance"]["configured"], none);
+
+        let value = run("reported", &[], traced);
+        assert_eq!(
+            value["provenance"]["configured"],
+            json!({"model":"rollout-model","effort":"xhigh","source":"codex_turn_context"})
+        );
+        // Configuration stays apart from per-message evidence.
+        assert_eq!(value["provenance"]["reported"]["models"], json!([]));
+
+        let resume = ["--resume", "native-id", "--no-resume-check"];
+        // The run's own record is the first after its mark; a later
+        // client's record is never attributed to it.
+        let value = run("several", &resume, traced);
+        assert_eq!(
+            value["provenance"]["configured"],
+            json!({"model":"resumed-model-1","effort":"low","source":"codex_turn_context"})
+        );
+        // A resume that fails before its turn starts, as on the writer lock,
+        // reports nothing, even though another client wrote a record.
+        let before = fs::read_to_string(&rollout).unwrap();
+        let value = run("lockfail", &resume, traced);
+        assert_eq!(value["status"], "failed");
+        assert_eq!(value["provenance"]["configured"], none);
+        assert!(fs::read_to_string(&rollout).unwrap().len() > before.len());
+        // Records from earlier runs are never attributed to a later one.
+        let value = run("silent", &resume, traced);
+        assert_eq!(value["provenance"]["configured"], none);
+        let value = run("malformed", &resume, traced);
+        assert_eq!(value["provenance"]["configured"], none);
+        // A failed turn still reports the configuration it ran with.
+        let value = run("fail", &resume, traced);
+        assert_eq!(value["status"], "failed");
+        assert_eq!(value["provenance"]["configured"]["model"], "rollout-model");
+    }
 }

@@ -100,6 +100,63 @@ pub struct Provenance {
     pub requested: Option<RequestedSettings>,
     /// Evidence from provider output.
     pub reported: ReportedSettings,
+    /// Model and effort the provider recorded as its configuration for the turn.
+    pub configured: ConfiguredSettings,
+}
+
+/// The longest model or effort name a result retains, in bytes.
+const MAX_NAME: usize = 256;
+
+/// A nonblank name without control characters, within [`MAX_NAME`] bytes.
+fn bounded_name(name: &str) -> bool {
+    !name.trim().is_empty() && !name.chars().any(char::is_control) && name.len() <= MAX_NAME
+}
+
+/// Where configured settings were read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ConfiguredSource {
+    /// The first `turn_context` record in the rollout after the run began,
+    /// read only when the run's turn started.
+    CodexTurnContext,
+    /// The `thread/start`, `thread/resume` or `thread/fork` response, with the
+    /// effort of an accepted `turn/start` replacing the thread's.
+    CodexThread,
+    /// Claude's `system` `init` record.
+    ClaudeInit,
+}
+
+/// Provider configuration for a turn, as opposed to per-message evidence.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct ConfiguredSettings {
+    /// Native model name from the provider's configuration record.
+    pub model: Option<String>,
+    /// Native effort name from the provider's configuration record.
+    pub effort: Option<String>,
+    /// Record the values came from. None when neither value was available.
+    pub source: Option<ConfiguredSource>,
+}
+
+impl ConfiguredSettings {
+    /// Keep the names that are nonblank, free of control characters and at most
+    /// 256 bytes. Without either name, every field is empty.
+    pub fn new(source: ConfiguredSource, model: Option<&str>, effort: Option<&str>) -> Self {
+        let keep = |name: Option<&str>| name.filter(|name| bounded_name(name)).map(str::to_owned);
+        let (model, effort) = (keep(model), keep(effort));
+        let source = (model.is_some() || effort.is_some()).then_some(source);
+        Self {
+            model,
+            effort,
+            source,
+        }
+    }
+
+    /// No configuration was recorded.
+    pub fn is_empty(&self) -> bool {
+        self.source.is_none()
+    }
 }
 
 /// Provider settings requested for a turn.
@@ -145,7 +202,7 @@ impl ReportedSettings {
             return;
         }
         // Do not truncate an ID into a different, apparently valid model name.
-        if model.len() > 256 || self.models.len() == 16 {
+        if model.len() > MAX_NAME || self.models.len() == 16 {
             self.truncated = true;
             return;
         }

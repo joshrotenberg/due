@@ -6,6 +6,7 @@ mod observer;
 mod output;
 mod policy;
 mod resume;
+mod rollout;
 mod schema;
 
 pub use crate::access::{
@@ -157,6 +158,8 @@ struct Context {
     pub filtered_vars: Option<BTreeMap<String, String>>,
     pub env_changes: InvocationEnv,
     pub denies: deny::DenyRules,
+    /// Codex home in the child's environment, where its rollouts are written.
+    pub codex_home: Option<PathBuf>,
 }
 
 impl Context {
@@ -231,13 +234,38 @@ impl Context {
             } else {
                 access::EnvMode::Run
             };
-            let child = access::child_env(run.provider, parent, &run.env, mode, depth.child());
+            let child = access::child_env(
+                run.provider,
+                parent.iter().cloned(),
+                &run.env,
+                mode,
+                depth.child(),
+            );
             (Some(child.vars), child.changes, denies)
         } else {
-            let changes = access::inherited_env(parent, depth.child());
+            let changes = access::inherited_env(parent.iter().cloned(), depth.child());
             (None, changes, deny::DenyRules::default())
         };
+        let codex_home = rollout::codex_home(
+            |name| {
+                if let Some(vars) = &filtered_vars {
+                    return vars.get(name).map(OsString::from);
+                }
+                if let Some(value) = env_changes.set.get(name) {
+                    return Some(value.into());
+                }
+                if env_changes.removed.iter().any(|removed| removed == name) {
+                    return None;
+                }
+                parent
+                    .iter()
+                    .find(|(key, _)| key == name)
+                    .map(|(_, value)| value.clone())
+            },
+            &cwd,
+        );
         Ok(Self {
+            codex_home,
             denies,
             filtered_vars,
             env_changes,

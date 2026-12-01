@@ -202,6 +202,36 @@ fn codex_lock_reports_the_holder_kind() {
 }
 
 #[test]
+fn a_reverted_codex_thread_is_checked_by_its_thread_id() {
+    let fixture = Fixture::new();
+    let day = fixture.roots.codex_sessions.join("2026/11/28");
+    fs::create_dir_all(&day).unwrap();
+    let reverted = format!(
+        "rollout-2026-11-28T16-00-00-{CODEX_ID}_019fab57-0000-7000-8000-000000000001.jsonl"
+    );
+    fs::write(day.join(&reverted), "").unwrap();
+    // Without a lock file the thread is found and clear.
+    let host = FakeHost::default();
+    assert_eq!(
+        check_session(Provider::Codex, CODEX_ID, &fixture.roots, &host, NOW).unwrap(),
+        ResumeCheckResult::Clear
+    );
+    // The writer lock is named by the thread ID, not the rollout file.
+    fixture.codex_lock();
+    assert_eq!(
+        check_session(Provider::Codex, CODEX_ID, &fixture.roots, &host, NOW).unwrap(),
+        refused("open-elsewhere", "idle", Some("tui"))
+    );
+    let files: Vec<_> = due_session::all(&fixture.roots)
+        .into_iter()
+        .filter(|file| file.id == CODEX_ID)
+        .collect();
+    assert_eq!(files.len(), 2);
+    let chosen = exact_session(files, CODEX_ID).unwrap();
+    assert!(chosen.path.ends_with(&reverted));
+}
+
+#[test]
 fn unheld_codex_lock_is_clear() {
     let fixture = Fixture::new();
     fixture.codex_lock();

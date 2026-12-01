@@ -116,8 +116,10 @@ started. A null value therefore does not mean the provider did not run.
 
 ## Provenance
 
-`provenance.requested` records what the caller asked for and
-`provenance.reported` what provider output established.
+`provenance.requested` records what the caller asked for,
+`provenance.configured` the model and effort the provider recorded as the
+turn's configuration, and `provenance.reported` what provider message output
+established.
 
 | Field | Content |
 | --- | --- |
@@ -125,6 +127,23 @@ started. A null value therefore does not mean the provider did not run.
 | `reported.models` | Unique model IDs observed this turn, in order. At most 16 entries of at most 256 bytes each. |
 | `reported.effort` | Always null today. |
 | `reported.truncated` | True when an ID was dropped by either bound. |
+| `configured` | `{model, effort, source}`, each null without evidence. `source` is `codex_turn_context`, `codex_thread` or `claude_init`, and is null exactly when both values are null. Values follow the same bounds as reported model IDs. Absent from results saved before the field existed. |
+
+Configured values come from provider configuration records, never from
+message metadata:
+
+- One-shot Codex: the first `turn_context` record the rollout gained during
+  this run, and only when the run started a turn. Ephemeral runs, runs that
+  failed before their turn started, and lookups that miss their deadline leave
+  the fields null. An unusable first record leaves them null; there is no
+  fallback to an earlier record.
+- Resident Codex: the `model` and `reasoningEffort` that `thread/start`,
+  `thread/resume` or `thread/fork` returned. An effort Due sends on
+  `turn/start` replaces the effort once the provider accepts the request.
+- Claude, one-shot and resident: the model from the `system` record with
+  subtype `init`. Claude records no effort there. A resident worker carries the
+  last configuration to turns without an init record, and resets it when an
+  init names a different native session.
 
 A model ID is evidence only when it comes from Claude assistant message
 metadata: an `assistant` record, or a `stream_event` whose event is
@@ -135,8 +154,9 @@ empty string or any other type is ignored, as are the placeholder
 `<synthetic>`, blank IDs and IDs with control characters. Requested aliases,
 prose, init metadata and accounting records MUST NOT be reported.
 
-Codex output carries no model report, so its list is empty. An empty list
-means unknown. Several IDs do not select one effective model.
+Codex output carries no model report, so its list is empty; see `configured`
+for the model a Codex turn ran with. An empty list means unknown. Several IDs
+do not select one effective model.
 
 ## Usage and cost
 

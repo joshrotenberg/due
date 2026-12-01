@@ -429,7 +429,8 @@ fn pilot_value(directory: &Path, name: &str) -> Option<String> {
 fn file_of_pilot(files: &[SessionFile], id: &str, provider: Provider) -> Option<PathBuf> {
     files
         .iter()
-        .find(|file| file.provider == provider && file.id == id && !file.compressed)
+        .filter(|file| file.provider == provider && file.id == id && !file.compressed)
+        .reduce(|known, file| if file.supersedes(known) { file } else { known })
         .map(|file| file.path.clone())
 }
 
