@@ -204,6 +204,9 @@ fn profile_structure_and_task_fields_are_rejected_before_native_launch() {
         r#"{"schema_version":2}"#,
         r#"{"schema_version":1,"native_args":null}"#,
         r#"{"schema_version":1,"prompt":"not an automatic first turn"}"#,
+        r#"{"schema_version":1,"resume_check":"enforce"}"#,
+        r#"{"schema_version":1,"resume_check":"require"}"#,
+        r#"{"schema_version":1,"resume_check":"skip"}"#,
         r#"{"schema_version":1,"schema":"answer.json"}"#,
         r#"{"schema_version":1} {}"#,
     ] {

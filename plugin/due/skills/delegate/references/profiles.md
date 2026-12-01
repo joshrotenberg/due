@@ -39,6 +39,7 @@ flag or parameter would have replaced the field.
 | `timeout` | Positive duration such as `30s` or `5m`, or null for no deadline |
 | `schema` | Answer-schema file path, or null. Used by `due run` only; RPC rejects a non-null value |
 | `resume` | Nonempty native session ID, or null |
+| `resume_check` | `enforce` (default), `require`, or `skip`. Applies to resumes with `due run`. Resident sessions reject this field |
 | `ephemeral` | Boolean, default false. True conflicts with a non-null `resume` |
 | `native_args` | Ordered array of strings, default empty |
 
@@ -59,6 +60,10 @@ file, then the default. Omission inherits; nothing is merged key by key inside
 | --- | --- | --- |
 | `due run` | CLI flags (`--provider`, `--model`, `--effort`, `--access`, `--cwd`, `--timeout`, `--schema`, `--resume`, `--prompt`/`--stdin`) | Remove the field or use null where accepted; `--no-ephemeral` overrides `ephemeral: true`; `--clear-native-args` empties the list |
 | `due rpc` | Named parameters of `session.open` | Pass `null` for `model`, `effort`, `cwd`, `timeout`, `resume`; `"ephemeral": false`; `"native_args": []` |
+
+Set `resume_check` with or without a `resume` ID in the profile.
+`--resume-check` and `--no-resume-check` both override it and require a resume
+ID after merging. They conflict.
 
 `due run`'s timeout is an absolute limit from provider start. A profile
 `timeout` applies whenever `--timeout` is omitted. For RPC sessions, it sets

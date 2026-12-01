@@ -581,6 +581,18 @@ fn request_access_and_planned_environment_have_version_one_schemas() {
 
 #[test]
 fn resume_check_outcomes_have_version_one_schemas() {
+    let request = exported("request");
+    for (mode, accepted) in [
+        (json!("enforce"), true),
+        (json!("require"), true),
+        (json!("skip"), true),
+        (json!("unknown"), false),
+        (json!(null), false),
+        (json!(true), false),
+    ] {
+        let value = json!({"schema_version":1, "resume_check":mode});
+        assert_eq!(matches(&request, &value, &request), accepted, "{value}");
+    }
     let result = exported("result");
     let check = &result["properties"]["resume_check"];
     for value in [
@@ -605,12 +617,14 @@ fn resume_check_outcomes_have_version_one_schemas() {
     ] {
         assert!(!matches(check, &invalid, &result), "{invalid}");
     }
-    let error = json!({"kind":"session_busy","message":"cannot resume","provider_exit_code":null});
-    assert!(matches(&result["$defs"]["error"], &error, &result));
     let trace = exported("trace");
-    assert!(matches(
-        &trace["properties"]["error_kind"],
-        &error["kind"],
-        &trace
-    ));
+    for kind in ["session_busy", "resume_unverified"] {
+        let error = json!({"kind":kind,"message":"cannot resume","provider_exit_code":null});
+        assert!(matches(&result["$defs"]["error"], &error, &result));
+        assert!(matches(
+            &trace["properties"]["error_kind"],
+            &error["kind"],
+            &trace
+        ));
+    }
 }

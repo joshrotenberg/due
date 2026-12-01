@@ -167,8 +167,7 @@ Due checks who holds the session before starting the provider, including on a
 dry run. This protects against Claude Code silently forking a held session.
 Codex refuses a second writer on its own.
 
-**Exit 3** Refused, nothing was done, for a reason the caller can act on.
-For `due run`, the session check blocked resume before the provider started.
+**Exit 3** The session check blocked resume before the provider started.
 On `session_busy`, inspect `resume_check.reason` and `resume_check.holder`.
 
 - `turn-open` means a turn is open. Use `due session wait ID`, then retry.
@@ -177,10 +176,13 @@ On `session_busy`, inspect `resume_check.reason` and `resume_check.holder`.
 - For `open-elsewhere`, `taken`, `not-at-prompt`, or `exited` with a TUI,
   desktop app, or pilot, close the session there or continue it there.
 
-If `resume_check.outcome` is `unavailable`, the run went ahead unchecked.
-`resume_check.detail` says why. This usually happens when Due runs in a
-sandbox that hides other processes or denies `ps` or `lsof`. Pass
-`--no-resume-check` to skip the check.
+The default `enforce` policy proceeds on `not_found` or `unavailable`.
+Use `--resume-check require` to proceed only on `clear`, including for a
+dry run. On `resume_unverified`, read `resume_check.outcome` to distinguish
+`not_found` (no unique local match) from `unavailable` (the check failed).
+For `unavailable`, read `resume_check.detail` for the diagnostic, such as a
+sandbox denying `ps` or `lsof`. Use `--resume-check skip` or
+`--no-resume-check` to bypass the check.
 
 Use a new `--trace-file` path when retrying a refused run that traced to a file.
 The refused run already created the file and Due never overwrites it. The check

@@ -83,6 +83,12 @@
       ],
       "description": "Native session or thread ID. A non-null value conflicts with ephemeral true."
     },
+    "resume_check": {
+      "type": "string",
+      "enum": ["enforce", "require", "skip"],
+      "default": "enforce",
+      "description": "Local resume check policy. Applies only when the merged run has a resume ID. --resume-check or --no-resume-check overrides it."
+    },
     "ephemeral": {
       "type": "boolean",
       "default": false,

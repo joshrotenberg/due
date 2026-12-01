@@ -385,6 +385,9 @@ fn malformed_requests_fail_with_unknown_provider_before_trace_or_spawn() {
         ("model", json!("")),
         ("model", json!(5)),
         ("resume", json!("")),
+        ("resume_check", json!("unknown")),
+        ("resume_check", Value::Null),
+        ("resume_check", json!(true)),
         ("effort", json!("extreme")),
         ("cwd", json!(17)),
         ("schema", json!(false)),
@@ -457,6 +460,84 @@ fn unreadable_request_is_an_intake_failure() {
     assert_eq!(value["error"]["kind"], "invalid_input");
     assert!(!fixture.was_spawned());
     assert!(!fixture.root.path().join("should-not-exist.jsonl").exists());
+}
+
+#[test]
+fn resume_policy_profiles_can_supply_defaults_with_or_without_a_resume_id() {
+    let base = json!({"schema_version":1,"provider":"codex","prompt":"Continue."});
+    for (policy, profile_resume, flags, exit, status, outcome) in [
+        ("require", false, &[][..], 0, "succeeded", None),
+        (
+            "require",
+            false,
+            &["--resume", "native-id"],
+            3,
+            "failed",
+            Some("not_found"),
+        ),
+        ("require", true, &[], 3, "failed", Some("not_found")),
+        ("enforce", true, &[], 0, "succeeded", Some("not_found")),
+        ("skip", true, &[], 0, "succeeded", Some("skipped")),
+        (
+            "require",
+            true,
+            &["--resume-check", "enforce"],
+            0,
+            "succeeded",
+            Some("not_found"),
+        ),
+        (
+            "require",
+            true,
+            &["--resume-check", "skip"],
+            0,
+            "succeeded",
+            Some("skipped"),
+        ),
+        (
+            "require",
+            true,
+            &["--no-resume-check"],
+            0,
+            "succeeded",
+            Some("skipped"),
+        ),
+        (
+            "skip",
+            true,
+            &["--resume-check", "require"],
+            3,
+            "failed",
+            Some("not_found"),
+        ),
+        (
+            "future-mode",
+            true,
+            &["--resume-check", "skip"],
+            0,
+            "succeeded",
+            Some("skipped"),
+        ),
+    ] {
+        let fixture = Fixture::new("codex");
+        let mut profile = base.clone();
+        profile["resume_check"] = json!(policy);
+        if profile_resume {
+            profile["resume"] = json!("native-id");
+        }
+        let output = run(fixture
+            .command("success")
+            .arg("--request")
+            .arg(fixture.request(&profile))
+            .args(flags)
+            .args(["--output", "json"]));
+        let value = result(&output, exit, status);
+        assert_eq!(value["resume_check"]["outcome"].as_str(), outcome);
+        if exit == 3 {
+            assert_eq!(value["error"]["kind"], "resume_unverified");
+        }
+        assert_eq!(fixture.was_spawned(), exit == 0);
+    }
 }
 
 #[test]

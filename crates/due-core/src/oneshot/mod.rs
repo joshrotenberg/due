@@ -24,7 +24,7 @@ use std::{
 
 use crate::{
     environment::WorkerDepth,
-    result::{ErrorKind, Invocation, InvocationEnv, ResumeCheckResult, RunError, RunResult},
+    result::{ErrorKind, Invocation, InvocationEnv, RunError, RunResult},
     types::{
         Access, Effort, MAX_INPUT, Provider, validate_model, validate_native_id,
         validate_native_input, validate_prompt, validate_timeout,
@@ -394,8 +394,8 @@ where
         Ok(check) => check,
         Err(error) => return RunResult::new(run.provider).fail(error),
     };
-    let mut result = if let ResumeCheckResult::Refused { reason, holder, .. } = &resume_check {
-        RunResult::new(run.provider).fail(resume::busy(id, reason, holder.as_deref()))
+    let mut result = if let Some(error) = resume::refusal(run.resume_check, id, &resume_check) {
+        RunResult::new(run.provider).fail(error)
     } else {
         execute_provider(run, context, prompt, progress, cancel).await
     };

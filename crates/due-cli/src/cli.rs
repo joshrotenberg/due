@@ -209,6 +209,23 @@ pub enum TraceFormat {
     Json,
 }
 
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub(crate) enum ResumeCheckMode {
+    Enforce,
+    Require,
+    Skip,
+}
+
+impl From<ResumeCheckMode> for ResumeCheck {
+    fn from(mode: ResumeCheckMode) -> Self {
+        match mode {
+            ResumeCheckMode::Enforce => Self::Enforce,
+            ResumeCheckMode::Require => Self::Require,
+            ResumeCheckMode::Skip => Self::Skip,
+        }
+    }
+}
+
 #[derive(Debug, Args)]
 #[command(
     group(ArgGroup::new("prompt_source").args(["prompt", "stdin", "editor"])),
@@ -369,11 +386,21 @@ pub struct RunCommand {
     #[arg(long, value_name = "ID", conflicts_with = "ephemeral", value_parser = clap::builder::NonEmptyStringValueParser::new(), help_heading = "Execution")]
     pub resume: Option<String>,
 
+    /// Policy.
+    #[arg(
+        long_help = "Choose how to check a session before resuming it. The default, enforce, \
+        refuses sessions in use. Require proceeds only when the check reports clear. \
+        Skip bypasses the check. This option overrides the profile and requires a resume ID."
+    )]
+    #[arg(long, value_enum, value_name = "MODE", help_heading = "Execution")]
+    pub(crate) resume_check: Option<ResumeCheckMode>,
+
     /// Skip the resume holder check.
     #[arg(
-        long_help = "With a resume ID, skip checking whether another process holds the session."
+        long_help = "Skip the resume check. This is shorthand for --resume-check skip and \
+        conflicts with --resume-check. It overrides the profile and requires a resume ID."
     )]
-    #[arg(long, help_heading = "Execution")]
+    #[arg(long, conflicts_with = "resume_check", help_heading = "Execution")]
     pub no_resume_check: bool,
 
     /// Request an ephemeral session.
