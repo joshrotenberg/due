@@ -70,6 +70,11 @@ fn matches(schema: &Value, value: &Value, root: &Value) -> bool {
         if schema["pattern"] == "[=\\u0000]" && !text.contains(['=', '\0']) {
             return false;
         }
+        if schema["pattern"] == r"[\u0000-\u001f\u007f-\u009f]"
+            && !text.chars().any(char::is_control)
+        {
+            return false;
+        }
         if schema
             .get("minLength")
             .and_then(Value::as_u64)
@@ -353,6 +358,7 @@ fn actual_success_failure_and_trace_records_match_exported_contracts() {
                 .arg(&binary)
                 .arg("--schema")
                 .arg(&answer_schema)
+                .args(["--correlation-id", "schema-check"])
                 .env("DUE_SCHEMA_DIR", dir.path())
                 .env("DUE_SCHEMA_PROVIDER", provider)
                 .env("DUE_SCHEMA_MODE", mode)
@@ -366,12 +372,20 @@ fn actual_success_failure_and_trace_records_match_exported_contracts() {
                 "{provider}/{mode}: {result}"
             );
             assert_eq!(result["structured_output_present"], mode != "missing");
+            assert_eq!(result["correlation_id"], "schema-check");
             assert_eq!(result["env"]["removed"], json!(["FIXTURE_TOKEN"]));
             assert_eq!(result["env"]["not_set"], json!(["MISSING"]));
             let trace_text = String::from_utf8(output.stderr).unwrap();
             for line in trace_text.lines() {
                 let record: Value = serde_json::from_str(line).unwrap();
                 assert!(matches(&trace_schema, &record, &trace_schema), "{record}");
+                if record["event"] == "run_started" {
+                    assert_eq!(record["correlation_id"], "schema-check");
+                } else {
+                    let mut misplaced = record.clone();
+                    misplaced["correlation_id"] = json!("schema-check");
+                    assert!(!matches(&trace_schema, &misplaced, &trace_schema));
+                }
                 let mut leaked = record;
                 leaked["prompt"] = json!("content");
                 assert!(!matches(&trace_schema, &leaked, &trace_schema));

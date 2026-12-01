@@ -218,7 +218,7 @@ impl Progress {
         self.trace.as_ref().map(|run| run.id.as_str())
     }
 
-    pub fn started(&self, args: &RunArgs) {
+    pub fn started(&self, args: &RunArgs, correlation_id: Option<&str>) {
         self.emit("run_started", true, |state, fields| {
             // Trace setup can precede interactive editing.
             state.start = Instant::now();
@@ -226,6 +226,9 @@ impl Progress {
             fields.insert("resumed".into(), json!(args.resume.is_some()));
             fields.insert("ephemeral".into(), json!(args.ephemeral));
             fields.insert("dry_run".into(), json!(args.dry_run));
+            if let Some(correlation_id) = correlation_id {
+                fields.insert("correlation_id".into(), json!(correlation_id));
+            }
             if let Some(timeout) = args.timeout {
                 fields.insert("timeout_ms".into(), json!(millis(timeout)));
             }
@@ -535,6 +538,9 @@ fn human_record(record: &str) -> String {
     }
     if let Some(detail) = value.get("detail") {
         line.push_str(&format!(" detail={detail}"));
+    }
+    if let Some(correlation_id) = value.get("correlation_id") {
+        line.push_str(&format!(" correlation_id={correlation_id}"));
     }
     line.push('\n');
     line

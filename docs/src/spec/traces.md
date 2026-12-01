@@ -50,7 +50,7 @@ replaced by the literal `redacted`.
 
 | Event | When | Additional fields |
 | --- | --- | --- |
-| `run_started` | Tracing begins, after any prompt editing. | `resumed`, `ephemeral`, `dry_run` booleans. `timeout_ms` when a deadline is set. |
+| `run_started` | Tracing begins, after any prompt editing. | `resumed`, `ephemeral`, `dry_run` booleans. `timeout_ms` when a deadline is set. `correlation_id` when a valid caller label was supplied. |
 | `prompt_ready` | The prompt has been read. | `prompt_bytes`. |
 | `env_warning` | A requested variable is not set, or a cloud sign-in hint exists. | `message`. |
 | `settings_warning` | A Claude settings file was skipped. | `message`. |
@@ -76,8 +76,8 @@ Ordering: `run_started` is first and `run_finished` is last. A dry run emits
 status `planned`. A provider that does not report an event leaves it out. Due
 MUST NOT invent starts, completions or statuses.
 
-`run_finished` describes execution before the result is written to stdout. A
-later stdout failure can still make Due exit 1.
+`run_finished` describes execution before final result delivery. A later
+stdout or result-file write failure makes Due exit 1.
 
 ### Heartbeats
 
@@ -129,9 +129,10 @@ of the same `activity_id`, when both were seen.
 Default records MUST NOT contain prompt text, provider arguments, model
 output, reasoning, tool input, tool results or raw provider diagnostics.
 
-Two kinds of line are exceptions and can carry a path or a caller-supplied
-value without `--trace-detail`:
+These lines can carry a path or a caller-supplied value without
+`--trace-detail`:
 
+- `run_started` carries the caller's explicit `correlation_id` label.
 - `settings_warning` names the Claude settings file that was skipped, by its
   full path.
 - The [notices outside the run sequence](#notices-outside-the-run-sequence)
@@ -141,9 +142,9 @@ value without `--trace-detail`:
 A caller that stores or shares a trace SHOULD treat those lines as
 containing local paths. `env_warning` names variables, never values.
 
-With stderr tracing in either format, provider diagnostics and Due's own
-error message are not written to stderr. The trace keeps the error kind and
-exit code. `--output json` still carries the message on stdout.
+With stderr tracing in either format, Due suppresses provider diagnostics
+and ordinary run error text. The trace keeps the error kind and exit code.
+`--output json` carries the run's error message on stdout.
 
 `--trace-detail` adds a `detail` object to supported records:
 
@@ -195,21 +196,22 @@ for at most 1,024 open activities.
 
 ## Notices outside the run sequence
 
-With `--trace=json`, failures that happen before tracing starts are reported
-on stderr as one line each, so the stream stays parseable. They have no
-`run_id` or `seq`.
+With `--trace=json`, Due writes standalone notices on stderr as JSON lines
+without `run_id` or `seq`.
 
 | Line | When | Fields |
 | --- | --- | --- |
-| `run_error` | The request was rejected or tracing could not start. | `schema_version`, `event`, `timestamp_ms`, `elapsed_ms`, `exit_code`, `error_kind`, `message`, and `provider` when known. |
+| `run_error` | Result file reservation failed, the request was rejected, or tracing could not start. | `schema_version`, `event`, `timestamp_ms`, `elapsed_ms`, `exit_code`, `error_kind`, `message`, and `provider` when known. |
 | `editor_run_error` | The same, or an editor failure, when `--editor` was given. | `event`, `message`. |
 | `prompt_saved` | An edited prompt was kept after an unsuccessful run. | `event`, `path`, `directory`, `message`. |
+| `result_file_error` | Due could not publish a settled result to its reserved path. | `event`, `message`. |
 
 Writing a notice MUST NOT block the run for more than a bounded time. Without
-`--trace=json` the saved-prompt notice is a `due:` text line.
+`--trace=json` the saved-prompt and result-file notices are `due:` text lines.
 
-Current behavior (non-normative): `editor_run_error` and `prompt_saved` are
-not described by the trace schema, and `due trace summarize` rejects them.
+Current behavior (non-normative). The trace schema and `due trace summarize`
+accept `run_error` among these notices. Use the trace file as the input to
+`due trace summarize` when stderr includes other standalone notices.
 
 ## Trace summary
 

@@ -75,9 +75,21 @@ Supply the task separately, preserving its result and exit code:
 ```sh
 due run --request worker.json --stdin --dry-run --output json < task.txt
 run_status=0
-due run --request worker.json --stdin --output json < task.txt > result.json || run_status=$?
+due run --request worker.json --stdin --result-file result.json < task.txt || run_status=$?
 printf '%s\n' "$run_status" > result.exit
 ```
+
+Use a fresh result path in an existing directory for every attempt. A
+reservation failure is an intake rejection and follows the selected output
+and trace formats. If stdout is lost, check the result path before retrying.
+After Due stops, an absent file means no provider started if nothing else
+removed or replaced the file. For an empty reservation or a path that may
+have been removed, check the trace and `due session` before retrying because
+the provider may already have acted. A nonempty file at the caller-controlled
+path is the authoritative JSON result, even when the stdout format was text.
+A hard kill during publication can leave a `.due-result-*` temporary file.
+Use `--correlation-id TEXT` to label the result and trace start with the caller's
+assignment identifier.
 
 A request may hold a complete task or partial defaults. Explicit flags replace
 file values; omission inherits them. Native options after `--` replace the whole

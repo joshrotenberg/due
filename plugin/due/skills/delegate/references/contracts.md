@@ -51,14 +51,23 @@ conflicts with ephemeral true. Native arguments after `--` replace the entire li
 `--prompt` and `--stdin` each replace the file prompt. `--request - --stdin` is
 invalid because both would consume stdin. Request cwd/schema paths use the
 caller's cwd, not the file directory. Native argument paths use provider rules.
-Output, binary, dry-run, and tracing controls remain CLI-only. The request schema
-checks shape; `--dry-run` also checks the merged task, native conflicts, cwd, and
-schema JSON before preparing a plan. It does not validate authentication/model
-support or the provider's schema subset. This is one foreground run.
+Output, result file, correlation ID, binary, dry-run, and tracing controls
+are CLI-only. The request schema checks shape. `--dry-run` also checks the
+merged task, native conflicts, cwd, and schema JSON before preparing a plan.
+It does not validate authentication/model support or the provider's schema
+subset. This is one foreground run.
 
 `--output json` selects Due's final result envelope; it does not require the model
 to answer in JSON. `--schema FILE` additionally asks the selected provider for an
 answer matching its supported JSON Schema constraints. Use both for agent callers.
+
+`--result-file PATH` reserves a new file before request intake and atomically
+publishes the exact JSON stdout would carry, even with text output. If
+reservation fails, Due reports an `invalid_input` intake rejection using the
+selected output and trace formats and exits 2. If publication fails, Due
+reports it on stderr before attempting stdout. A stdout or final result-file
+write failure makes Due exit 1,
+independent of the outcome reported in the envelope.
 
 Save a provider-supported schema as `answer.schema.json`, for example:
 
@@ -79,6 +88,9 @@ boolean root. The provider enforces its schema subset; Due does not independentl
 validate constraints, convert incompatible schemas, repair answers, or retry.
 
 - `schema_version` versions the envelope; the current value is `1`.
+- `correlation_id` carries a supplied caller label of 1 to 256 UTF-8 bytes
+  without control characters. Due also puts it in `run_started` when tracing
+  and keeps it out of the provider request.
 - `status` is `succeeded`, `failed`, `timed_out`, `cancelled`, or `planned`.
 - `text` is the final answer, or available partial text on failure.
 - `structured_output` retains native Claude data even without `--schema`; Codex
@@ -183,9 +195,8 @@ Codex refuses a second writer on its own. Use `--resume-check skip` or
 `--no-resume-check` to bypass the check. The check and provider start are not
 atomic. Another process can take the session between them.
 
-When retrying after a refusal, choose a new `--trace-file` path if you trace to
-a file. The refused run already created the trace file and Due never overwrites
-it.
+When retrying after a refusal, choose new paths for any `--trace-file` and
+`--result-file` options.
 
 After argument parsing, JSON mode emits one result even on runtime failure;
 CLI syntax errors instead follow normal stderr/exit-2 behavior.

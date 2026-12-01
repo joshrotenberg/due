@@ -84,6 +84,13 @@
       "type": "string",
       "minLength": 1
     },
+    "correlation_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "not": { "pattern": "[\\u0000-\\u001f\\u007f-\\u009f]" },
+      "description": "Caller-supplied --correlation-id. The schema counts characters. The CLI limits the label to 256 UTF-8 bytes."
+    },
     "provider": {
       "enum": [
         "claude",
@@ -326,6 +333,7 @@
           "activities_completed",
           "activities_failed",
           "activities_started",
+          "correlation_id",
           "dropped_records",
           "dry_run",
           "elapsed_ms",

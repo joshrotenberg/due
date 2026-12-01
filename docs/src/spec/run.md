@@ -30,6 +30,8 @@ line.
 | Request file | `--request FILE\|-` | none | path | none |
 | Resume check | `--resume-check enforce\|require\|skip`, `--no-resume-check` | `resume_check` | string | `enforce` |
 | Output format | `--output text\|json` | none | choice | `text` |
+| Result file | `--result-file PATH` | none | path | none |
+| Correlation label | `--correlation-id TEXT` | none | string | none |
 | Dry run | `--dry-run` | none | flag | off |
 | Executable | `--binary PATH` | none | path | provider name on `PATH` |
 | Stderr trace | `--trace[=text\|json]` | none | choice | off |
@@ -175,7 +177,8 @@ violations the reported one is otherwise unspecified.
 
 | Stage | Checks | Side effects by the end of the stage |
 | --- | --- | --- |
-| 1. Intake | The request file is readable, well formed and version 1, with valid `env` names. Provider and prompt are present after merging. A prompt from `--prompt` or the request is not blank. `model` and `resume` are not empty. `resume` conflicts with `ephemeral`. `--resume-check` and `--no-resume-check` each require a resume ID. Merged request `effort`, `access`, `timeout` and `resume_check` parse. `net` and pass-through names require an access mode, and the merged names pass the `net` exclusions. | A request given as `-` has been read from stdin. |
+| 0. Result file reservation | If requested, the path is created exclusively as an empty file before intake. The parent directory must exist. Failure reports `invalid_input` through the normal intake output channels. | The reserved file exists. |
+| 1. Intake | First, the optional correlation ID must contain 1 to 256 UTF-8 bytes with no control characters. Then the request file must be readable, well formed and version 1, with valid `env` names. Provider and prompt are present after merging. A prompt from `--prompt` or the request is not blank. `model` and `resume` are not empty. `resume` conflicts with `ephemeral`. `--resume-check` and `--no-resume-check` each require a resume ID. Merged request `effort`, `access`, `timeout` and `resume_check` parse. `net` and pass-through names require an access mode, and the merged names pass the `net` exclusions. | A request given as `-` has been read from stdin. |
 | 2. Trace setup | `--trace-detail` and `--trace-interval` have a sink. The trace file is created. A creation failure is kind `io`. | The trace file exists. |
 | 3. Native options | The [native argument policy](#native-argument-policy). | None. |
 | 4. Prompt | With `--stdin`, stdin is read to its end. With `--editor`, the editor runs after a full plan of stages 3, 5, 6 and 7 with a placeholder prompt. The prompt is not blank. | Stdin has been consumed, or the editor has run. |
@@ -185,16 +188,20 @@ violations the reported one is otherwise unspecified.
 
 What callers can rely on:
 
-- No trace file is created, and no prompt is read from stdin, when stage 1
-  fails.
-- When any later stage fails, a requested trace file already exists. A retry
-  needs a new path.
+- A requested result path is reserved after argument parsing, before Due
+  reads a request, consumes prompt input, or creates a trace file.
+- A correlation or intake failure creates no trace file and consumes no
+  prompt input. A file reserved in stage 0 receives the rejection result.
+- Once trace setup succeeds, a requested trace file exists. Use a fresh
+  result or trace path when retrying.
 - A native option conflict is reported without reading a prompt from stdin.
 - The resume check is the last check. Nothing after it can fail before the
   provider starts except starting the provider itself.
 
-Failures in stage 1 are intake rejections: the result has `provider: null`.
-Later failures name the provider. See [results](results.md#result-envelope).
+Failures before trace setup are intake rejections with `provider: null`.
+Later failures name the provider. Due keeps `correlation_id` in its own result
+and trace and does not pass it to the provider. See
+[results](results.md#result-envelope).
 
 ## Paths
 
