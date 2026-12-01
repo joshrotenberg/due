@@ -106,6 +106,12 @@ Two smaller differences are not filed as defects:
 | Confirmed cleanup | the returned `RunResult` | `shutdown`, `release_session_with_report` |
 | Blocking work | `Context::resolve` canonicalizes paths, searches `PATH` and reads the schema file synchronously inside the async function | admission validation is synchronous inside async functions |
 
+Start workers on a long-lived runtime thread. On Linux, the kernel kills a
+direct Codex worker or a buffered one-shot Claude worker when its spawning
+thread exits, including when the host receives SIGKILL. Streaming and
+resident Claude workers can survive. macOS has no equivalent signal. Tools
+started by either provider can outlive it on both platforms.
+
 The resident guarantees are covered by `crates/due-core/tests/core.rs`.
 The CLI's process tests cover one-shot behavior. The library integration tests
 in `crates/due-core/tests/oneshot.rs` cover success, failure and prompt delivery

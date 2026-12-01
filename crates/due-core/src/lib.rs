@@ -4,6 +4,11 @@
 //! leaves the shared provider and result types available. Enable `oneshot` to
 //! execute individual foreground turns through the native wrappers.
 //!
+//! Start one-shot and resident workers on a long-lived Tokio runtime thread.
+//! When a wrapper arms the Linux parent-death signal, the kernel kills the
+//! provider if the thread that spawned it exits, even while the host process
+//! is still running. Keep that thread alive for the worker's lifetime.
+//!
 //! Run a single turn on a Tokio runtime with I/O and time enabled.
 //!
 //! ```no_run
