@@ -50,18 +50,17 @@ Unknown or duplicate keys, unsupported versions, malformed JSON, and wrong JSON
 types fail before merging, even if a flag would replace the field. The names in
 a request's `env` list are also checked before merging: an empty name, a name
 containing `=` or NUL, a calling-session marker, a Claude model or effort
-override, or a variable Due sets fails even when `--env` replaces the list. The
-`--net` exclusions for `TMUX`, `TMUX_PANE` and `SSH_AUTH_SOCK` apply to the
-merged list only. Other semantic
-checks apply after merging: for example, `--timeout 2m` can replace a profile's
+override, or a variable Due sets fails even when `--env` replaces the list or
+`--no-env` clears it. The `--net` exclusions for `TMUX`, `TMUX_PANE` and
+`SSH_AUTH_SOCK` apply to the merged list only. Other semantic checks apply
+after merging. For example, `--timeout 2m` can replace a profile's
 invalid duration string. The request schema therefore documents structure;
 `--dry-run` also validates the resolved task. Duration parsing is not approximated
 with a schema regex.
 
 `--ephemeral` and `--no-ephemeral` explicitly override the profile's boolean.
-`--net` turns on `net` even if the request contains `false`. To turn off a
-request's `net: true`, omit the field or set it to `false` in the file. There is
-no CLI flag to turn it off.
+`--net` sets `net` to `true` for the run. `--no-net` sets it to `false`.
+The two flags conflict.
 Native arguments after `--` replace the **entire** `native_args` list; they do not
 append. `--clear-native-args` provides an empty replacement. A bare `--` inherits
 the list. Replacement removes permission grants and restrictions too; supply the
@@ -69,10 +68,10 @@ complete intended list if replacing it. Switching providers keeps inherited
 policy and other values, which must remain valid for the selected provider;
 Due does not silently discard options.
 
-Repeated `--env NAME` flags replace the entire `env` list. Omitting the flags
-inherits it. To clear the list, omit `env` from the request or set it to `[]`.
-The CLI has no flag to clear it. Clearing a profile's access mode likewise
-requires omitting its `access` field.
+Repeated `--env NAME` flags replace the entire `env` list. Use `--no-env` to
+clear it for one run. The two options conflict. With neither option, the run
+inherits the profile's list. To clear a profile's access mode, omit its
+`access` field.
 
 `--prompt` or `--stdin` replaces the profile prompt. `--editor` uses it as
 the initial text. `--request -` reads all stdin as JSON and can be combined
