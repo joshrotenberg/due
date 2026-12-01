@@ -25,7 +25,7 @@ are available in every Due build.
 | ID | `session_id` | Session ID, shortened in the table to distinguish it from the other rows. |
 | OPEN IN | `holder` | Who has the session, such as a TUI, desktop, headless process, or pilot. |
 | ASK | `accepts`, `refusal` | The driver that could accept a prompt now or the reason for refusal. |
-| FROM | `origin` | `pilot`, `ask`, `exec`, `headless`, or `yours`. |
+| FROM | `origin` | `pilot`, `due`, `ask`, `exec`, `headless`, or `yours`. |
 | AGE | `age_s`, `written_at` | Time since the last write. |
 | LAST PROMPT | `last_prompt` | First nonblank line of the last prompt, with recognized secrets redacted before truncation. List keeps 160 UTF-16 units by default (configurable). Show keeps 60. Both append `...` when truncated. |
 
