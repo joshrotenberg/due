@@ -1,6 +1,5 @@
 ---
-name: observe
-description: Observe a Due run through content-limited progress traces while preserving final results and detecting trace loss.
+description: Read when capturing progress, interpreting trace summaries or diagnosing missing events.
 ---
 
 # Observe execution
@@ -103,8 +102,9 @@ SIGKILL cannot be handled and may leave provider/tool processes running; prefer
 SIGINT/SIGTERM/SIGHUP or `--timeout` to an external hard kill. Cancellation is not rollback.
 Inspect artifacts and authorized external effects independently after interruption
 or completion; trace events describe observations, not a verified effect inventory.
-Do not retry automatically. Use `due skills show contracts` to interpret the
-final result, or `due skills show run` to scope an authorized follow-up.
+Do not retry automatically. Use `delegate/references/contracts.md` to interpret the
+final result, or `delegate/references/run.md` to scope an authorized follow-up.
 `due run --help` lists the trace flags. For resident sessions, items arrive as
-`session.item` records in RPC (`due skills show rpc`). For MCP, see the `mcp`
-guide. `due skills show overview` maps the guides.
+`session.item` records in RPC. See `setup/references/rpc.md` (RPC builds) or
+`setup/references/mcp.md` (MCP builds) for the corresponding interface.
+`setup/references/overview.md` maps the guides.

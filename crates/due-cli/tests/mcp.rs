@@ -361,6 +361,64 @@ async fn stdio_negotiates_only_the_original_protocol_versions() {
 }
 
 #[tokio::test]
+async fn skill_manifests_and_resources_match_the_cli() {
+    let workspace = tempfile::tempdir().unwrap();
+    let mut peer = Peer::start(workspace.path(), None);
+    let initialized = peer.initialize().await;
+    assert!(
+        initialized["capabilities"]["extensions"]["io.modelcontextprotocol/skills"].is_object()
+    );
+    let catalog = due_command(workspace.path())
+        .args(["skills", "list", "--all", "--output", "json"])
+        .output()
+        .await
+        .unwrap();
+    assert!(catalog.status.success());
+    let catalog: Value = serde_json::from_slice(&catalog.stdout).unwrap();
+    let mut expected: std::collections::BTreeMap<_, _> = catalog["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (format!("skill://due/{}", f["path"].as_str().unwrap()), f))
+        .collect();
+    let listed = peer.call("skills/list", json!({})).await;
+    for skill in listed["skills"].as_array().unwrap() {
+        let entry = expected[skill["uri"].as_str().unwrap()];
+        assert_eq!(skill["frontmatter"]["name"], entry["name"]);
+        assert_eq!(skill["frontmatter"]["description"], entry["description"]);
+        assert_eq!(skill["frontmatter"]["metadata"]["kind"], entry["kind"]);
+        for file in skill["resources"].as_array().unwrap() {
+            let uri = file["uri"].as_str().unwrap();
+            let path = expected.remove(uri).unwrap()["path"].as_str().unwrap();
+            let shown = due_command(workspace.path())
+                .args(["skills", "show", path])
+                .output()
+                .await
+                .unwrap();
+            assert!(shown.status.success(), "{path}");
+            let read = peer.call("resources/read", json!({"uri": uri})).await;
+            let content = &read["contents"][0];
+            assert_eq!(content["uri"], uri);
+            assert_eq!(
+                content["text"].as_str().unwrap().as_bytes(),
+                shown.stdout,
+                "{uri}"
+            );
+            assert_eq!(file["size"], shown.stdout.len());
+            assert_eq!(
+                file["digest"],
+                tower_mcp::skills::sha256_digest(&shown.stdout)
+            );
+        }
+    }
+    assert!(
+        expected.is_empty(),
+        "missing resources: {:?}",
+        expected.keys()
+    );
+}
+
+#[tokio::test]
 async fn new_tools_advertise_their_input_schemas() {
     let workspace = tempfile::tempdir().unwrap();
     let mut peer = Peer::start(workspace.path(), None);
@@ -2521,12 +2579,10 @@ async fn profile_selection_freezes_native_options_across_follow_up() {
     );
     assert!(schema["properties"].get("provider").is_none());
     assert_eq!(tool_names(&listed), RESIDENT_TOOLS);
-    assert!(initialized["capabilities"].get("resources").is_none());
-    // Without the resources capability, listing templates is not a method.
-    let id = peer.request("resources/templates/list", json!({})).await;
-    let templates = peer.receive().await;
-    assert_eq!(templates["id"], id, "{templates}");
-    assert_eq!(templates["error"]["code"], -32601, "{templates}");
+    // Skills are static resources. Catalog mode still exposes no session templates.
+    assert!(initialized["capabilities"]["resources"].is_object());
+    let templates = peer.call("resources/templates/list", json!({})).await;
+    assert_eq!(templates["resourceTemplates"], json!([]));
 
     for (name, arguments) in [
         (

@@ -1,6 +1,5 @@
 ---
-name: repl
-description: Use Due's MCP tools interactively or run a single command with mcp-repl.
+description: Read when starting a terminal MCP session or calling a tool through mcp-repl.
 ---
 
 # Due REPL
@@ -56,7 +55,7 @@ When the REPL exits and closes the stdio connection, the server shuts down
 and interrupts active turns, including those started as tasks.
 
 For resident workers that need follow-ups or permission replies, use `spawn`
-and related tools. Read `due skills show mcp` for their arguments and lifecycle.
+and related tools. Read `setup/references/mcp.md` for their arguments and lifecycle.
 
 ## Run one command
 

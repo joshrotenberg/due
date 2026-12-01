@@ -175,14 +175,20 @@ pub struct SkillsArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum SkillsCommand {
-    /// List guides and descriptions. This is the default action.
+    /// List entry skills, kinds and descriptions. This is the default action.
     #[command(after_long_help = crate::help::SKILLS_LIST)]
-    List,
-    /// Print one complete embedded SKILL.md.
+    List {
+        /// Include reference files.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Print an embedded entry skill or reference file.
     #[command(after_long_help = crate::help::SKILLS_SHOW)]
     Show {
         /// Installed guide name.
-        #[arg(long_help = "Select the guide to print. Use a name from due skills list.")]
+        #[arg(
+            long_help = "Select an entry, a legacy guide name, or a path from due skills list --all."
+        )]
         #[arg(value_name = "NAME")]
         name: String,
     },

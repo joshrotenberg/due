@@ -1,6 +1,5 @@
 ---
-name: rpc
-description: Write a raw stdio JSON-RPC client for a resident Claude Code or Codex session, with the method map, streaming items, interaction replies, retention limits, lifecycle and error semantics.
+description: Read when building a raw stdio client that starts turns, reads events or replies to interactions.
 ---
 
 # Write a raw RPC client
@@ -66,13 +65,13 @@ All methods take a params object and reject unknown fields.
 
 Notes:
 
-- `session.open` options and profiles are described in `due skills show profiles`.
+- `session.open` options and profiles are described in `delegate/references/profiles.md`.
   Defaults: `ephemeral` false (conflicts with `resume`), `stream` false, no
   timeout. `timeout` (for example `"2m"`) is a per-turn deadline; `effort` is
   `low`, `medium` or `high`; `binary` selects a local provider executable;
   `cwd` and `request` paths resolve from Due's starting directory. Settings are
   fixed for the open session. Resident `native_args` accept only an audited set
-  (see `profiles`). There are no answer schemas and no trace settings.
+  (see `delegate/references/profiles.md`). There are no answer schemas and no trace settings.
 - `capabilities` is `{multi_turn:true, interrupt:true, interaction_reply:true,
   steer:false, session_read:true, session_stream:<stream>}`. There is no steering
   of a running turn.
@@ -133,7 +132,7 @@ session can start fresh or explicitly resume non-ephemeral history that persiste
 3. `turn.start` returns the Due `turn_id` at once. One turn may run at a time;
    a second `turn.start` while one runs is rejected.
 4. Read items until `turn_finished` for that turn. Its `data` is the normalized
-   result (the same vocabulary as `due run`; see `due skills show contracts`),
+   result (the same vocabulary as `due run`; see `delegate/references/contracts.md`),
    with `run_id` equal to the Due turn ID. A `turn_finished` item can arrive
    before the `turn.start` response, so buffer items by `turn_id`.
 5. After a settled turn, send another `turn.start` on the same handle.
@@ -462,4 +461,4 @@ unconfirmed. A stale interaction reply fails this example closed; a more capable
 client may reconcile an exact known retirement as described above.
 
 Check `result["status"]` and your own evidence before treating the work as done.
-For the result fields see `due skills show contracts`.
+For the result fields see `delegate/references/contracts.md`.

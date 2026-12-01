@@ -48,15 +48,14 @@ plugin setup, updates, and rollback.
 | `due pilot` | Drive a Claude Code or Codex TUI that a person can watch or take over. Needs the `pilot` feature and tmux. See [Pilot](docs/src/driving/pilot.md#pilot). |
 | `due recall` | Search and read past Claude Code and Codex sessions. See [Recall](docs/src/sessions/recall.md#recall). |
 | `due repl` | Use Due's MCP tools in a terminal with a separate installation of mcp-repl. See [REPL](docs/src/mcp/repl.md#repl). |
-| `due mcp` | Give an MCP client multiple live workers, named profiles, follow-ups, session items, and approval handling over stdio. See the [MCP guide](crates/due-cli/embedded-skills/mcp/SKILL.md). |
+| `due mcp` | Give an MCP client multiple live workers, named profiles, follow-ups, session items, and approval handling over stdio. See the [MCP guide](plugin/due/skills/setup/references/mcp.md). |
 | `due rpc` | Control a single resident worker from a custom JSON-RPC stdio client. Needs the `rpc` feature. See the [wire reference](docs/src/mcp/rpc.md). |
-| `due plugin` | Install, inspect, or remove the bundled `due:delegate`, `due:work-loop`, and `due:recall` skills in Claude Code, Codex, or both, with `install`, `status`, and `uninstall`. See the [plugin setup guide](docs/src/install.md#install-the-bundled-plugin). |
+| `due plugin` | Install, inspect, or remove the Agent Skills included in this build in Claude Code, Codex, or both, with `install`, `status`, and `uninstall`. See the [plugin setup guide](docs/src/install.md#install-the-bundled-plugin). |
 
 The default build includes `due run`, `due recall`, and `due mcp`, including
 the `recall_search`, `recall_find`, and `recall_sessions` MCP tools. On Unix it
 also includes `due repl`. Configure an MCP client to launch
-`due mcp --cwd /path/to/workspace`. The delegate skill uses the CLI by default
-and can use a Due MCP server configured by the host operator.
+`due mcp --cwd /path/to/workspace`. The delegate skill uses the host's Due MCP tools when available and the CLI as a fallback.
 
 `due script`, the `due-harness` crate, `examples/harness`,
 `examples/session-harness`, `examples/rpc-languages`, and their docs moved to

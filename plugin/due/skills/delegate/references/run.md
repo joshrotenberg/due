@@ -1,6 +1,5 @@
 ---
-name: run
-description: Scope, execute and independently verify one bounded Claude Code or Codex assignment, with optional native-session resume.
+description: Read when choosing CLI flags, resuming a saved turn or diagnosing a failed run.
 ---
 
 # Run one assignment
@@ -12,10 +11,11 @@ agent's conversation, model or per-turn authorization. Honor the user's provider
 choice and carry existing scope into the prompt without widening it.
 
 For a resident worker with live items, permission replies or several supervised
-turns, discover `mcp` and `rpc` with `due -h` and read their guides when listed.
+turns, see `delegate/references/resident.md` for MCP tools or
+`setup/references/rpc.md` (RPC builds) for the raw protocol.
 The caller owns scheduling, concurrency, verification and authorized follow-ups.
 To decide whether a task suits Due at all, or to combine runs into review,
-fan-out or extraction patterns, read `due skills show use-cases`.
+fan-out or extraction patterns, read `delegate/references/use-cases.md`.
 
 Every Due worker gets `DUE_WORKER_DEPTH` equal to the caller's depth plus one.
 An absent or invalid caller depth counts as zero. By default the first worker
@@ -60,7 +60,7 @@ due run --provider codex --editor --output json > result.json
 After completion, inspect the exit status, `result.status`, `result.error`, and
 the actual artifacts or diff. A successful worker report does not prove changes
 were accepted, a schema was independently validated, or an external effect
-occurred. Read `due skills show contracts` for exact fields and error categories.
+occurred. Read `delegate/references/contracts.md` for exact fields and error categories.
 
 ## Reuse configuration and preview
 
@@ -83,7 +83,7 @@ A request may hold a complete task or partial defaults. Explicit flags replace
 file values; omission inherits them. Native options after `--` replace the whole
 profile list, including permission settings; `--clear-native-args` empties it.
 `--no-ephemeral` overrides profile true. `cwd` and answer-schema paths resolve
-from the caller directory, not the profile directory. Read `due skills show profiles` for fields, path rules and complete Claude/Codex examples.
+from the caller directory, not the profile directory. Read `delegate/references/profiles.md` for fields, path rules and complete Claude/Codex examples.
 
 `--request -` reads a JSON request from stdin and cannot share it with `--stdin`:
 
@@ -114,7 +114,7 @@ Stdout is one final answer/result. Stderr carries diagnostics or live progress;
 `--trace=json` selects JSONL rather than readable progress. `--trace-file` alone
 records JSONL without live stderr progress. Trace files must be new. Detailed
 activity text is opt-in with `--trace-detail`; it can contain task content.
-Read `due skills show observe` for delivery loss, summaries and cancellation.
+Read `delegate/references/observe.md` for delivery loss, summaries and cancellation.
 
 There is no default timeout. A monitored task can omit it; choose a deliberate,
 task-sized `--timeout`, such as `45m`, for a time budget or unmonitored run.
@@ -135,7 +135,8 @@ caller's desired model-answer schema. Use a schema supported by the chosen
 provider. Due parses/snapshots that file but does not independently validate
 constraints, repair answers or retry. Check `structured_output_present`, and
 validate `structured_output` yourself when correctness gates later work.
-`due schema result` exports Due's envelope, not an answer schema. See `contracts`.
+`due schema result` exports Due's envelope, not an answer schema. See
+`delegate/references/contracts.md`.
 
 ## Continue saved native context
 
@@ -191,7 +192,7 @@ Unix sockets without directory limits and local port binding. Creating a
 pathname socket still needs a writable directory. Claude denies writes to Git
 directories. Codex relies on their location
 outside its writable roots. Git directories under the caller's `TMPDIR` are
-writable in Codex edit mode. The caller reviews and commits. Include
+writable in Codex edit mode. Include
 required context in the prompt because the policy suppresses caller settings and
 project instruction files. Codex still loads `~/.codex/AGENTS.md`. Use
 `due run --help` for the conflicting native options and sandbox limits.
@@ -285,9 +286,11 @@ and failure do not roll back edits; preserve results and inspect partial effects
 before an authorized follow-up. Due does not automatically retry.
 
 For launch/PATH, authentication, sandbox, resume and schema problems, read
-`due skills show overview`. A sandbox-only login failure is not proof of expired
+`setup/references/overview.md`. A sandbox-only login failure is not proof of expired
 credentials; check the provider in the normal host context. Interactive login
 belongs to the user. Never copy credentials or change global policy to fix a run.
 
-Use `due run --help` for every option and its examples; `profiles`, `contracts`
-and `observe` hold the corresponding detailed contracts.
+Use `due run --help` for every option and its examples. See
+`delegate/references/profiles.md` for reusable settings,
+`delegate/references/contracts.md` for results and
+`delegate/references/observe.md` for traces.

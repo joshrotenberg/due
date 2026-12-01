@@ -1,59 +1,70 @@
 ---
 name: delegate
-description: Delegate bounded, authorized work (code, documents, research, data) to a separate Claude Code or Codex session through the Due CLI or a configured Due MCP server, and independently verify the result.
+description: Use when delegating one bounded assignment to Claude Code or Codex and checking its result.
+metadata:
+  kind: tool
 ---
 
 # Delegate with Due
 
-Due runs a separate Claude Code or Codex session on a bounded assignment and
-returns its result. Treat the worker as an independent super-subagent. It works
-within the scope you give it, and you review the outcome. The installed
-executable's help and guides document the CLI and its available features.
+State the workspace, inputs, deliverables, permitted changes and stopping
+condition in the prompt. The worker starts with its own conversation and provider
+settings. Carry the user's authorization into the assignment and check the result
+against the requested artifacts.
 
-You own the scope and the acceptance. Honor the provider the user chose; one
-provider is enough, and a fresh session of the same provider can review work it
-did not write. State the workspace, deliverables, constraints and stopping
-condition, and carry the user's existing authorization into the task without
-widening it. Delegation does not grant external actions or recursive delegation.
-Workers use their provider's normal settings by default. The calling session's
-effective permission mode and temporary approvals do not transfer. Leave native
-permission flags unset unless the assignment needs explicit controls. If a
-restriction matters, verify it on the actual worker setup as described in
-`due skills show run`. Check success against the diff, artifacts and tests.
+When the host offers the Due MCP `run` tool, call it for one turn. For example:
 
-Prefer doing the work directly when it is small or depends on this conversation's
-context. Delegate when it can be written as a self-contained assignment.
-
-Use `due run` for ordinary delegation. For resident work or several workers,
-use MCP when the host already exposes tools from a Due MCP server configured
-for the assignment's workspace. Check the server's `spawn` schema for the
-provider or named profile it accepts, and keep the returned run and session
-references for inspection and follow-ups. Confirm that the selected worker
-fits the assignment before starting it. If the host has no suitable Due MCP
-connection, use the CLI. If an MCP request may have started a worker, resolve
-that assignment before starting it again.
-
-For an MCP-enabled build, the installed skills catalog includes the `mcp`
-guide. It explains server setup and the tool lifecycle.
-
-Discover what the installed build offers.
-
-```sh
-due -h                          # Short help: commands available in this build
-due --help                      # Long help: examples and cross-references
-due COMMAND --help              # Options for run, mcp, rpc, skills, ...
-due skills list --output json   # Guides installed with this binary
-due skills show NAME            # One guide; start with: due skills show overview
+```json
+{"provider":"codex","prompt":"Read README.md and summarize the installation steps.","access":"read"}
 ```
 
-Read only the guide the task needs. `due skills show overview` helps choose
-between a one-shot run and a resident session; `due skills show use-cases`
-covers session lifecycle support and patterns such as independent review and
-revision. Commands or guides that do not appear in `due -h` or `due skills` are
-not part of the installed build; do not assume them or invent flags.
+- Choose `claude` or `codex` for `provider`. The provider must be installed and
+  authenticated where Due runs.
+- `read` (default) permits reads and sandboxed commands. `edit` also permits
+  changes in the working directory. `inherit` uses the provider's permissions and
+  inherited environment. Optional `cwd` must resolve inside the server's working
+  directory or to that directory itself.
+- MCP `run` defaults to 30 minutes. For a longer turn, pass `timeout_ms` in
+  milliseconds, up to 14400000 (4 hours). The host may move a long call to the
+  background. Collect its result when it finishes.
+- Read `status`, the answer and any error in the result. A direct run returns no
+  run reference and needs no release. Pass its native `session_id` as `resume` on
+  a later `run` with the same provider and workspace to continue persisted
+  history.
+- For a provider-native answer schema use the CLI fallback with
+  `--schema FILE --output json`. MCP `run` has no schema input. Validate the
+  returned `structured_output` against the requested schema before using it.
 
-For CLI delegation, `due` must be on PATH. The machine running the worker needs
-the selected provider CLI installed and authenticated.
+For read-only multi-turn work, call `run` with `access: read` on each turn and
+pass the previous `session_id` as `resume`. For live items or approval replies,
+call `spawn` with a prompt and provider. It uses the provider's own permission
+defaults, which can mean full access with no approvals. It accepts no access
+mode. Named profiles can override those defaults. A server with named profiles
+offers resident workers only. On that server pass `profile` and `prompt` to `spawn`. Keep its run and session
+references. Call `wait` with the run in `runs`, then `inspect` for the result or
+a pending interaction. An expired wait leaves the worker active. Use `read_items`
+on the session for progress and `respond` with the exact interaction and
+authorized response. After settlement, collect the result, then use `follow_up`
+on the idle session for another turn or `release_session` when finished.
+`release_run` frees a finished run slot while keeping the worker.
 
-For setup, troubleshooting or reporting a Due problem, read the installed
-`overview` guide.
+When the tools are unavailable, run
+`due run --provider codex --access read --cwd . -p 'Summarize README.md' --output json`.
+Select the assignment's provider and access. Use `--resume ID` for a saved
+follow-up. Check the exit code, result status and actual effects even after
+failure or timeout. If an earlier call may have started the work, resolve its
+outcome before retrying.
+
+## References
+
+File paths are relative to the skills root, the plugin's `skills/` directory.
+For a path `PATH`, use `due skills show PATH` in the CLI or `skill://due/PATH`
+over MCP.
+
+- `delegate/references/run.md` covers CLI flags, saved sessions and execution limits.
+- `delegate/references/resident.md` shows where to find an approval token and how to
+  reply for each provider.
+- `delegate/references/profiles.md` covers reusable settings and overrides.
+- `delegate/references/contracts.md` describes structured answers and typed failures.
+- `delegate/references/observe.md` covers progress traces and cancellation.
+- `delegate/references/use-cases.md` compares session lifecycles and assignment types.

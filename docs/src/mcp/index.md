@@ -1,5 +1,11 @@
 # Serving Due over MCP
 
+The server declares the Skills extension (`io.modelcontextprotocol/skills`)
+in both default and named-profile mode. Call `skills/list` to discover the
+enabled skills and their file manifests, then `resources/read` with the
+listed URI. For example, `skill://due/sessions/SKILL.md` returns the same
+bytes as `due skills show sessions`.
+
 ## `due mcp`
 
 `due mcp` serves tools over stdio. Use `due skills show mcp` for client setup
