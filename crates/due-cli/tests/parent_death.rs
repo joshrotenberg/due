@@ -117,7 +117,13 @@ fn stopped(pid: libc::pid_t) -> bool {
 
 #[test]
 fn run_providers_die_with_due() {
-    for provider in ["claude", "codex"] {
+    // A traced run streams the provider's output, a separate spawn path.
+    for (provider, traced) in [
+        ("claude", false),
+        ("claude", true),
+        ("codex", false),
+        ("codex", true),
+    ] {
         let root = tempfile::tempdir().unwrap();
         Children::start(root.path(), |cmd, binary| {
             cmd.args([
@@ -129,6 +135,9 @@ fn run_providers_die_with_due() {
                 "--binary",
             ])
             .arg(binary);
+            if traced {
+                cmd.arg("--trace=json").stderr(Stdio::null());
+            }
         })
         .assert_provider_dies();
     }
@@ -136,14 +145,23 @@ fn run_providers_die_with_due() {
 
 #[cfg(feature = "mcp-stdio")]
 #[test]
-fn resident_codex_dies_with_mcp() {
+fn resident_workers_die_with_mcp() {
+    for provider in ["claude", "codex"] {
+        resident_worker_dies_with_mcp(provider);
+    }
+}
+
+#[cfg(feature = "mcp-stdio")]
+fn resident_worker_dies_with_mcp(provider: &str) {
     use std::io::Write;
 
     let root = tempfile::tempdir().unwrap();
+    let binary_env = match provider {
+        "claude" => "DUE_MCP_CLAUDE_BINARY",
+        _ => "DUE_MCP_CODEX_BINARY",
+    };
     let mut children = Children::start(root.path(), |cmd, binary| {
-        cmd.arg("mcp")
-            .env("DUE_MCP_CODEX_BINARY", binary)
-            .stdin(Stdio::piped());
+        cmd.arg("mcp").env(binary_env, binary).stdin(Stdio::piped());
     });
     // MCP processes the handshake frames in order. Keep stdin open so EOF
     // cannot trigger cooperative shutdown before the test kills the server.
@@ -157,7 +175,7 @@ fn resident_codex_dies_with_mcp() {
         serde_json::json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
         serde_json::json!({
             "jsonrpc": "2.0", "id": 2, "method": "tools/call",
-            "params": {"name": "spawn", "arguments": {"provider": "codex", "prompt": "test"}}
+            "params": {"name": "spawn", "arguments": {"provider": provider, "prompt": "test"}}
         }),
     ] {
         writeln!(input, "{frame}").unwrap();

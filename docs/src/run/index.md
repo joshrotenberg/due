@@ -314,11 +314,9 @@ available process cleanup. Due performs no automatic retries.
 Handled signals during the provider turn produce a cancelled result and exit
 130 after cleanup. Timeouts exit 124.
 
-On Linux, the kernel kills the direct Codex process or an untraced Claude
-process when Due dies, even from SIGKILL. A traced Claude process can survive
-because the wrapper skips the parent-death signal when streaming. macOS has
-no equivalent, so SIGKILL can leave either provider running. On both platforms,
-tools the provider started can outlive it.
+On Linux, the kernel kills the provider process when Due dies, even from
+SIGKILL. macOS has no equivalent, so SIGKILL can leave the provider running
+there. On both platforms, tools the provider started can outlive it.
 
 Prefer Due's cooperative cancellation (`--timeout` or SIGINT/SIGTERM/SIGHUP) to an
 external hard kill; the trace's pid/pgid can help inspect processes after an

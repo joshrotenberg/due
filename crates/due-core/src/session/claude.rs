@@ -103,7 +103,6 @@ impl Backend {
         };
         let mut client = Claude::builder()
             // Spawn on a long-lived runtime thread for the Linux parent-death signal.
-            // claude-wrapper 0.14.13 skips this hook in DuplexSession::spawn.
             .die_with_parent(true)
             .env(crate::environment::WORKER_DEPTH, child_depth.to_string())
             .termination_signal(TerminationSignal::Interrupt)
