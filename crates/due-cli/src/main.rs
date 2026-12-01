@@ -26,7 +26,6 @@ mod trace_summary;
 
 use std::{
     io::{self, Write},
-    path::PathBuf,
     process::ExitCode,
     time::{Duration, Instant},
 };
@@ -65,8 +64,16 @@ async fn main() -> ExitCode {
 
 async fn run_command(mut input: RunCommand) -> ExitCode {
     let mut start = Instant::now();
-    let path = input.result_file.take();
-    let reservation = path.as_deref().map_or(Ok(()), result_file::reserve);
+    let reservation = input
+        .result_file
+        .take()
+        .as_deref()
+        .map(|path| {
+            result_file::Reservation::new(path).map_err(|error| {
+                RunError::invalid(format!("create result file {}: {error}", path.display()))
+            })
+        })
+        .transpose();
     let correlation_id = input.correlation_id.take();
     let invalid_correlation = correlation_id
         .as_deref()
@@ -76,7 +83,7 @@ async fn run_command(mut input: RunCommand) -> ExitCode {
     let editor_json = input.editor && trace_json;
     let mut output = RunOutput {
         format: input.output,
-        path,
+        reservation: None,
         correlation_id: correlation_id.filter(|_| !invalid_correlation),
         trace_json,
     };
@@ -88,15 +95,13 @@ async fn run_command(mut input: RunCommand) -> ExitCode {
         result.duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
         result
     };
-    if let Err(error) = reservation {
-        let path = output.path.take().expect("reservation requires a path");
-        let mut result = reject(RunError::invalid(format!(
-            "create result file {}: {error}",
-            path.display()
-        )));
-        output.format = Output::Json;
-        return finish_output(&output, &mut result, false);
-    }
+    output.reservation = match reservation {
+        Ok(reservation) => reservation,
+        Err(error) => {
+            let mut result = reject(error);
+            return finish_intake(&output, &mut result, editor_json, input.provider);
+        }
+    };
     let mut intake_provider = input.provider;
     let env_source = if input.env.is_empty() {
         "request field env"
@@ -289,21 +294,39 @@ fn shutdown_signal() -> io::Result<impl std::future::Future<Output = ()>> {
 
 struct RunOutput {
     format: Output,
-    path: Option<PathBuf>,
+    reservation: Option<result_file::Reservation>,
     correlation_id: Option<String>,
     trace_json: bool,
 }
 
 fn finish_output(output: &RunOutput, result: &mut RunResult, diagnostics: bool) -> ExitCode {
     result.correlation_id.clone_from(&output.correlation_id);
+    let json = if output.format == Output::Json || output.reservation.is_some() {
+        serde_json::to_vec(result).map(|mut bytes| {
+            bytes.push(b'\n');
+            bytes
+        })
+    } else {
+        Ok(Vec::new())
+    };
     // Publish the file before writing stdout, which may be closed or stalled.
-    let file_error = output.path.as_deref().and_then(|path| {
-        result_file::write(path, result)
+    let file_error = output.reservation.as_ref().and_then(|reservation| {
+        json.as_deref()
+            .map_err(ToString::to_string)
+            .and_then(|bytes| {
+                reservation
+                    .publish(bytes)
+                    .map_err(|error| error.to_string())
+            })
             .err()
-            .map(|error| format!("failed to write result file {}: {error}", path.display()))
+            .map(|error| {
+                format!(
+                    "failed to write result file {}: {error}",
+                    reservation.path().display()
+                )
+            })
     });
-    let stdout = render(output.format, result, diagnostics);
-    if let Some(message) = file_error {
+    if let Some(message) = &file_error {
         let notice = if output.trace_json {
             serde_json::json!({
                 "event": "result_file_error",
@@ -314,6 +337,9 @@ fn finish_output(output: &RunOutput, result: &mut RunResult, diagnostics: bool) 
             format!("due: {message}")
         };
         editor::write_stderr_notice(notice);
+    }
+    let stdout = render(output.format, result, json, diagnostics);
+    if file_error.is_some() {
         return ExitCode::from(1);
     }
     if let Err(error) = stdout {
@@ -372,10 +398,15 @@ fn prepare_prompt(run: &RunArgs, options: &RunOptions) -> Result<String, RunErro
     Ok(prompt)
 }
 
-fn render(output: Output, result: &RunResult, diagnostics: bool) -> io::Result<()> {
+fn render(
+    output: Output,
+    result: &RunResult,
+    json: Result<Vec<u8>, serde_json::Error>,
+    diagnostics: bool,
+) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
     match output {
-        Output::Json => result_file::write_json(&mut stdout, result)?,
+        Output::Json => stdout.write_all(&json?)?,
         Output::Text => {
             if let Some(invocation) = &result.invocation {
                 writeln!(stdout, "cwd: {}", invocation.cwd.display())?;

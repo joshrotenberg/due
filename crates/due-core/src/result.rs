@@ -1,6 +1,9 @@
 //! Outcomes and metadata for native provider turns.
 
-use std::{fmt, io, path::PathBuf};
+use std::{
+    fmt, io,
+    path::{Path, PathBuf},
+};
 
 use serde::{Serialize, Serializer, ser::SerializeStruct};
 
@@ -383,6 +386,7 @@ pub enum DenyFile {
     /// A checked settings file contributed this many deny entries.
     Applied {
         /// Source of the rules.
+        #[serde(serialize_with = "serialize_path_lossy")]
         path: PathBuf,
         /// Number of deny entries in the file.
         count: usize,
@@ -390,6 +394,7 @@ pub enum DenyFile {
     /// Due skipped the file before reading it.
     Skipped {
         /// Settings file that was skipped.
+        #[serde(serialize_with = "serialize_path_lossy")]
         path: PathBuf,
         /// Reason the guard rejected the file.
         reason: DenySkipReason,
@@ -464,8 +469,10 @@ pub struct CloudAuthHint {
 #[non_exhaustive]
 pub struct Invocation {
     /// Executable to launch.
+    #[serde(serialize_with = "serialize_path_lossy")]
     pub binary: PathBuf,
     /// Resolved working directory.
+    #[serde(serialize_with = "serialize_path_lossy")]
     pub cwd: PathBuf,
     /// Arguments passed after the executable name.
     pub args: Vec<String>,
@@ -474,6 +481,10 @@ pub struct Invocation {
     /// Changes relative to the inherited environment, if recorded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub env: Option<InvocationEnv>,
+}
+
+fn serialize_path_lossy<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&path.to_string_lossy())
 }
 
 impl Invocation {
@@ -687,6 +698,34 @@ impl RunResult {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_result_paths_serialize_lossily() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+        let path = PathBuf::from(OsStr::from_bytes(b"/test/\xff"));
+        let mut result = RunResult::new(Provider::Claude);
+        result.invocation = Some(Invocation::new(path.clone(), path.clone(), vec![], 0));
+        result.deny_files = vec![
+            DenyFile::Applied {
+                path: path.clone(),
+                count: 1,
+            },
+            DenyFile::Skipped {
+                path,
+                reason: DenySkipReason::Symlink,
+            },
+        ];
+        let bytes = serde_json::to_vec(&result).unwrap();
+        let encoded: Value = serde_json::from_slice(&bytes).unwrap();
+        for key in ["binary", "cwd"] {
+            assert_eq!(encoded["invocation"][key], "/test/\u{fffd}");
+        }
+        for file in encoded["deny_files"].as_array().unwrap() {
+            assert_eq!(file["path"], "/test/\u{fffd}");
+        }
+    }
 
     #[test]
     fn output_presence_is_computed_without_losing_explicit_null() {

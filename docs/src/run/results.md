@@ -86,10 +86,10 @@ argument syntax errors go to stderr with exit code 2.
 
 With `--result-file PATH`, Due writes the exact JSON document that JSON stdout
 would carry, including the final newline. This also applies to dry runs and
-errors after reservation. A reservation failure exits 2 with an
-`invalid_input` JSON result on stdout only. A failure to publish the file
-leaves stdout delivery in place, reports the failure on stderr, and makes Due
-exit 1. The result keeps the run's own status and error. See
+errors after reservation. A reservation failure is an `invalid_input` intake
+rejection and exits 2 using the selected output format. If the final file
+cannot be published, Due reports the failure on stderr before writing stdout
+and exits 1. The result keeps the run's own status and error. See
 [recovering a result](index.md#recovering-a-result).
 
 If you supply a valid `--correlation-id TEXT`, the JSON result includes

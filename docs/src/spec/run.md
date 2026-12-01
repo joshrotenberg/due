@@ -177,7 +177,7 @@ violations the reported one is otherwise unspecified.
 
 | Stage | Checks | Side effects by the end of the stage |
 | --- | --- | --- |
-| 0. Result file reservation | If requested, the path is created exclusively as an empty file before intake. The parent directory must exist. Failure reports `invalid_input` on JSON stdout only. | The reserved file exists. |
+| 0. Result file reservation | If requested, the path is created exclusively as an empty file before intake. The parent directory must exist. Failure reports `invalid_input` through the normal intake output channels. | The reserved file exists. |
 | 1. Intake | First, the optional correlation ID must contain 1 to 256 UTF-8 bytes with no control characters. Then the request file must be readable, well formed and version 1, with valid `env` names. Provider and prompt are present after merging. A prompt from `--prompt` or the request is not blank. `model` and `resume` are not empty. `resume` conflicts with `ephemeral`. `--resume-check` and `--no-resume-check` each require a resume ID. Merged request `effort`, `access`, `timeout` and `resume_check` parse. `net` and pass-through names require an access mode, and the merged names pass the `net` exclusions. | A request given as `-` has been read from stdin. |
 | 2. Trace setup | `--trace-detail` and `--trace-interval` have a sink. The trace file is created. A creation failure is kind `io`. | The trace file exists. |
 | 3. Native options | The [native argument policy](#native-argument-policy). | None. |

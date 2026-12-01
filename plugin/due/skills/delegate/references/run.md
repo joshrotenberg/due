@@ -79,12 +79,15 @@ due run --request worker.json --stdin --result-file result.json < task.txt || ru
 printf '%s\n' "$run_status" > result.exit
 ```
 
-Use a fresh result path in an existing directory for every attempt. If stdout
-is lost, check the result path before retrying. An absent file means Due stopped
-before reservation and no provider started. An empty file means Due reserved
-the path but has yet to publish a result. Check the trace and `due session`
-before retrying because the provider may already have acted. A nonempty file
-is the authoritative JSON result, even when the stdout format was text.
+Use a fresh result path in an existing directory for every attempt. A
+reservation failure is an intake rejection and follows the selected output
+and trace formats. If stdout is lost, check the result path before retrying.
+After Due stops, an absent file means no provider started if nothing else
+removed or replaced the file. For an empty reservation or a path that may
+have been removed, check the trace and `due session` before retrying because
+the provider may already have acted. A nonempty file at the caller-controlled
+path is the authoritative JSON result, even when the stdout format was text.
+A hard kill during publication can leave a `.due-result-*` temporary file.
 Use `--correlation-id TEXT` to label the result and trace start with the caller's
 assignment identifier.
 

@@ -12,7 +12,7 @@ use interrupt::{INTERRUPT_GRACE, assert_interrupt};
 use serde_json::Value;
 use std::fs;
 use std::io::{BufRead, BufReader};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc;
@@ -1101,24 +1101,44 @@ fn result_file_reservation_failure_stops_before_intake_and_tracing() {
     let existing = fixture.dir.path().join("existing.json");
     fs::write(&existing, b"previous result").unwrap();
     let missing = fixture.dir.path().join("missing/result.json");
-    for (path, format) in [(&existing, "json"), (&missing, "text")] {
-        let output = run(fixture
-            .command_output("success", format)
-            .args([
-                "--request",
-                "missing-request.json",
-                "--trace=json",
-                "--trace-file",
-            ])
+    for (path, format, trace_json) in [
+        (&existing, "json", false),
+        (&existing, "text", true),
+        (&missing, "text", false),
+        (&missing, "json", true),
+    ] {
+        let mut command = fixture.command_output("success", format);
+        if trace_json {
+            command.arg("--trace=json");
+        }
+        let output = run(command
+            .args(["--request", "missing-request.json", "--trace-file"])
             .arg(fixture.trace())
             .arg("--result-file")
             .arg(path));
-        let value = result(&output, 2, "failed");
-        assert_eq!(value["error"]["kind"], "invalid_input");
-        let message = value["error"]["message"].as_str().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        let message = if trace_json {
+            let notices = records(&output.stderr);
+            assert_eq!(notices.len(), 1);
+            let notice = &notices[0];
+            assert_eq!(notice["event"], "run_error");
+            assert_eq!(notice["error_kind"], "invalid_input");
+            assert_eq!(notice["exit_code"], 2);
+            assert!(notice.get("run_id").is_none());
+            notice["message"].as_str().unwrap().to_owned()
+        } else {
+            let stderr = std::str::from_utf8(&output.stderr).unwrap();
+            stderr.strip_prefix("due: ").unwrap().trim_end().to_owned()
+        };
         assert!(message.contains("create result file"));
         assert!(message.contains(path.to_str().unwrap()));
-        assert!(output.stderr.is_empty());
+        if format == "json" {
+            let value = result(&output, 2, "failed");
+            assert_eq!(value["error"]["kind"], "invalid_input");
+            assert_eq!(value["error"]["message"], message);
+        } else {
+            assert!(output.stdout.is_empty());
+        }
         assert!(!fixture.trace().exists());
         assert!(!fixture.dir.path().join("argv").exists());
     }
@@ -1185,9 +1205,14 @@ fn result_file_reservation_is_empty_while_provider_runs_and_survives_closed_stdo
         .command("gated")
         .arg("--result-file")
         .arg(&path)
+        .env("DUE_TRACE_RESULT_PATH", &path)
         .spawn()
         .unwrap();
     wait_ready(&fixture, &mut child);
+    assert_eq!(
+        fs::read(fixture.dir.path().join("result-path-at-start")).unwrap(),
+        b"present\n"
+    );
     let metadata = fs::metadata(&path).unwrap();
     assert_eq!(metadata.len(), 0);
     assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
@@ -1195,6 +1220,7 @@ fn result_file_reservation_is_empty_while_provider_runs_and_survives_closed_stdo
     fs::write(fixture.dir.path().join("release"), b"go").unwrap();
     let output = finish(child);
     assert_eq!(output.status.code(), Some(1));
+    assert_ne!(fs::metadata(&path).unwrap().ino(), metadata.ino());
     let value: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     assert_eq!(value["status"], "succeeded");
     assert_eq!(value["session_id"], "trace-session");
@@ -1229,6 +1255,12 @@ fn result_file_publish_failure_keeps_json_stdout_and_cleans_up() {
             .contains(path.to_str().unwrap())
     );
     assert!(
+        notice["message"]
+            .as_str()
+            .unwrap()
+            .contains("result file was replaced or removed after reservation")
+    );
+    assert!(
         !fs::read_dir(fixture.dir.path())
             .unwrap()
             .flatten()
@@ -1239,6 +1271,31 @@ fn result_file_publish_failure_keeps_json_stdout_and_cleans_up() {
                     .starts_with(".due-result-")
             })
     );
+}
+
+#[test]
+fn result_file_publish_leaves_a_replacement_regular_file_untouched() {
+    let fixture = Fixture::new("codex");
+    let path = fixture.dir.path().join("result.json");
+    let mut child = fixture
+        .command("gated")
+        .arg("--result-file")
+        .arg(&path)
+        .spawn()
+        .unwrap();
+    wait_ready(&fixture, &mut child);
+    let replacement = fixture.dir.path().join("replacement");
+    fs::write(&replacement, b"another process owns this file").unwrap();
+    fs::rename(replacement, &path).unwrap();
+    let replacement_inode = fs::metadata(&path).unwrap().ino();
+    fs::write(fixture.dir.path().join("release"), b"go").unwrap();
+
+    let output = finish(child);
+    result(&output, 1, "succeeded");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("result file was replaced or removed after reservation"));
+    assert_eq!(fs::metadata(&path).unwrap().ino(), replacement_inode);
+    assert_eq!(fs::read(path).unwrap(), b"another process owns this file");
 }
 
 #[test]

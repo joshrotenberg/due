@@ -63,9 +63,10 @@ answer matching its supported JSON Schema constraints. Use both for agent caller
 
 `--result-file PATH` reserves a new file before request intake and atomically
 publishes the exact JSON stdout would carry, even with text output. If
-reservation fails, Due exits 2 with an `invalid_input` envelope on stdout only.
-If publication fails, Due still attempts stdout and reports the file failure
-on stderr. A stdout or final result-file write failure makes Due exit 1,
+reservation fails, Due reports an `invalid_input` intake rejection using the
+selected output and trace formats and exits 2. If publication fails, Due
+reports it on stderr before attempting stdout. A stdout or final result-file
+write failure makes Due exit 1,
 independent of the outcome reported in the envelope.
 
 Save a provider-supported schema as `answer.schema.json`, for example:

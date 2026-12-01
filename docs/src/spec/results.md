@@ -13,7 +13,6 @@ workers](workers.md), with the differences stated there.
 | `--output text`, failure | Nothing. Partial text is never printed. | Provider diagnostics, then `due: MESSAGE`. |
 | `--output text`, dry run | The [text plan](run.md#dry-run). | Warnings. |
 | `--output json` | Exactly one JSON result followed by a newline, for success, for a plan, and for every failure after argument parsing. | Provider diagnostics, then `due: MESSAGE` on failure. |
-| Result file reservation failure | One JSON result with kind `invalid_input`, in either stdout format. | Nothing. |
 
 - When stderr tracing is enabled, in either format, Due MUST suppress native
   diagnostics and normal run error text. See
@@ -21,6 +20,10 @@ workers](workers.md), with the differences stated there.
 - A failure to write stdout makes Due exit 1, whatever the run's own status.
   A broken pipe is not reported on stderr.
 - A closed stderr MUST NOT suppress stdout or change the exit code.
+- A result file reservation failure follows the intake error rules. JSON
+  output includes the `invalid_input` envelope. Text output leaves stdout
+  empty. Stderr carries the diagnostic or the
+  [JSON intake notice](traces.md#notices-outside-the-run-sequence).
 
 ### Result file
 
@@ -28,13 +31,26 @@ After a successful `--result-file` reservation, Due MUST publish the final
 result before writing stdout, including after intake rejection, provider
 failure, timeout, cancellation, or a dry run. The file MUST match the exact
 bytes of JSON stdout for the same result, including its trailing newline.
-Due writes and syncs a temporary file in the target directory, then atomically
-renames it over the reservation. On Unix both files are created with mode
-`0600`. Due cleans up the temporary file on write or rename failure.
+Due serializes the JSON once before writing either destination. It writes
+and syncs a `.due-result-*` temporary file in the target directory. Before
+atomically renaming it, Due checks that the destination is still a regular
+file. On Unix both files are created with mode `0600` and Due also compares
+the destination's device and inode to those of the reservation. This check
+narrows the race with path changes. The path can still change between the
+check and rename.
 
-If publishing fails, Due attempts stdout as usual and reports the failure on
-stderr. Any delivery failure takes precedence over the execution exit code.
-The envelope and the trace's execution status retain the original outcome.
+If publishing fails, Due cleans up the temporary file and reports the
+failure on stderr before attempting stdout. A hard kill during publication
+can leave the temporary file behind. Any delivery failure takes precedence
+over the execution exit code. The envelope and the trace's execution status
+retain the original outcome.
+
+After Due stops, an absent path means no provider started only if nothing
+else removed or replaced the file. If the path is missing during a run or a
+cleanup job may have removed it, check the trace and `due session` before
+retrying. An empty reservation leaves provider activity uncertain. A complete
+result at the expected path is authoritative when the caller controls that
+path. See [recovering a result](../run/index.md#recovering-a-result).
 
 ## Result envelope
 
@@ -71,6 +87,9 @@ SHOULD ignore unknown fields. New optional fields MAY be added within
 
 `invocation.env` repeats the top-level `env` of a plan. Provider diagnostics
 are not part of the JSON result.
+
+Paths in `invocation` and `deny_files` replace invalid UTF-8 with the Unicode
+replacement character when serialized.
 
 Current behavior (non-normative): an intake rejection reports `access:
 "inherit"` and no `env`, because nothing was resolved.
@@ -317,9 +336,9 @@ repository's command-line test suite, with a fixture provider.
 | Codex reports a different thread ID and exits nonzero | `failed`, `provider`, 1, with the exit code | The observed thread ID | Unknown. |
 | Codex reports a failed turn with conflicting thread IDs | `failed`, `protocol`, 1, with the exit code | Partial text | Unknown. |
 | A schema run whose turn failed or was stopped | The failure's own status and kind. `answer_schema_validation` stays `not_performed`. | A partial answer that parses as JSON is kept as `structured_output`. It is not a valid answer. | By the failure's row. |
-| Result file reservation fails | `failed`, `invalid_input`, 2 | The rejection on JSON stdout. An existing path is untouched. | No. This attempt stopped before intake. |
+| Result file reservation fails | `failed`, `invalid_input`, 2 | The intake diagnostic on stderr. JSON output also carries the rejection on stdout. An existing path is untouched. | No. This attempt stopped before intake. |
 | Any outcome, and stdout cannot be written | Exit 1 | The published result file, if requested and written. A trace records execution status in `run_finished`. | By the outcome's row when recoverable. Otherwise the provider may have acted. |
-| Any outcome, and the final result file cannot be written | Exit 1 and a stderr notice | The original result on JSON stdout, if delivered. A trace records execution status in `run_finished`. | By the outcome's row when recoverable. Otherwise the provider may have acted. |
+| Any outcome, and the final result file cannot be written | Exit 1 and a stderr notice before stdout | The original result on JSON stdout, if delivered. A trace records execution status in `run_finished`. | By the outcome's row when recoverable. Otherwise the provider may have acted. |
 | Any outcome, and stderr is closed | The outcome's own exit code. Stdout is unaffected. | Everything | By the outcome's row. |
 
 A retry is always the caller's decision. Due never retries.

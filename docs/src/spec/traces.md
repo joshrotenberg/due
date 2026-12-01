@@ -197,11 +197,11 @@ for at most 1,024 open activities.
 ## Notices outside the run sequence
 
 With `--trace=json`, Due writes standalone notices on stderr as JSON lines
-without `run_id` or `seq`. A result file reservation failure uses stdout only.
+without `run_id` or `seq`.
 
 | Line | When | Fields |
 | --- | --- | --- |
-| `run_error` | The request was rejected or tracing could not start. | `schema_version`, `event`, `timestamp_ms`, `elapsed_ms`, `exit_code`, `error_kind`, `message`, and `provider` when known. |
+| `run_error` | Result file reservation failed, the request was rejected, or tracing could not start. | `schema_version`, `event`, `timestamp_ms`, `elapsed_ms`, `exit_code`, `error_kind`, `message`, and `provider` when known. |
 | `editor_run_error` | The same, or an editor failure, when `--editor` was given. | `event`, `message`. |
 | `prompt_saved` | An edited prompt was kept after an unsuccessful run. | `event`, `path`, `directory`, `message`. |
 | `result_file_error` | Due could not publish a settled result to its reserved path. | `event`, `message`. |

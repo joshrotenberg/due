@@ -23,14 +23,22 @@ the invocation at the limit.
 Use `--result-file PATH` with a fresh path in an existing directory. Due reserves
 the path before resolving the request and publishes one complete JSON result
 when the run settles, regardless of stdout format. If you lose stdout, check
-the path before retrying.
+the path before retrying. A reservation failure is an intake error and follows
+the selected stdout and trace formats.
 
-- **No file.** Due stopped before reserving it, so no provider started.
+These rules apply after Due has stopped and when nothing else removes or
+replaces the file.
+
+- **No file.** Due stopped before reserving the path, so no provider started.
 - **Empty file.** Due reserved it and has yet to publish a result. The provider
   may still be running or may have already acted. Check the trace and
   `due session` before retrying. A failed final write can also leave it empty.
 - **Nonempty file.** This is the authoritative result. Use its status, error
   and session ID to decide what to do next.
+
+If a cleanup job could have removed the file during a run, use the trace and
+`due session` to check whether the provider started. A hard kill during
+publication can leave a `.due-result-*` temporary file in the directory.
 
 Choose a fresh path for each attempt. Use `--correlation-id TEXT` to match a
 result and the start of a trace to your caller's records.

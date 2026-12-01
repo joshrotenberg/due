@@ -3,6 +3,13 @@
 # system/assistant/tool_use/user/tool_result/result stream shapes. Codex follows
 # thread.started/turn.started/item.started/item.completed/turn.completed.
 set -eu
+if [ -n "${DUE_TRACE_RESULT_PATH:-}" ]; then
+    if [ -e "$DUE_TRACE_RESULT_PATH" ]; then
+        printf 'present\n'
+    else
+        printf 'absent\n'
+    fi > "$DUE_TRACE_DIR/result-path-at-start"
+fi
 printf '%s\0' "$@" > "$DUE_TRACE_DIR/argv"
 /bin/cat > "$DUE_TRACE_DIR/stdin"
 printf '%s\n' "$$" > "$DUE_TRACE_DIR/processes"

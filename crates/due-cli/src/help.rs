@@ -431,9 +431,10 @@ FILES:
   --trace-file PATH creates a new JSONL log.
   --result-file PATH reserves a new file. At settlement it atomically
   replaces the empty file with the JSON result, regardless of stdout format.
-  If the file is absent, Due stopped before reserving it. If it is empty,
-  consult the trace and native session before retrying. A nonempty file
-  contains the authoritative result.
+  After Due stops, an absent file means the provider never started if
+  nothing else removed or replaced the file. If the file is empty, consult
+  the trace and native session before retrying. A hard kill during
+  publication can leave a .due-result-* temporary file.
   --editor creates due-prompt.md in a temporary directory.
   Resume checks read the local roots described by `due session --help`.
   With --access, Codex still reads ~/.codex/AGENTS.md.
@@ -447,8 +448,8 @@ OUTPUT AND EXIT CODES:
   3  The resume check blocked the run before the provider started.
      Inspect error.kind and resume_check for the reason.
   After parsing, JSON mode returns an envelope on failure too.
-  A result-file reservation failure returns JSON on stdout only and exits 2.
-  If writing the final file fails, Due still writes stdout and exits 1.
+  A result-file reservation failure is an intake rejection and exits 2.
+  A final file write failure is reported before stdout. Due exits 1.
   CLI syntax errors use stderr and exit 2.
 
 LEARN MORE:
