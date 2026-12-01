@@ -12,6 +12,24 @@ condition in the prompt. The worker starts with its own conversation and provide
 settings. Carry the user's authorization into the assignment and check the result
 against the requested artifacts.
 
+Before `run` or `spawn`, size the assignment and choose effort and a model tier:
+
+| Assignment | Effort | Model tier |
+| --- | --- | --- |
+| Mechanical: rename, summarize a file, run a known command | `low` | fast |
+| Bounded change with a clear spec and tests | `medium` | standard |
+| Ambiguous: unknown cause, design, cross-cutting change | `high` | strongest |
+| Review of another worker's change | `medium` or `high` | another provider when available, else strongest |
+
+Start at the sized tier and raise effort or the tier after a failure, rather
+than starting high. The operator maps tiers to models: one request file per
+tier for `due run --request`, or one entry per tier in a `due mcp --profiles`
+catalog for `spawn`. Without a mapping, set only `effort` (MCP `run` or
+`--effort`) and leave the model to the provider default. `spawn` without a
+catalog uses provider defaults. Record the choice with the assignment so it
+can be compared with `provenance.requested`, `provenance.configured` and
+`provenance.cli` in the result.
+
 When the host offers the Due MCP `run` tool, call it for one turn. For example:
 
 ```json

@@ -34,9 +34,11 @@ relevant tests. Do not change files or delegate. Stop after diagnosis.
 PROMPT
 ```
 
-`--provider codex` uses the same shared options. Omit model/effort to use native
-defaults. `-p TEXT` also reaches the provider through stdin, but exposes the text
-in Due's own argv. Use one of `--stdin`, `--prompt`, or `--editor`.
+`--provider codex` uses the same shared options. Choose `--effort`, and
+`--model` or a per-tier `--request` file, from the sizing step in
+`delegate/SKILL.md`. `-p TEXT` also reaches the provider through stdin, but
+exposes the text in Due's own argv. Use one of `--stdin`, `--prompt`, or
+`--editor`.
 
 On Unix, `--editor` uses `VISUAL`, then `EDITOR`, then `vi`, skipping empty
 or whitespace-only values. Shell arguments are supported. The editor uses
@@ -61,6 +63,11 @@ After completion, inspect the exit status, `result.status`, `result.error`, and
 the actual artifacts or diff. A successful worker report does not prove changes
 were accepted, a schema was independently validated, or an external effect
 occurred. Read `delegate/references/contracts.md` for exact fields and error categories.
+
+To compare a run with its sizing, read `provenance.requested` for the model
+and effort Due asked for (null when omitted), `provenance.configured` for the
+model and effort the provider recorded for the turn, and `provenance.cli` for
+the provider CLI version that ran.
 
 ## Reuse configuration and preview
 
