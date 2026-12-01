@@ -3,7 +3,13 @@
 mod support;
 
 use serde_json::{Value, json};
-use std::{fs, os::unix::fs::symlink, path::Path, process::Command};
+use std::{
+    fs,
+    os::unix::fs::symlink,
+    path::Path,
+    process::Command,
+    time::{Duration, Instant},
+};
 
 fn fixture(directory: &std::path::Path) -> std::path::PathBuf {
     let binary = directory.join("provenance-provider");
@@ -42,7 +48,13 @@ fn provenance_run_merges_requests_and_preserves_reports_and_failures() {
         )
         .unwrap();
         for traced in [false, true] {
-            for prompt in ["reported", "unknown", "fail"] {
+            for prompt in [
+                "reported",
+                "unknown",
+                "no-version",
+                "new-session-unversioned",
+                "fail",
+            ] {
                 let mut command = support::due_command();
                 command
                     .args(["run", "--request"])
@@ -84,6 +96,14 @@ fn provenance_run_merges_requests_and_preserves_reports_and_failures() {
                     json!({"model":null,"effort":null,"source":null})
                 };
                 assert_eq!(value["provenance"]["configured"], configured);
+                let cli = match (provider, prompt) {
+                    ("codex", _) => json!({"version":"0.172.0","source":"codex_version"}),
+                    ("claude", "reported" | "fail") => {
+                        json!({"version":"2.1.332","source":"claude_init"})
+                    }
+                    _ => json!({"version":null,"source":null}),
+                };
+                assert_eq!(value["provenance"]["cli"], cli);
                 assert_eq!(value["session_id"], "native-id");
                 if prompt == "fail" {
                     assert_eq!(value["status"], "failed");
@@ -121,7 +141,8 @@ fn provenance_planned_defaults_pre_spawn_failures_and_rejected_intake() {
             json!({
                 "requested":{"model":null,"effort":null},
                 "reported":{"models":[],"effort":null,"truncated":false},
-                "configured":{"model":null,"effort":null,"source":null}
+                "configured":{"model":null,"effort":null,"source":null},
+                "cli":{"version":null,"source":null}
             })
         );
         command.args(["--model", "alias", "--effort", "medium", "--dry-run"]);
@@ -151,6 +172,115 @@ fn provenance_planned_defaults_pre_spawn_failures_and_rejected_intake() {
 }
 
 #[test]
+fn provenance_codex_probes_once_before_exec_and_ignores_probe_failures() {
+    let directory = tempfile::tempdir().unwrap();
+    let binary = fixture(directory.path());
+    let invocations = directory.path().join("version-invocations");
+    for mode in ["dry", "good", "garbage", "fail", "hang", "short-hang"] {
+        let mut command = support::due_command();
+        command
+            .env("FIXTURE_VERSION_MODE", mode)
+            .args([
+                "run",
+                "--provider",
+                "codex",
+                "--prompt",
+                "reported",
+                "--output",
+                "json",
+            ])
+            .args(["--access", "edit", "--env", "FIXTURE_VERSION_MODE", "--cwd"])
+            .arg(directory.path())
+            .arg("--binary")
+            .arg(&binary);
+        if mode == "dry" {
+            command.arg("--dry-run");
+        } else if mode == "short-hang" {
+            command.args(["--timeout", "2s"]);
+        }
+        let started = Instant::now();
+        let value = result(&mut command, 0);
+        if mode == "dry" {
+            assert_eq!(value["status"], "planned");
+            assert!(!invocations.exists());
+            assert!(
+                !value["invocation"]["args"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("--version"))
+            );
+        } else {
+            assert_eq!(value["status"], "succeeded", "{mode}");
+            assert_eq!(fs::read_to_string(&invocations).unwrap(), "version\nturn\n");
+            fs::remove_file(&invocations).unwrap();
+        }
+        let expected = if mode == "good" {
+            json!({"version":"0.172.0","source":"codex_version"})
+        } else {
+            json!({"version":null,"source":null})
+        };
+        assert_eq!(value["provenance"]["cli"], expected, "{mode}");
+        if matches!(mode, "hang" | "short-hang") {
+            let elapsed = started.elapsed();
+            let (limit, ceiling) = if mode == "hang" {
+                (Duration::from_secs(5), Duration::from_secs(12))
+            } else {
+                (Duration::from_millis(500), Duration::from_secs(4))
+            };
+            assert!((limit..ceiling).contains(&elapsed), "{mode}: {elapsed:?}");
+            assert!(u128::from(value["duration_ms"].as_u64().unwrap()) >= limit.as_millis());
+            let pid = fs::read_to_string(directory.path().join("version-pid"))
+                .unwrap()
+                .parse::<i32>()
+                .unwrap();
+            assert!(pid > 0);
+            assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "probe {pid} survived");
+            assert_eq!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::ESRCH)
+            );
+        }
+    }
+}
+
+#[test]
+fn provenance_codex_discards_a_successful_probe_when_the_turn_cannot_spawn() {
+    for traced in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let binary = fixture(directory.path());
+        let mut command = support::due_command();
+        command
+            .env("FIXTURE_VERSION_MODE", "unlink")
+            .args([
+                "run",
+                "--provider",
+                "codex",
+                "--prompt",
+                "reported",
+                "--output",
+                "json",
+                "--cwd",
+            ])
+            .arg(directory.path())
+            .arg("--binary")
+            .arg(&binary);
+        if traced {
+            command.arg("--trace=json");
+        }
+        let value = result(&mut command, 127);
+        assert_eq!(
+            fs::read_to_string(directory.path().join("version-invocations")).unwrap(),
+            "version\n"
+        );
+        assert!(!binary.exists());
+        assert_eq!(
+            value["provenance"]["cli"],
+            json!({"version":null,"source":null})
+        );
+    }
+}
+
+#[test]
 fn provenance_codex_run_reads_configuration_from_the_rollout_it_wrote() {
     let directory = tempfile::tempdir().unwrap();
     let binary = fixture(directory.path());
@@ -162,6 +292,14 @@ fn provenance_codex_run_reads_configuration_from_the_rollout_it_wrote() {
         let mut command = support::due_command();
         command
             .env("CODEX_HOME", &codex_home)
+            .env(
+                "FIXTURE_CODEX_VERSION",
+                if extra.contains(&"--resume") {
+                    "0.173.0"
+                } else {
+                    "0.172.0"
+                },
+            )
             .args([
                 "run",
                 "--provider",
@@ -192,6 +330,10 @@ fn provenance_codex_run_reads_configuration_from_the_rollout_it_wrote() {
 
         let value = run("reported", &[], traced);
         assert_eq!(
+            value["provenance"]["cli"],
+            json!({"version":"0.172.0","source":"codex_version"})
+        );
+        assert_eq!(
             value["provenance"]["configured"],
             json!({"model":"rollout-model","effort":"xhigh","source":"codex_turn_context"})
         );
@@ -202,6 +344,10 @@ fn provenance_codex_run_reads_configuration_from_the_rollout_it_wrote() {
         // The run's own record is the first after its mark; a later
         // client's record is never attributed to it.
         let value = run("several", &resume, traced);
+        assert_eq!(
+            value["provenance"]["cli"],
+            json!({"version":"0.173.0","source":"codex_version"})
+        );
         assert_eq!(
             value["provenance"]["configured"],
             json!({"model":"resumed-model-1","effort":"low","source":"codex_turn_context"})

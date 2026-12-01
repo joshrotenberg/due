@@ -197,6 +197,29 @@
               "description": "codex_turn_context: the first turn_context record after a persisted one-shot Codex run began in its rollout, read only when Due saw the run's turn start. codex_thread: the resident thread/start, thread/resume or thread/fork response; the effort Due sends counts once Codex accepts the turn/start carrying it. claude_init: Claude's root system init record. Null exactly when model and effort are both null."
             }
           }
+        },
+        "cli": {
+          "description": "Provider CLI version and its source. Always emitted by current results and optional for older v1 results. Both members are null without usable version evidence.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["version", "source"],
+          "properties": {
+            "version": {
+              "type": ["string", "null"],
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[ -~]*[!-~][ -~]*(?![\\s\\S])",
+              "description": "Nonblank version of at most 64 printable ASCII bytes."
+            },
+            "source": {
+              "enum": ["claude_init", "codex_version", "codex_user_agent", null],
+              "description": "claude_init: the root system init record. codex_version: the one-shot executable's --version output. codex_user_agent: the resident app server's initialize response user agent."
+            }
+          },
+          "oneOf": [
+            {"properties": {"version": {"type": "null"}, "source": {"type": "null"}}},
+            {"properties": {"version": {"type": "string"}, "source": {"type": "string"}}}
+          ]
         }
       }
     },

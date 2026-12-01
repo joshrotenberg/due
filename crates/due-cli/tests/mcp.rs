@@ -315,6 +315,7 @@ fn oneshot_peer_with(
         &executable,
         r#"#!/bin/sh
 set -eu
+if [ "${1:-}" = --version ]; then exec /bin/sh "$DUE_MCP_FIXTURE_DIR/native" "$@"; fi
 export DUE_TEST_DIR="$(/usr/bin/mktemp -d "$DUE_MCP_FIXTURE_DIR/run.XXXXXX")"
 if [ -f "$DUE_MCP_FIXTURE_DIR/finish" ]; then export DUE_TEST_MODE=success; fi
 exec /bin/sh "$DUE_MCP_FIXTURE_DIR/native" "$@"

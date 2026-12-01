@@ -18,9 +18,9 @@ installed contracts as JSON Schema without a provider or network.
 Additive result fields may appear within v1. Consumers should ignore unfamiliar
 fields and validate against the producing binary's exported schema. An older
 strict schema can still reject newer fields through `additionalProperties`.
-Current results always emit `provenance`, including `provenance.configured`;
-both are optional in the exported v1 schema so older saved results without them
-remain valid.
+Current results always emit `provenance`, including `provenance.configured` and
+`provenance.cli`. The exported v1 schema makes those fields optional so older
+saved results remain valid.
 
 `due run --request FILE` accepts a complete task or partial profile;
 `--request -` reads the document from stdin. Only `schema_version: 1` must be in
@@ -152,6 +152,14 @@ validate constraints, convert incompatible schemas, repair answers, or retry.
   configuration until a root `init` names another native session. Untraced
   one-shot Codex runs that time out or are cancelled lose their native output,
   so their `configured` members are null.
+- `provenance.cli` holds `{ "version", "source" }`. The version is at most 64
+  printable ASCII bytes. Both members are null without usable evidence.
+  `claude_init` uses `claude_code_version` from the latest root init for the turn.
+  `codex_version` uses a cached `--version` check before the one-shot turn.
+  The probe process gets at most five seconds and at most a quarter of the
+  run timeout when one is set. Dry runs skip the check.
+  `codex_user_agent` uses the resident Codex worker's initialization response
+  user agent when the wrapper exposes it.
 - `usage` holds nullable native counters; cache accounting differs by provider.
   Do not infer missing totals. `cost_usd` is available Claude cost, otherwise null.
 - `duration_ms` includes Due input, setup, execution, and cleanup time.

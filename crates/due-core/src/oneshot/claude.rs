@@ -16,8 +16,8 @@ use serde_json::Value;
 use super::{ActivityKind, ActivityStatus, Context, Progress, RunOptions, access, output};
 use crate::{
     result::{
-        ConfiguredSettings, ErrorKind, PermissionDenial, PermissionDenials, ReportedSettings,
-        RunError, RunResult, Usage,
+        CliProvenance, ConfiguredSettings, ErrorKind, PermissionDenial, PermissionDenials,
+        ReportedSettings, RunError, RunResult, Usage,
     },
     types::{Effort, Provider},
 };
@@ -147,6 +147,7 @@ where
 struct StreamState {
     reported: ReportedSettings,
     configured: ConfiguredSettings,
+    cli: CliProvenance,
     terminal: Option<Value>,
     invalid_terminal: Option<Value>,
     segments: ResultSegments,
@@ -163,7 +164,7 @@ struct StreamState {
 impl StreamState {
     fn observe(&mut self, event: StreamEvent, progress: &Progress) {
         super::provenance::claude_message(&mut self.reported, &event.data);
-        super::provenance::claude_init(&mut self.configured, &event.data);
+        super::provenance::claude_init(&mut self.configured, &mut self.cli, &event.data);
         self.progress = Some(progress.clone());
         let root = event
             .data
@@ -463,6 +464,7 @@ impl StreamState {
         }
         result.provenance.reported.merge(self.reported);
         result.provenance.configured = self.configured;
+        result.provenance.cli = self.cli;
         result
     }
 }
@@ -535,9 +537,10 @@ fn parse_document(document: &Value) -> RunResult {
     let mut invalid_terminal = None;
     let mut reported = ReportedSettings::default();
     let mut configured = ConfiguredSettings::default();
+    let mut cli = CliProvenance::default();
     for record in records {
         super::provenance::claude_message(&mut reported, record);
-        super::provenance::claude_init(&mut configured, record);
+        super::provenance::claude_init(&mut configured, &mut cli, record);
         if record
             .get("parent_tool_use_id")
             .is_some_and(|id| !id.is_null())
@@ -582,6 +585,7 @@ fn parse_document(document: &Value) -> RunResult {
     }
     result.provenance.reported = reported;
     result.provenance.configured = configured;
+    result.provenance.cli = cli;
     result
 }
 

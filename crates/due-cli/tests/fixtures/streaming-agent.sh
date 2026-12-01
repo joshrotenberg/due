@@ -3,6 +3,10 @@
 # system/assistant/tool_use/user/tool_result/result stream shapes. Codex follows
 # thread.started/turn.started/item.started/item.completed/turn.completed.
 set -eu
+if [ "${1:-}" = --version ]; then
+    printf 'codex-cli 0.172.0\n'
+    exit 0
+fi
 if [ -n "${DUE_TRACE_RESULT_PATH:-}" ]; then
     if [ -e "$DUE_TRACE_RESULT_PATH" ]; then
         printf 'present\n'

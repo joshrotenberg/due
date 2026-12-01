@@ -536,6 +536,12 @@ fn provenance_rpc_turn_results_reset_reports_and_match_streamed_items() {
                 json!({"model":"configured","effort":"high","source":"codex_thread"})
             };
             assert_eq!(turn["provenance"]["configured"], configured);
+            let cli = match (provider, prompt) {
+                ("codex", _) => json!({"version":"0.149.0","source":"codex_user_agent"}),
+                ("claude", "unknown") => json!({"version":null,"source":null}),
+                _ => json!({"version":"2.1.332","source":"claude_init"}),
+            };
+            assert_eq!(turn["provenance"]["cli"], cli);
             assert_eq!(turn["session_id"], "native-id");
             assert_eq!(turn["status"], status);
             assert_eq!(client.finished(session, &turn_id), *turn);

@@ -1,6 +1,10 @@
 #!/bin/sh
 # Synthetic provider output only. Payload is emitted one line at a time.
 set -eu
+if [ "${1:-}" = --version ]; then
+    printf 'codex-cli 0.172.0\n'
+    exit 0
+fi
 printf '%s\n' "$$" > "$DUE_BOUNDS_PID"
 last_message=''
 stream=false

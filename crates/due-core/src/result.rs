@@ -107,6 +107,47 @@ pub struct Provenance {
     pub reported: ReportedSettings,
     /// Model and effort the provider recorded as its configuration for the turn.
     pub configured: ConfiguredSettings,
+    /// Version of the provider CLI.
+    pub cli: CliProvenance,
+}
+
+/// Where the provider CLI version was read from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum CliSource {
+    /// Claude's root `system` `init` record.
+    ClaudeInit,
+    /// The one-shot Codex executable's `--version` output.
+    CodexVersion,
+    /// The resident Codex app server's `initialize` response user agent.
+    CodexUserAgent,
+}
+
+/// Provider CLI version evidence. Both fields are empty without a usable version.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct CliProvenance {
+    /// Provider CLI version, at most 64 bytes of printable ASCII.
+    pub version: Option<String>,
+    /// Source of the version.
+    pub source: Option<CliSource>,
+}
+
+impl CliProvenance {
+    pub(crate) fn new(source: CliSource, version: &str) -> Self {
+        if version.len() <= 64
+            && !version.trim().is_empty()
+            && version.bytes().all(|byte| (b' '..=b'~').contains(&byte))
+        {
+            Self {
+                version: Some(version.to_owned()),
+                source: Some(source),
+            }
+        } else {
+            Self::default()
+        }
+    }
 }
 
 /// The longest model or effort name a result retains, in bytes.
