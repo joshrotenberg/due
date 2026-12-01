@@ -11,7 +11,7 @@ publish.workspace = true
 # Enables the separate test driver target for CLI integration fixtures.
 cli-test-fixture = []
 default = ["resident"]
-oneshot = ["dep:claude-wrapper", "dep:codex-wrapper", "dep:due-session", "dep:libc", "dep:rustix", "dep:tempfile", "dep:tokio", "tokio/sync", "dep:toml", "dep:which"]
+oneshot = ["dep:claude-wrapper", "dep:codex-wrapper", "dep:due-session", "dep:libc", "dep:rustix", "dep:tempfile", "dep:tokio", "tokio/sync", "tokio/time", "dep:toml", "dep:which"]
 resident = ["codex-wrapper/app-server", "dep:claude-wrapper", "dep:codex-wrapper", "dep:due-session", "dep:libc", "dep:rustix", "dep:tokio", "tokio/macros", "tokio/sync", "tokio/time", "dep:toml", "dep:uuid", "dep:which"]
 
 [dependencies]

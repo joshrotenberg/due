@@ -10,7 +10,8 @@
 use std::env;
 use std::fmt;
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -91,7 +92,9 @@ pub struct SessionFile {
 /// `2026-11-28T15-57-33`, the time in a Codex file name.
 const CODEX_TIME: &[u8] = b"dddd-dd-ddTdd-dd-dd";
 
-/// The id in a Codex file name: what follows `rollout-<time>-`.
+/// The thread id in a Codex file name: what follows `rollout-<time>-`, up
+/// to a `_`. After `thread/revert`, Codex writes the thread to a new file
+/// named `rollout-<time>-<thread id>_<rollout id>`; the thread id stays.
 fn codex_id(stem: &str) -> Option<&str> {
     let rest = stem.strip_prefix("rollout-")?.as_bytes();
     let time_is_right = rest.len() > CODEX_TIME.len()
@@ -103,8 +106,16 @@ fn codex_id(stem: &str) -> Option<&str> {
                 other => byte == other,
             })
         && rest[CODEX_TIME.len()] == b'-';
+    if !time_is_right {
+        return None;
+    }
     // The time is ASCII, so the id starts on a character boundary.
-    time_is_right.then(|| &stem["rollout-".len() + CODEX_TIME.len() + 1..])
+    let rest = &stem["rollout-".len() + CODEX_TIME.len() + 1..];
+    match rest.split_once('_') {
+        Some((_, "")) => None,
+        Some((thread, _)) => Some(thread),
+        None => Some(rest),
+    }
 }
 
 impl SessionFile {
@@ -142,9 +153,106 @@ impl SessionFile {
         })
     }
 
+    /// The time in a Codex file name, when the file was started. `None`
+    /// for Claude Code.
+    fn started(&self) -> Option<&str> {
+        let name = self.path.file_name()?.to_str()?;
+        (self.provider == Provider::Codex)
+            .then(|| name.get("rollout-".len().."rollout-".len() + CODEX_TIME.len()))
+            .flatten()
+    }
+
+    /// Whether this file, rather than `other` for the same session, is the
+    /// one its provider writes: an active file before an archived one, the
+    /// rollout started later (as after `thread/revert`) before an earlier
+    /// one, and a plain copy before a compressed one. Equal files keep
+    /// `other`.
+    pub fn supersedes(&self, other: &SessionFile) -> bool {
+        fn rank(file: &SessionFile) -> (bool, Option<&str>, bool) {
+            (!file.archived, file.started(), !file.compressed)
+        }
+        rank(self) > rank(other)
+    }
+
     /// When the file was last written. `None` when it cannot be read.
     pub fn written(&self) -> Option<SystemTime> {
         fs::metadata(&self.path).ok()?.modified().ok()
+    }
+
+    /// How many bytes of records the file holds. A compressed file is
+    /// counted after decompression, so the length means the same for both
+    /// copies of one session.
+    /// Returns an error if the file cannot be read.
+    pub fn content_len(&self) -> io::Result<u64> {
+        if self.compressed {
+            io::copy(
+                &mut zstd::Decoder::new(fs::File::open(&self.path)?)?,
+                &mut io::sink(),
+            )
+        } else {
+            Ok(fs::metadata(&self.path)?.len())
+        }
+    }
+
+    /// Gives each line that starts at or after `start` bytes of records,
+    /// first to last and without its line end, until `each` breaks. `start`
+    /// counts bytes as [`content_len`](Self::content_len) does. A line longer
+    /// than `max` bytes is given as its first `max` bytes with `complete`
+    /// false; the rest is read past, never held. One line is held at a time.
+    /// Returns an error if the file cannot be read.
+    pub fn lines_from(
+        &self,
+        start: u64,
+        max: usize,
+        mut each: impl FnMut(&[u8], bool) -> ControlFlow<()>,
+    ) -> io::Result<()> {
+        let source = fs::File::open(&self.path)?;
+        let mut reader: Box<dyn BufRead> = if self.compressed {
+            let mut decoder = BufReader::new(zstd::Decoder::new(source)?);
+            io::copy(&mut (&mut decoder).take(start), &mut io::sink())?;
+            Box::new(decoder)
+        } else {
+            let mut source = source;
+            source.seek(SeekFrom::Start(start))?;
+            Box::new(BufReader::new(source))
+        };
+        let mut give = |line: &[u8], complete: bool| {
+            let line = if complete {
+                line.strip_suffix(b"\r").unwrap_or(line)
+            } else {
+                line
+            };
+            each(line, complete)
+        };
+        let mut line = Vec::new();
+        let mut complete = true;
+        loop {
+            let buffer = reader.fill_buf()?;
+            if buffer.is_empty() {
+                if !line.is_empty() || !complete {
+                    let _ = give(&line, complete);
+                }
+                return Ok(());
+            }
+            let end = buffer.iter().position(|byte| *byte == b'\n');
+            let piece = &buffer[..end.unwrap_or(buffer.len())];
+            let room = max.saturating_sub(line.len());
+            if piece.len() > room {
+                line.extend_from_slice(&piece[..room]);
+                complete = false;
+            } else {
+                line.extend_from_slice(piece);
+            }
+            let used = end.map_or(buffer.len(), |end| end + 1);
+            reader.consume(used);
+            if end.is_some() {
+                if give(&line, complete).is_break() {
+                    return Ok(());
+                }
+                line.clear();
+                complete = true;
+            }
+        }
     }
 }
 
@@ -192,6 +300,14 @@ pub fn all(roots: &Roots) -> Vec<SessionFile> {
     for project in entries(&roots.claude_projects).0 {
         collect(&project, Provider::Claude, &mut found);
     }
+    found.extend(codex(roots));
+    found
+}
+
+/// Every Codex session file under the roots, active then archived, each in
+/// the order of their paths. Claude Code's directories are not read.
+pub fn codex(roots: &Roots) -> Vec<SessionFile> {
+    let mut found = Vec::new();
     for day in codex_days(roots) {
         collect(&day, Provider::Codex, &mut found);
     }
@@ -236,9 +352,10 @@ impl std::error::Error for NoSession {}
 /// The session with this id. A full id wins. Short of that, the start of an
 /// id that only one session has.
 ///
-/// One session can have two files for a moment: Codex writes the compressed
-/// copy before it removes the plain one. The first in the order of [`all`]
-/// is the session's file, which is the plain one.
+/// One session can have several files: Codex writes the compressed copy
+/// before it removes the plain one, and starts a new file for the thread
+/// after `thread/revert`. The file that [supersedes](SessionFile::supersedes)
+/// the others is the session's file.
 /// Returns an error if the ID identifies no session or more than one session.
 pub fn find(roots: &Roots, id: &str) -> Result<SessionFile, NoSession> {
     find_in(all(roots), id)
@@ -268,9 +385,13 @@ fn find_in(
 ) -> Result<SessionFile, NoSession> {
     let mut sessions: Vec<SessionFile> = Vec::new();
     for file in files.into_iter().filter(|file| file.id.starts_with(id)) {
-        let same = |known: &SessionFile| known.provider == file.provider && known.id == file.id;
-        if !sessions.iter().any(same) {
-            sessions.push(file);
+        match sessions
+            .iter_mut()
+            .find(|known| known.provider == file.provider && known.id == file.id)
+        {
+            Some(known) if file.supersedes(known) => *known = file,
+            Some(_) => {}
+            None => sessions.push(file),
         }
     }
     let exact = sessions.iter().filter(|file| file.id == id).count();
@@ -464,6 +585,9 @@ mod tests {
             "/x/rollout-2026-11-28T15-57-33.jsonl",
             "/x/rollout-2026-11-28T15-57-33-.jsonl",
             "/x/rollout-2026-11-28 15-57-33-id.jsonl",
+            // a rollout id with no thread id, or a thread id with no rollout id
+            "/x/rollout-2026-11-28T15-57-33-_01a22497.jsonl",
+            "/x/rollout-2026-11-28T15-57-33-01a22497_.jsonl",
             // Claude Code does not compress
             "/x/projects/-work/f9a6880b-48aa-4aa3-a81b-f6e7f07c8fb1.jsonl.zst",
         ] {
@@ -526,6 +650,125 @@ mod tests {
         let (_dir, roots) = machine();
         let ids: Vec<String> = all(&roots).into_iter().map(|file| file.id).collect();
         assert_eq!(ids, [CLAUDE_ID, CODEX_ID_1, CODEX_ID_2, ARCHIVED_ID]);
+    }
+
+    #[test]
+    fn codex_lists_only_codex_files() {
+        let (_dir, roots) = machine();
+        let ids: Vec<String> = codex(&roots).into_iter().map(|file| file.id).collect();
+        assert_eq!(ids, [CODEX_ID_1, CODEX_ID_2, ARCHIVED_ID]);
+    }
+
+    #[test]
+    fn lines_from_an_offset_read_the_same_in_plain_and_compressed_files() {
+        let dir = TestDir::new();
+        let text = "{\"a\":1}\n{\"b\":2}\r\n{\"c\":3}";
+        let plain = SessionFile::from_path(dir.write(
+            &format!("rollout-2026-11-28T15-57-33-{CODEX_ID_1}.jsonl"),
+            text.as_bytes(),
+        ))
+        .expect("a session file");
+        let compressed = SessionFile::from_path(dir.write(
+            &format!("rollout-2026-11-28T15-57-33-{CODEX_ID_1}.jsonl.zst"),
+            &zstd::encode_all(text.as_bytes(), 3).expect("compressed"),
+        ))
+        .expect("a session file");
+        for file in [&plain, &compressed] {
+            assert_eq!(file.content_len().expect("length"), text.len() as u64);
+            let read = |start| {
+                let mut lines = Vec::new();
+                file.lines_from(start, 64, |line, complete| {
+                    assert!(complete);
+                    lines.push(String::from_utf8_lossy(line).into_owned());
+                    ControlFlow::Continue(())
+                })
+                .expect("read");
+                lines
+            };
+            assert_eq!(read(0), ["{\"a\":1}", "{\"b\":2}", "{\"c\":3}"]);
+            assert_eq!(read(8), ["{\"b\":2}", "{\"c\":3}"]);
+            assert_eq!(read(text.len() as u64), Vec::<String>::new());
+            assert_eq!(read(1000), Vec::<String>::new());
+        }
+        let missing = SessionFile::from_path(
+            dir.path()
+                .join(format!("rollout-2026-11-28T15-57-33-{CODEX_ID_2}.jsonl")),
+        )
+        .expect("a session file name");
+        assert!(missing.content_len().is_err());
+        assert!(
+            missing
+                .lines_from(0, 64, |_, _| ControlFlow::Continue(()))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn lines_over_the_cap_are_cut_and_reading_can_stop() {
+        let dir = TestDir::new();
+        let long = "x".repeat(100_000);
+        let text = format!("short\n{long}\nafter\r\nlast\nunread\n");
+        for (name, bytes) in [
+            (
+                "rollout-2026-11-28T15-57-33-id.jsonl",
+                text.clone().into_bytes(),
+            ),
+            (
+                "rollout-2026-11-28T15-57-33-id.jsonl.zst",
+                zstd::encode_all(text.as_bytes(), 3).expect("compressed"),
+            ),
+        ] {
+            let file = SessionFile::from_path(dir.write(name, &bytes)).expect("a session file");
+            let mut lines = Vec::new();
+            file.lines_from(0, 10, |line, complete| {
+                lines.push((String::from_utf8_lossy(line).into_owned(), complete));
+                if line == b"last" {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .expect("read");
+            assert_eq!(
+                lines,
+                [
+                    ("short".to_owned(), true),
+                    ("x".repeat(10), false),
+                    ("after".to_owned(), true),
+                    ("last".to_owned(), true),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn a_reverted_codex_thread_is_found_by_its_thread_id_in_its_newest_file() {
+        let (dir, roots) = machine();
+        let reverted = format!(
+            ".codex/sessions/2026/11/29/rollout-2026-11-29T09-00-00-{CODEX_ID_1}_019fab57-0000-7000-8000-000000000001.jsonl"
+        );
+        let path = dir.write(&reverted, b"{}\n");
+        let file = SessionFile::from_path(&path).expect("a session file");
+        assert_eq!(file.id, CODEX_ID_1);
+        assert!(!file.archived && !file.compressed);
+        for id in [CODEX_ID_1, "01a22497"] {
+            let found = find(&roots, id).expect("one session");
+            assert_eq!(found.path, path, "{id}: the file Codex writes after revert");
+            assert_eq!(
+                find_active(&roots, Provider::Codex, id)
+                    .expect("one session")
+                    .path,
+                path
+            );
+        }
+        // An archived copy, even a later one, does not supersede the active file.
+        dir.write(
+            &format!(
+                ".codex/archived_sessions/rollout-2026-11-30T09-00-00-{CODEX_ID_1}_019fab57-0000-7000-8000-000000000002.jsonl"
+            ),
+            b"{}\n",
+        );
+        assert_eq!(find(&roots, CODEX_ID_1).expect("one session").path, path);
     }
 
     #[test]

@@ -135,6 +135,11 @@ session can start fresh or explicitly resume non-ephemeral history that persiste
    result (the same vocabulary as `due run`; see `delegate/references/contracts.md`),
    with `run_id` equal to the Due turn ID. A `turn_finished` item can arrive
    before the `turn.start` response, so buffer items by `turn_id`.
+   `provenance.configured` names the model and effort from the Codex thread
+   response (`codex_thread`; the effort Due sends counts once Codex accepts the
+   `turn/start` carrying it) or Claude's root `init` record (`claude_init`,
+   effort null); turns without their own record keep the session's latest one
+   until a root `init` names another native session.
 5. After a settled turn, send another `turn.start` on the same handle.
 6. Call `session.close` and keep reading stdout through its response. When done
    with that child, close stdin, drain stdout through EOF, and await its exit.

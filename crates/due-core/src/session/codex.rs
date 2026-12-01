@@ -377,12 +377,13 @@ impl Backend {
                     {
                         return Err("Codex fork reported unexpected source ancestry".into());
                     }
-                    response
+                    let id = response
                         .pointer("/thread/id")
                         .and_then(Value::as_str)
                         .filter(|id| !id.is_empty())
                         .map(str::to_owned)
-                        .ok_or_else(|| format!("Codex {method} response has no thread ID"))
+                        .ok_or_else(|| format!("Codex {method} response has no thread ID"))?;
+                    Ok((id, crate::provenance::codex_thread(&response)))
                 })
         } else {
             let mut params = ThreadStartParams::new().ephemeral(options.ephemeral);
@@ -413,11 +414,11 @@ impl Backend {
                         &thread.raw,
                         options.cwd.as_deref(),
                     )?;
-                    Ok(thread.id)
+                    Ok((thread.id, crate::provenance::codex_thread(&thread.raw)))
                 })
         };
-        let thread_id = match opened {
-            Ok(id) => id,
+        let (thread_id, configured) = match opened {
+            Ok(opened) => opened,
             Err(error) => {
                 let cleanup = server.shutdown().await;
                 return Err(match cleanup {
@@ -427,6 +428,8 @@ impl Backend {
             }
         };
         sink.native_session(thread_id.clone());
+        // The effort Due sends applies once Codex accepts a turn/start.
+        sink.configured(configured);
         let (commands, receiver) = mpsc::channel(16);
         let sender = commands.clone();
         let effort = options.effort.map(|value| value.as_str().to_owned());
@@ -722,6 +725,7 @@ async fn own(
                         Err(error) => break Some((ErrorKind::Provider, error)),
                     };
                     sink.item("native_response", json!({"provider":"codex", "method":"turn/start", "response":response}), Some(&id));
+                    if let Some(effort) = &effort { sink.accepted_effort(effort); }
                     // The completion notification may precede the start response.
                     let Some(turn) = active.as_mut().filter(|turn| turn.id == id) else { continue; };
                     match serde_json::from_value::<Turn>(response.get("turn").cloned().unwrap_or(Value::Null)) {

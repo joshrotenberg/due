@@ -5,7 +5,7 @@ use codex_wrapper::{
     TerminationSignal, TokenUsage,
 };
 
-use super::{ActivityKind, ActivityStatus, Context, Progress, RunOptions, access, output};
+use super::{ActivityKind, ActivityStatus, Context, Progress, RunOptions, access, output, rollout};
 use crate::{
     result::{ErrorKind, RunError, RunResult, Usage},
     types::Provider,
@@ -126,6 +126,7 @@ where
     if run.dry_run {
         return RunResult::planned(Provider::Codex, context.invocation(command.args(), prompt));
     }
+    let rollout = mark_rollout(run, context).await;
     let mut builder = Codex::builder()
         // Spawn on a long-lived runtime thread for the Linux parent-death signal.
         .die_with_parent(true)
@@ -171,26 +172,105 @@ where
         Ok(client) => client,
         Err(error) => return failure(error, &output_path),
     };
-    if progress.enabled() {
+    let (result, turn_started) = if progress.enabled() {
         let mut state = StreamState::default();
         let outcome = command
             .stream(&client, cancel, |event| state.observe(event, progress))
             .await;
+        let turn_started = state.turn_started;
         // The streaming API discards successful stderr. Failed processes still
         // carry diagnostics in their error; the default buffered path is unchanged.
-        return match outcome {
+        let result = match outcome {
             Ok(()) => state.finish(&output_path, run.resume.as_deref()),
             Err(error) => state.fail(error, &output_path),
         };
-    }
-    match command.execute(&client, cancel).await {
-        Ok(output) => {
-            let mut result = parse(&output.stdout, &output_path, run.resume.as_deref());
-            result.diagnostics = super::output::diagnostic(&output.stderr);
-            result
+        (result, turn_started)
+    } else {
+        match command.execute(&client, cancel).await {
+            Ok(output) => {
+                let mut result = parse(&output.stdout, &output_path, run.resume.as_deref());
+                result.diagnostics = super::output::diagnostic(&output.stderr);
+                (result, turn_started_in(&output.stdout))
+            }
+            Err(error) => {
+                // Cancellation and timeout keep no stdout, so no turn is known.
+                let turn_started = match &error {
+                    Error::CommandFailed { stdout, .. } => turn_started_in(stdout),
+                    _ => false,
+                };
+                (failure(error, &output_path), turn_started)
+            }
         }
-        Err(error) => failure(error, &output_path),
+    };
+    if !turn_started {
+        // A run that failed before its turn, for example on the thread's
+        // writer lock, wrote no turn_context of its own.
+        return result;
     }
+    configure(result, rollout, run.resume.as_deref()).await
+}
+
+/// Native events that exist only once the run's turn has started.
+fn starts_turn(event: &JsonLineEvent) -> bool {
+    matches!(
+        event.event_type.as_str(),
+        "turn.started"
+            | "turn.completed"
+            | "turn.failed"
+            | "item.started"
+            | "item.updated"
+            | "item.completed"
+    )
+}
+
+/// Whether buffered native output shows the run's turn starting.
+fn turn_started_in(stdout: &str) -> bool {
+    stdout
+        .lines()
+        .filter(|line| line.trim_start().starts_with('{'))
+        .filter_map(|line| serde_json::from_str::<JsonLineEvent>(line).ok())
+        .any(|event| starts_turn(&event))
+}
+
+/// Where to find this run's turn_context. A fresh rollout holds only this
+/// run. A resumed one must be found before launch, or none of its records can
+/// be attributed to the run. Ephemeral runs write no rollout.
+async fn mark_rollout(run: &RunOptions, context: &Context) -> Option<rollout::Mark> {
+    if run.ephemeral {
+        return None;
+    }
+    let home = context.codex_home.clone()?;
+    let Some(id) = run.resume.clone() else {
+        return Some(rollout::Mark::fresh(home));
+    };
+    rollout::blocking(rollout::DEADLINE, move || rollout::Mark::resumed(home, &id))
+        .await
+        .flatten()
+}
+
+/// Record the model and effort from the turn_context of the run's turn,
+/// whatever the outcome, once the process has settled. A lookup that misses
+/// its deadline leaves them unknown.
+async fn configure(
+    mut result: RunResult,
+    rollout: Option<rollout::Mark>,
+    requested: Option<&str>,
+) -> RunResult {
+    let Some(mark) = rollout else {
+        return result;
+    };
+    let Some(id) = requested
+        .map(str::to_owned)
+        .or_else(|| result.session_id.clone())
+    else {
+        return result;
+    };
+    if let Some(configured) =
+        rollout::blocking(rollout::DEADLINE, move || mark.configured(&id)).await
+    {
+        result.provenance.configured = configured;
+    }
+    result
 }
 
 #[derive(Default)]
@@ -198,6 +278,8 @@ struct StreamState {
     identity: Identity,
     usage: Option<TokenUsage>,
     completed: bool,
+    // The run's turn started; only then can a rollout record belong to it.
+    turn_started: bool,
     terminal_error: Option<RunError>,
     // Keep only the latest message for a partial failed response, never the
     // event history or tool contents. Successful text comes from the final file.
@@ -268,6 +350,7 @@ impl StreamState {
         {
             progress.session(id);
         }
+        self.turn_started |= starts_turn(&event);
         match event.event_type.as_str() {
             "turn.started" => progress.phase("turn_started"),
             "turn.completed" => {
@@ -703,6 +786,35 @@ mod tests {
                     .iter()
                     .any(|arg| arg == "--output-schema")
             );
+        }
+    }
+
+    #[test]
+    fn only_turn_events_show_that_the_run_started_a_turn() {
+        assert!(!turn_started_in(""));
+        assert!(!turn_started_in(concat!(
+            "{\"type\":\"thread.started\",\"thread_id\":\"t\"}\n",
+            "{\"type\":\"error\",\"message\":\"thread is held by another writer\"}\n",
+            "not json, turn.started\n",
+        )));
+        for event in [
+            "turn.started",
+            "turn.completed",
+            "turn.failed",
+            "item.started",
+            "item.updated",
+            "item.completed",
+        ] {
+            let stdout = format!("{{\"type\":\"thread.started\"}}\n{{\"type\":\"{event}\"}}\n");
+            assert!(turn_started_in(&stdout), "{event}");
+            let mut state = StreamState::default();
+            for line in stdout.lines() {
+                state.observe(
+                    serde_json::from_str(line).unwrap(),
+                    &(Arc::new(()) as Progress),
+                );
+            }
+            assert!(state.turn_started, "{event}");
         }
     }
 

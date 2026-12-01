@@ -26,7 +26,9 @@ pub(crate) use launch::Launch;
 
 use crate::{
     Access,
-    result::{ErrorKind, ReportedSettings, RequestedSettings, RunError, RunResult},
+    result::{
+        ConfiguredSettings, ErrorKind, ReportedSettings, RequestedSettings, RunError, RunResult,
+    },
     types::{Effort, Provider},
 };
 
@@ -141,6 +143,11 @@ pub(crate) struct PendingInteraction {
 struct State {
     provider: Provider,
     requested: RequestedSettings,
+    /// Latest provider configuration for the session, given to turns that
+    /// observe none of their own.
+    configured: ConfiguredSettings,
+    /// Native session the carried configuration belongs to.
+    configured_session: Option<String>,
     native_session_id: Option<String>,
     failure: Option<String>,
     turn: Option<Turn>,
@@ -164,6 +171,8 @@ impl EventSink {
             state: Arc::new(Mutex::new(State {
                 provider,
                 requested: RequestedSettings::default(),
+                configured: ConfiguredSettings::default(),
+                configured_session: None,
                 native_session_id: None,
                 failure: None,
                 turn: None,
@@ -223,8 +232,40 @@ impl EventSink {
     }
 
     pub fn native_session(&self, id: String) {
-        self.state.lock().unwrap().native_session_id = Some(id);
+        let mut state = self.state.lock().unwrap();
+        // Configuration carried from another native session does not apply.
+        if state
+            .configured_session
+            .as_ref()
+            .is_some_and(|owner| owner != &id)
+        {
+            state.configured = ConfiguredSettings::default();
+            state.configured_session = None;
+        }
+        state.native_session_id = Some(id);
+        drop(state);
         self.notify();
+    }
+
+    /// Record provider configuration that applies to the current native
+    /// session's turns.
+    pub fn configured(&self, configured: ConfiguredSettings) {
+        if !configured.is_empty() {
+            let mut state = self.state.lock().unwrap();
+            state.configured_session = state.native_session_id.clone();
+            state.configured = configured;
+        }
+    }
+
+    /// Record the effort of a `turn/start` request Codex accepted. It
+    /// replaces the thread's effort for this and later turns.
+    pub fn accepted_effort(&self, effort: &str) {
+        let model = self.state.lock().unwrap().configured.model.clone();
+        self.configured(ConfiguredSettings::new(
+            crate::result::ConfiguredSource::CodexThread,
+            model.as_deref(),
+            Some(effort),
+        ));
     }
 
     fn claude_provenance(&self, turn_id: &str, event: &Value) {
@@ -288,6 +329,12 @@ impl EventSink {
             result.session_id = state.native_session_id.clone();
         }
         result.provenance.requested = Some(state.requested.clone());
+        if result.provenance.configured.is_empty() {
+            result.provenance.configured = state.configured.clone();
+        } else {
+            state.configured = result.provenance.configured.clone();
+            state.configured_session = result.session_id.clone();
+        }
         if let Some(turn) = state.turn.as_mut().filter(|t| t.result.is_none()) {
             // Preserve observations even on adapter/transport failures. begin()
             // gives every turn a fresh accumulator, including reused sessions.
@@ -918,7 +965,8 @@ mod tests {
             snapshot["result"]["provenance"],
             json!({
                 "requested":{"model":"alias", "effort":"high"},
-                "reported":{"models":["native-first"], "effort":null, "truncated":false}
+                "reported":{"models":["native-first"], "effort":null, "truncated":false},
+                "configured":{"model":null, "effort":null, "source":null}
             })
         );
         let second = sink.begin().unwrap();
@@ -932,6 +980,86 @@ mod tests {
         assert_eq!(
             snapshot["result"]["provenance"]["requested"]["model"],
             "alias"
+        );
+    }
+
+    #[test]
+    fn configured_settings_carry_across_turns_until_a_turn_reports_its_own() {
+        use crate::result::ConfiguredSource;
+        let sink = EventSink::new(Provider::Codex, "session".into(), None);
+        let configured = |turn: &str| {
+            sink.snapshot(turn, 0).unwrap()["result"]["provenance"]["configured"].clone()
+        };
+        // A thread response that names nothing leaves the session unconfigured.
+        sink.configured(crate::provenance::codex_thread(&json!({})));
+        let first = sink.begin().unwrap();
+        sink.finished(RunResult::new(Provider::Codex));
+        assert_eq!(
+            configured(&first),
+            json!({"model":null, "effort":null, "source":null})
+        );
+        sink.native_session("thread".into());
+        sink.configured(crate::provenance::codex_thread(
+            &json!({"model":"gpt-6.2-astra", "reasoningEffort":"medium"}),
+        ));
+        // A turn/start that Codex rejected sent its effort to no turn.
+        let rejected = sink.begin().unwrap();
+        sink.finished(
+            RunResult::new(Provider::Codex).fail(RunError::new(ErrorKind::Provider, "rejected")),
+        );
+        assert_eq!(
+            configured(&rejected),
+            json!({"model":"gpt-6.2-astra", "effort":"medium", "source":"codex_thread"})
+        );
+        let second = sink.begin().unwrap();
+        sink.accepted_effort("high");
+        sink.finished(RunResult::new(Provider::Codex).fail(RunError::protocol("transport lost")));
+        assert_eq!(
+            configured(&second),
+            json!({"model":"gpt-6.2-astra", "effort":"high", "source":"codex_thread"})
+        );
+        // The same thread keeps its configuration.
+        sink.native_session("thread".into());
+        // A turn's own configuration replaces the session's for later turns.
+        let third = sink.begin().unwrap();
+        let mut own = RunResult::new(Provider::Codex);
+        own.provenance.configured =
+            ConfiguredSettings::new(ConfiguredSource::ClaudeInit, Some("turn-model"), None);
+        sink.finished(own);
+        assert_eq!(configured(&third)["model"], "turn-model");
+        let fourth = sink.begin().unwrap();
+        sink.finished(RunResult::new(Provider::Codex));
+        assert_eq!(configured(&fourth)["model"], "turn-model");
+    }
+
+    #[test]
+    fn a_new_native_session_drops_the_carried_configuration() {
+        use crate::result::ConfiguredSource;
+        let sink = EventSink::new(Provider::Claude, "session".into(), None);
+        let configured = |turn: &str| {
+            sink.snapshot(turn, 0).unwrap()["result"]["provenance"]["configured"].clone()
+        };
+        sink.native_session("native-a".into());
+        let first = sink.begin().unwrap();
+        let mut own = RunResult::new(Provider::Claude);
+        own.session_id = Some("native-a".into());
+        own.provenance.configured =
+            ConfiguredSettings::new(ConfiguredSource::ClaudeInit, Some("model-a"), None);
+        sink.finished(own);
+        assert_eq!(configured(&first)["model"], "model-a");
+        // A root init for another native session, without a model.
+        let second = sink.begin().unwrap();
+        sink.native_session("native-b".into());
+        let mut other = RunResult::new(Provider::Claude);
+        other.session_id = Some("native-b".into());
+        sink.finished(other);
+        assert_eq!(
+            configured(&second),
+            json!({"model":null, "effort":null, "source":null})
+        );
+        assert_eq!(
+            sink.snapshot(&second, 0).unwrap()["result"]["session_id"],
+            "native-b"
         );
     }
 

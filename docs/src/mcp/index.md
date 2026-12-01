@@ -69,6 +69,9 @@ handles ordinary timeouts. Due interrupts an active turn when its wall-time
 budget has expired and wall time has advanced more than two seconds beyond
 monotonic elapsed time, as can happen during system sleep. The result arrives
 after provider cleanup.
+Results from `run`, `wait` and `inspect` carry the same `provenance` as
+`due run`, including `provenance.configured`, the model and effort the provider
+recorded as its configuration (see [Results](../run/results.md)).
 A direct `run` returns no run reference and leaves nothing to release. Pass
 its `session_id` as `resume` on a later `run` to continue the conversation.
 For multi-turn work that needs follow-ups, live items, or approvals, use

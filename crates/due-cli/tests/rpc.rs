@@ -473,6 +473,10 @@ fn provenance_survives_resident_interrupt_and_resets_next_turn() {
             turn["provenance"]["requested"],
             json!({"model":"alias","effort":"high"})
         );
+        assert_eq!(
+            turn["provenance"]["configured"],
+            json!({"model":"configured","effort":null,"source":"claude_init"})
+        );
     }
 
     assert_eq!(
@@ -524,6 +528,14 @@ fn provenance_rpc_turn_results_reset_reports_and_match_streamed_items() {
                 turn["provenance"]["reported"],
                 json!({"models":expected,"effort":null,"truncated":false})
             );
+            // Claude's init names the model. Codex's thread response names the
+            // model, and the effort Due sends on turn/start replaces its own.
+            let configured = if provider == "claude" {
+                json!({"model":"configured","effort":null,"source":"claude_init"})
+            } else {
+                json!({"model":"configured","effort":"high","source":"codex_thread"})
+            };
+            assert_eq!(turn["provenance"]["configured"], configured);
             assert_eq!(turn["session_id"], "native-id");
             assert_eq!(turn["status"], status);
             assert_eq!(client.finished(session, &turn_id), *turn);
@@ -539,7 +551,112 @@ fn provenance_rpc_turn_results_reset_reports_and_match_streamed_items() {
                     item["data"]["response"]["model"] == "configured"
                 }
         });
+        if provider == "codex" {
+            // The effort in the result is the one each turn/start carried.
+            assert_eq!(turn_start_efforts(&client), ["high", "high", "high"]);
+        }
 
+        assert_eq!(
+            client.ok("session.close", json!({"session_id":session}))["closed"],
+            true
+        );
+        client.eof();
+    }
+}
+
+/// The effort each turn/start request carried, as the fixture recorded it.
+fn turn_start_efforts(client: &Client) -> Vec<Value> {
+    fs::read_to_string(client.dir.path().join("turn-start-efforts"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn provenance_resident_codex_effort_counts_only_once_codex_accepts_the_turn() {
+    let mut client = provenance_client();
+    let binary = client.dir.path().join("provider");
+    let session = client.ok(
+        "session.open",
+        json!({"provider":"codex", "binary":binary, "effort":"high", "timeout":"5s", "stream":true}),
+    )["session_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let turn = client.start(&session, "reject");
+    let turn = client.finished(&session, &turn);
+    assert_eq!(turn["status"], "failed");
+    // Due sent high, Codex refused the request, and the thread kept medium.
+    assert_eq!(turn_start_efforts(&client), ["high"]);
+    assert_eq!(
+        turn["provenance"]["configured"],
+        json!({"model":"configured","effort":"medium","source":"codex_thread"})
+    );
+    let _ = client.call("session.close", json!({"session_id":session}));
+    client.eof();
+}
+
+#[test]
+fn provenance_resident_claude_reports_each_turns_init_and_drops_another_sessions() {
+    let mut client = provenance_client();
+    let binary = client.dir.path().join("provider");
+    let session = client.ok(
+        "session.open",
+        json!({"provider":"claude", "binary":binary, "timeout":"5s", "stream":true}),
+    )["session_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let claude_init = |model: &str| json!({"model":model,"effort":null,"source":"claude_init"});
+    for (prompt, session_id, configured) in [
+        ("reported", "native-id", claude_init("configured")),
+        ("switch", "native-id", claude_init("switched")),
+        ("reported", "native-id", claude_init("configured")),
+        // Another native session's init names no model: nothing carries over.
+        (
+            "newsession",
+            "other-id",
+            json!({"model":null,"effort":null,"source":null}),
+        ),
+    ] {
+        let turn = client.start(&session, prompt);
+        let turn = client.finished(&session, &turn);
+        assert_eq!(turn["status"], "succeeded", "{prompt}");
+        assert_eq!(turn["session_id"], session_id, "{prompt}");
+        assert_eq!(turn["provenance"]["configured"], configured, "{prompt}");
+    }
+    assert_eq!(
+        client.ok("session.close", json!({"session_id":session}))["closed"],
+        true
+    );
+    client.eof();
+}
+
+#[test]
+fn provenance_resident_codex_without_an_effort_reports_the_thread_effort() {
+    for resume in [false, true] {
+        let mut client = provenance_client();
+        let binary = client.dir.path().join("provider");
+        let mut params =
+            json!({"provider":"codex", "binary":binary, "timeout":"5s", "stream":true});
+        if resume {
+            params["resume"] = json!("native-id");
+        }
+        let session = client.ok("session.open", params)["session_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let turn = client.start(&session, "reported");
+        let turn = client.finished(&session, &turn);
+        assert_eq!(turn["status"], "succeeded");
+        assert_eq!(
+            turn["provenance"]["configured"],
+            json!({"model":"configured","effort":"medium","source":"codex_thread"})
+        );
+        assert_eq!(turn["provenance"]["reported"]["models"], json!([]));
+        // Without a requested effort, turn/start carries none.
+        assert_eq!(turn_start_efforts(&client), [Value::Null]);
         assert_eq!(
             client.ok("session.close", json!({"session_id":session}))["closed"],
             true
