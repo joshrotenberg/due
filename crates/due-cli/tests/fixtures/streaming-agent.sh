@@ -78,6 +78,8 @@ case "$DUE_TRACE_MODE" in
                 fi
                 i=$((i + 1))
             done
+        else
+            trap 'printf "SIGINT\n" > "$DUE_TRACE_DIR/interrupt"; /bin/kill "$descendant" 2>/dev/null || :; wait "$descendant" 2>/dev/null || :; exit 0' INT
         fi
         /bin/sleep 30 &
         descendant=$!

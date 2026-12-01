@@ -33,6 +33,32 @@ use schema::Schema;
 
 type Progress = Arc<dyn RunObserver>;
 
+#[cfg(feature = "cli-test-fixture")]
+static TEST_STOP_GRACE: std::sync::Mutex<Option<Duration>> = std::sync::Mutex::new(None);
+
+/// Override the one-shot stop grace for this fixture process.
+#[cfg(feature = "cli-test-fixture")]
+pub fn set_test_stop_grace(grace: Duration) {
+    *TEST_STOP_GRACE.lock().expect("test stop grace lock") = Some(grace);
+}
+
+/// Grace period between interrupting a one-shot provider and forcing it to stop.
+pub fn stop_grace() -> Duration {
+    #[cfg(feature = "cli-test-fixture")]
+    {
+        if let Some(grace) = *TEST_STOP_GRACE.lock().expect("test stop grace lock") {
+            return grace;
+        }
+        if let Some(ms) = std::env::var("DUE_TEST_STOP_GRACE_MS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+        {
+            return Duration::from_millis(ms);
+        }
+    }
+    Duration::from_secs(2)
+}
+
 /// Options for a single native provider invocation.
 #[derive(Debug, Clone)]
 #[non_exhaustive]

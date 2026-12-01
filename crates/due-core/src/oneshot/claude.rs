@@ -3,7 +3,6 @@ use std::{
     future::Future,
     io::ErrorKind as IoErrorKind,
     sync::Arc,
-    time::Duration,
 };
 
 use claude_wrapper::streaming::{
@@ -89,7 +88,7 @@ where
         // Let the native CLI stop tool processes in their own groups before
         // the wrapper forces the remaining owned group to stop.
         .termination_signal(TerminationSignal::Interrupt)
-        .kill_grace(Duration::from_secs(2));
+        .kill_grace(super::stop_grace());
     if let Some(vars) = &context.filtered_vars {
         builder = builder.clear_env().envs(vars);
     } else {

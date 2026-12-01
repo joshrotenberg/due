@@ -1,4 +1,4 @@
-use std::{future::Future, io::ErrorKind as IoErrorKind, path::Path, sync::Arc, time::Duration};
+use std::{future::Future, io::ErrorKind as IoErrorKind, path::Path, sync::Arc};
 
 use codex_wrapper::{
     Codex, CodexCommand, Error, ExecCommand, ExecResumeCommand, JsonLineEvent, QueryResult,
@@ -135,7 +135,7 @@ where
         // The CLI owns tool groups that a forced provider-group kill cannot
         // reach. Give its interrupt handler a bounded chance to clean them up.
         .termination_signal(TerminationSignal::Interrupt)
-        .termination_grace(Duration::from_secs(2));
+        .termination_grace(super::stop_grace());
     if let Some(vars) = &context.filtered_vars {
         builder = builder.clear_env().envs(vars);
     } else {
