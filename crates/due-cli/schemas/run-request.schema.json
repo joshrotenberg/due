@@ -45,6 +45,11 @@
       "default": false,
       "description": "Allow sandboxed command networking, subject to provider limits. Requires read or edit access after merging. --net turns it on, and only the request can turn it off."
     },
+    "env_mode": {
+      "type": "string",
+      "enum": ["filter", "allowlist"],
+      "description": "Worker environment policy. Omitting this field means filter when an access mode is set. An explicit value requires read or edit access after merging. --env-mode overrides this field."
+    },
     "env": {
       "type": "array",
       "items": {

@@ -9,6 +9,7 @@ use crate::{
     Access, Provider,
     environment::{CLAUDE_EFFORT, WORKER_DEPTH, calling_session, platform_name},
     result::{CloudAuthHint, InvocationEnv, RunError},
+    types::EnvMode,
 };
 
 pub(crate) const CLAUDE_PERMISSION_MODE: &str = "dontAsk";
@@ -109,6 +110,7 @@ fn url_has_password(value: &str) -> bool {
             return false;
         }
         let authority = value[index + delimiter.len()..]
+            .trim_start_matches(['/', '\\'])
             .split(|ch: char| {
                 ch.is_whitespace() || matches!(ch, '/' | '?' | '#' | '"' | '\'' | '<' | '>')
             })
@@ -179,9 +181,10 @@ pub(super) fn validate_net_env_names(names: &[String]) -> Result<(), RunError> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum EnvMode {
-    Run,
-    RunWithNet,
+pub(super) enum ChildEnvMode {
+    Run(EnvMode),
+    #[cfg(feature = "oneshot")]
+    RunWithNet(EnvMode),
     Pilot,
 }
 
@@ -200,10 +203,16 @@ pub(super) fn child_env(
     provider: Provider,
     parent: impl IntoIterator<Item = (OsString, OsString)>,
     names: &[String],
-    mode: EnvMode,
+    launch: ChildEnvMode,
     child_depth: u64,
 ) -> ChildEnv {
-    let interactive = mode == EnvMode::Pilot;
+    let interactive = launch == ChildEnvMode::Pilot;
+    let (mode, net) = match launch {
+        ChildEnvMode::Run(mode) => (mode, false),
+        #[cfg(feature = "oneshot")]
+        ChildEnvMode::RunWithNet(mode) => (mode, true),
+        ChildEnvMode::Pilot => (EnvMode::Filter, false),
+    };
     let mut changes = InvocationEnv::default();
     changes
         .set
@@ -246,8 +255,8 @@ pub(super) fn child_env(
             || ((provider == Provider::Claude || interactive)
                 && CLAUDE_MODEL_ENV.contains(&name.as_ref()))
             || (interactive && TMUX_ENV.contains(&name.as_ref()))
-            || (mode == EnvMode::RunWithNet && caller_service(&name))
-            || (!requested && filtered(provider, &name, &value))
+            || (net && caller_service(&name))
+            || (!requested && filtered(provider, &name, &value, mode))
         {
             changes.removed.push(key);
             continue;
@@ -278,11 +287,76 @@ pub(super) fn child_env(
     ChildEnv { vars, changes }
 }
 
-fn filtered(provider: Provider, name: &str, value: &str) -> bool {
+fn filtered(provider: Provider, name: &str, value: &str, mode: EnvMode) -> bool {
     if let Some(owner) = provider_env(name) {
-        return owner != provider;
+        return owner != provider || (mode == EnvMode::Allowlist && url_has_password(value));
     }
-    secret_name(name) || url_has_password(value) || redact_str(value) != value
+    let remove_name = match mode {
+        EnvMode::Filter => secret_name(name),
+        EnvMode::Allowlist => !allowlisted(provider, name),
+    };
+    remove_name || url_has_password(value) || redact_str(value) != value
+}
+
+fn allowlisted(provider: Provider, name: &str) -> bool {
+    const BASELINE: &[&str] = &[
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "TMPDIR",
+        "TZ",
+        "LANG",
+        "LANGUAGE",
+        "LC_ALL",
+        "LC_CTYPE",
+        "LC_COLLATE",
+        "LC_MESSAGES",
+        "LC_MONETARY",
+        "LC_NUMERIC",
+        "LC_TIME",
+        "LC_ADDRESS",
+        "LC_IDENTIFICATION",
+        "LC_MEASUREMENT",
+        "LC_NAME",
+        "LC_PAPER",
+        "LC_TELEPHONE",
+        "TERM",
+        "COLORTERM",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_RUNTIME_DIR",
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "NODE_EXTRA_CA_CERTS",
+    ];
+    BASELINE.contains(&name)
+        || match provider {
+            Provider::Claude => {
+                matches!(
+                    name,
+                    "CLAUDE_CONFIG_DIR"
+                        | "AWS_REGION"
+                        | "AWS_DEFAULT_REGION"
+                        | "AWS_PROFILE"
+                        | "AWS_CONFIG_FILE"
+                        | "CLOUD_ML_REGION"
+                        | "ANTHROPIC_VERTEX_PROJECT_ID"
+                ) || CLOUD_AUTH.iter().any(|(switch, _)| *switch == name)
+            }
+            Provider::Codex => matches!(name, "CODEX_HOME" | "CODEX_CA_CERTIFICATE"),
+        }
 }
 
 pub(super) fn claude_directory_pattern(path: &str) -> Result<String, RunError> {
@@ -760,7 +834,7 @@ fn pilot_env(
 ) -> ChildEnv {
     let parent: Vec<_> = parent.into_iter().collect();
     let depth = WorkerDepth::from_parent(&parent);
-    child_env(provider, parent, names, EnvMode::Pilot, depth.child())
+    child_env(provider, parent, names, ChildEnvMode::Pilot, depth.child())
 }
 
 /// Environment and names-only policy report for a new TUI with explicit pass-through names.

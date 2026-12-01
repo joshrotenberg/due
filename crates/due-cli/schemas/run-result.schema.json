@@ -344,6 +344,11 @@
       "additionalProperties": false,
       "required": ["set", "removed"],
       "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["filter", "allowlist"],
+          "description": "Worker environment policy for a one-shot run under an access mode."
+        },
         "set": {
           "type": "object",
           "additionalProperties": { "type": "string" }

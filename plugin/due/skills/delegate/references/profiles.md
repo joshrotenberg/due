@@ -34,6 +34,7 @@ flag or parameter would have replaced the field.
 | `effort` | `low`, `medium`, `high`, or null |
 | `access` | `read` or `edit` for `due run`. Resident sessions reject this field |
 | `net` | Boolean for `due run`, default false. True requires a merged access mode |
+| `env_mode` | `filter` (default) or `allowlist`, for `due run` only. An explicit value requires a merged access mode |
 | `env` | Array of caller variable names to pass through with a merged access mode |
 | `cwd` | Directory string or null |
 | `timeout` | Positive duration such as `30s` or `5m`, or null for no deadline |
@@ -82,6 +83,10 @@ list when you change one entry.
 
 `--net` sets `net` to true for a one-shot run. `--no-net` sets it to false.
 The two flags conflict. Resident sessions reject `net: true`.
+
+`--env-mode` overrides the profile's environment policy. Use `filter` to
+select the default policy for a run with access. Resident sessions reject
+`env_mode` in profiles.
 
 Repeated `--env NAME` flags replace the entire profile `env` list. Use
 `--no-env` to clear it for one run. The two options conflict. With neither

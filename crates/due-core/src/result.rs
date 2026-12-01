@@ -7,7 +7,7 @@ use std::{
 
 use serde::{Serialize, Serializer, ser::SerializeStruct};
 
-use crate::types::{Access, Effort, Provider};
+use crate::types::{Access, Effort, EnvMode, Provider};
 
 /// Completion status of a turn or dry run.
 #[derive(Debug, Clone, Serialize)]
@@ -480,6 +480,9 @@ impl fmt::Display for DenySkipReason {
 #[derive(Debug, Clone, Default, Serialize)]
 #[non_exhaustive]
 pub struct InvocationEnv {
+    /// Policy used for a one-shot run under an access mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<EnvMode>,
     /// Variables set for the child and their values.
     pub set: std::collections::BTreeMap<String, String>,
     /// Variables removed from the child's environment.

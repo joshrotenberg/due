@@ -20,6 +20,7 @@ line.
 | Effort | `--effort low\|medium\|high` | `effort` | string or null | provider default |
 | Access | `--access read\|edit` | `access` | string | none (inherit) |
 | Network | `--net`, `--no-net` | `net` | boolean | `false` |
+| Environment policy | `--env-mode filter\|allowlist` | `env_mode` | string | `filter` with access |
 | Pass-through names | `--env NAME` (repeatable), `--no-env` | `env` | array of strings | empty |
 | Working directory | `-C`, `--cwd DIR` | `cwd` | string or null | caller directory |
 | Deadline | `--timeout DURATION` | `timeout` | string or null | none |
@@ -78,8 +79,8 @@ JSON object with these properties:
 - `schema_version` is required and MUST equal `1`.
 - Unknown keys, duplicate keys, wrong JSON types and trailing content MUST be
   rejected.
-- `provider`, `prompt`, `access` and `resume_check` may be omitted but MUST NOT
-  be `null`.
+- `provider`, `prompt`, `access`, `env_mode` and `resume_check` may be
+  omitted but MUST NOT be `null`.
 - `model`, `effort`, `cwd`, `timeout`, `schema` and `resume` may be `null`,
   which means the same as omitting them.
 - `net` and `ephemeral` are booleans. `env` and `native_args` are arrays of
@@ -91,8 +92,8 @@ JSON object with these properties:
   such as `SSH_AUTH_SOCK` is therefore accepted when `--env` replaces the
   list.
 
-The string fields `provider`, `effort`, `access`, `timeout` and `resume_check` are not
-interpreted when the command line overrides them. For example an unknown
+The string fields `provider`, `effort`, `access`, `env_mode`, `timeout` and
+`resume_check` are interpreted only when they supply the merged value. An unknown
 `provider` or `access` value in the file is accepted when `--provider` or
 `--access` is given. A request file is also called a profile when it omits
 the prompt.
@@ -102,11 +103,9 @@ working directory, not from the directory of the file.
 
 `due schema request` MUST print a JSON Schema for this document.
 
-Current behavior (non-normative): the printed schema restricts `access` to
-`read` or `edit`, while the reader accepts any string there and interprets it
-only when the command line gives no `--access`. A document can therefore pass
-`due run` and fail schema validation. The schema does not express the other
-merge-time rules either.
+The printed schema specifies allowed values for `access` and `env_mode`.
+Overriding an unknown string in either field can produce a valid merged run
+even when the original document fails schema validation.
 
 ## Resolution and precedence
 
@@ -119,6 +118,7 @@ After parsing, each field is resolved once. Rows apply top to bottom.
 | Model, resume, cwd, schema | The flag, else the request value. |
 | Effort, access, timeout | The flag, else the request value parsed with the same grammar as the flag. |
 | Net | True with `--net`. False with `--no-net`. Otherwise request `net`. The two flags conflict. |
+| Environment policy | `--env-mode`, else request `env_mode`, else `filter` with an access mode. An explicit value requires a merged access mode. |
 | Pass-through names | Empty with `--no-env`. The `--env` list when at least one is given. Otherwise request `env`. Lists are not merged, and the two flags conflict. |
 | Ephemeral | True with `--ephemeral`. False with `--no-ephemeral`. Otherwise request `ephemeral`. |
 | Native arguments | Empty with `--clear-native-args`. The tokens after `--` when at least one is given. Otherwise request `native_args`. A bare `--` inherits. |
@@ -178,7 +178,7 @@ violations the reported one is otherwise unspecified.
 | Stage | Checks | Side effects by the end of the stage |
 | --- | --- | --- |
 | 0. Result file reservation | If requested, the path is created exclusively as an empty file before intake. The parent directory must exist. Failure reports `invalid_input` through the normal intake output channels. | The reserved file exists. |
-| 1. Intake | First, the optional correlation ID must contain 1 to 256 UTF-8 bytes with no control characters. Then the request file must be readable, well formed and version 1, with valid `env` names. Provider and prompt are present after merging. A prompt from `--prompt` or the request is not blank. `model` and `resume` are not empty. `resume` conflicts with `ephemeral`. `--resume-check` and `--no-resume-check` each require a resume ID. Merged request `effort`, `access`, `timeout` and `resume_check` parse. `net` and pass-through names require an access mode, and the merged names pass the `net` exclusions. | A request given as `-` has been read from stdin. |
+| 1. Intake | First, the optional correlation ID must contain 1 to 256 UTF-8 bytes with no control characters. Then the request file must be readable, well formed and version 1, with valid `env` names. Provider and prompt are present after merging. A prompt from `--prompt` or the request is not blank. `model` and `resume` are not empty. `resume` conflicts with `ephemeral`. `--resume-check` and `--no-resume-check` each require a resume ID. Merged request `effort`, `access`, `env_mode`, `timeout` and `resume_check` parse. `net`, an explicit `env_mode`, and pass-through names require an access mode, and the merged names pass the `net` exclusions. | A request given as `-` has been read from stdin. |
 | 2. Trace setup | `--trace-detail` and `--trace-interval` have a sink. The trace file is created. A creation failure is kind `io`. | The trace file exists. |
 | 3. Native options | The [native argument policy](#native-argument-policy). | None. |
 | 4. Prompt | With `--stdin`, stdin is read to its end. With `--editor`, the editor runs after a full plan of stages 3, 5, 6 and 7 with a placeholder prompt. The prompt is not blank. | Stdin has been consumed, or the editor has run. |

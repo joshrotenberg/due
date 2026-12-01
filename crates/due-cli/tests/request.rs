@@ -1056,7 +1056,7 @@ fn access_is_validated_after_overlay_and_reported_in_the_plan() {
             let value = result(&output, 0, "planned");
             assert_eq!(
                 value["invocation"]["env"],
-                json!({"set":{"DUE_WORKER_DEPTH":"1"}, "removed":["CODEX_THREAD_ID"]})
+                json!({"mode":"filter", "set":{"DUE_WORKER_DEPTH":"1"}, "removed":["CODEX_THREAD_ID"]})
             );
             assert!(!value.to_string().contains("private-marker"));
             assert!(
@@ -1362,6 +1362,155 @@ fn net_request_boolean_overlays_and_requires_access_before_launch() {
             .contains("expected a boolean")
     );
     assert!(!fixture.was_spawned());
+}
+
+#[test]
+fn env_mode_overlays_the_profile_and_reports_the_selected_policy() {
+    let fixture = Fixture::new("codex");
+    for (profile_mode, cli_mode, expected) in [
+        (None, None, "filter"),
+        (Some("allowlist"), None, "allowlist"),
+        (Some("allowlist"), Some("filter"), "filter"),
+        (Some("filter"), Some("allowlist"), "allowlist"),
+        (Some("unrecognized"), Some("allowlist"), "allowlist"),
+    ] {
+        let mut profile = json!({
+            "schema_version": 1, "provider": "codex", "prompt": "test",
+            "env": ["PASSED_SETTING"],
+        });
+        if let Some(mode) = profile_mode {
+            profile["env_mode"] = json!(mode);
+        }
+        let mut command = fixture.command("success");
+        command
+            .arg("--request")
+            .arg(fixture.request(&profile))
+            .args(["--access", "read", "--dry-run", "--output", "json"])
+            .env("CUSTOM_SETTING", "fixture-custom-value")
+            .env("PASSED_SETTING", "fixture-passed-value");
+        if let Some(mode) = cli_mode {
+            command.args(["--env-mode", mode]);
+        }
+        let plan = result(&run(&mut command), 0, "planned");
+        assert_eq!(plan["invocation"]["env"], plan["env"]);
+        assert_eq!(plan["env"]["mode"], expected);
+        assert_eq!(plan["env"]["passed"], json!(["PASSED_SETTING"]));
+        let removed = plan["env"]["removed"].as_array().unwrap();
+        assert_eq!(
+            removed.contains(&json!("CUSTOM_SETTING")),
+            expected == "allowlist"
+        );
+        assert!(!removed.contains(&json!("PATH")));
+        assert!(!plan.to_string().contains("fixture-custom-value"));
+        assert!(!plan.to_string().contains("fixture-passed-value"));
+        assert!(!fixture.was_spawned());
+    }
+}
+
+#[test]
+fn allowlist_filters_the_launched_provider_environment() {
+    for provider in ["claude", "codex"] {
+        let fixture = Fixture::new(provider);
+        let mut command = fixture.command("capture_environment");
+        command
+            .args([
+                "--provider",
+                provider,
+                "-p",
+                "test",
+                "--access",
+                "read",
+                "--env-mode",
+                "allowlist",
+                "--env",
+                "PASSED_SETTING",
+                "--output",
+                "json",
+            ])
+            .env("CUSTOM_SETTING", "ordinary")
+            .env("PASSED_SETTING", "explicit")
+            .env("LC_NUMERIC", "C");
+        for name in ["DUE_TEST_DIR", "DUE_TEST_MODE", "DUE_TEST_PROVIDER"] {
+            command.args(["--env", name]);
+        }
+        let executed = result(&run(&mut command), 0, "succeeded");
+        assert_eq!(executed["env"]["mode"], "allowlist");
+
+        let names = String::from_utf8(fixture.capture("variable-names")).unwrap();
+        let has = |name| names.lines().any(|entry| entry == name);
+        assert!(
+            !has("CUSTOM_SETTING"),
+            "{provider} received an unlisted name"
+        );
+        assert!(has("LC_NUMERIC"), "{provider} lost an allowlisted name");
+        assert!(has("PASSED_SETTING"), "{provider} lost an explicit name");
+    }
+}
+
+#[test]
+fn env_mode_requires_access_even_when_filter_is_explicit() {
+    let fixture = Fixture::new("codex");
+    for mode in ["filter", "allowlist"] {
+        for (cli, source) in [
+            (true, "--env-mode on the command line"),
+            (false, "request field env_mode"),
+        ] {
+            let mut profile = json!({"schema_version": 1, "provider": "codex", "prompt": "test"});
+            if !cli {
+                profile["env_mode"] = json!(mode);
+            }
+            let mut command = fixture.command("success");
+            command
+                .arg("--request")
+                .arg(fixture.request(&profile))
+                .args(["--output", "json", "--trace-file", "refused-env-mode.jsonl"]);
+            if cli {
+                command.args(["--env-mode", mode]);
+            }
+            let failure = result(&run(&mut command), 2, "failed");
+            assert_eq!(failure["error"]["kind"], "invalid_input");
+            let message = failure["error"]["message"].as_str().unwrap();
+            assert!(message.starts_with(source));
+            assert!(message.contains("requires --access or the request's access field"));
+            assert!(!fixture.root.path().join("refused-env-mode.jsonl").exists());
+            assert!(!fixture.was_spawned());
+        }
+    }
+}
+
+#[test]
+fn request_env_mode_rejects_invalid_values_and_null() {
+    let fixture = Fixture::new("codex");
+    for (mode, flags, reason) in [
+        (json!("unrecognized"), &[][..], "invalid request env_mode"),
+        (
+            Value::Null,
+            &["--env-mode", "filter"][..],
+            "expected a string",
+        ),
+    ] {
+        let profile = fixture.request(&json!({
+            "schema_version": 1, "provider": "codex", "prompt": "test",
+            "access": "read", "env_mode": mode,
+        }));
+        let failure = result(
+            &run(fixture
+                .command("success")
+                .arg("--request")
+                .arg(profile)
+                .args(["--dry-run", "--output", "json"])
+                .args(flags)),
+            2,
+            "failed",
+        );
+        assert!(
+            failure["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(reason)
+        );
+        assert!(!fixture.was_spawned());
+    }
 }
 
 #[test]
