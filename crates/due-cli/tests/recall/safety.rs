@@ -239,7 +239,14 @@ async fn a_search_matching_inside_a_key_returns_it_redacted_through_both_doors()
         );
     }
     let raw = cli(&f, &["--no-redact", "search", "api03"]);
-    assert!(raw.to_string().contains("sk-ant-[api03]-abcdefghij"));
+    let m = &raw["hits"][0]["matches"][0];
+    assert!(
+        m["excerpt"]
+            .as_str()
+            .unwrap()
+            .contains("sk-ant-api03-abcdefghij")
+    );
+    assert_eq!(m["match_offsets"].as_array().unwrap().len(), 1);
 }
 
 #[cfg(feature = "mcp-stdio")]

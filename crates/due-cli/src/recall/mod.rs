@@ -1,4 +1,5 @@
 mod hook;
+mod search_text;
 
 use std::process::ExitCode;
 
@@ -52,10 +53,7 @@ enum Command {
         offset: usize,
 
         /// Filter by archived status.
-        #[arg(
-            long_help = "Filter by whether a session is in the Codex archived root. Set true to \
-            show only archived sessions. Set false to exclude them."
-        )]
+        #[arg(long_help = "Set true for archived Codex sessions only or false to exclude them.")]
         #[arg(long, hide_possible_values = true)]
         archived: Option<bool>,
 
@@ -68,8 +66,7 @@ enum Command {
 
         /// Include subagent sessions.
         #[arg(
-            long_help = "Include sessions started by another session. Set =false to hide them. \
-            Omitted uses DUE_RECALL_INCLUDE_SUBAGENTS, hidden by default."
+            long_help = "Include sessions started by another session. Set =false to hide.\nThe default follows DUE_RECALL_INCLUDE_SUBAGENTS (normally hidden)."
         )]
         #[arg(long, value_name = "BOOL", num_args = 0..=1, require_equals = true, default_missing_value = "true", hide_possible_values = true)]
         include_subagents: Option<bool>,
@@ -84,17 +81,13 @@ enum Command {
 
         /// Earliest last-activity time.
         #[arg(
-            long_help = "Include sessions last written at or after an RFC 3339 time (Z or numeric \
-            offset), a UTC date such as 2026-10-01, or a duration such as 2d."
+            long_help = "Include sessions last written at or after this time.\nUse RFC 3339 (Z or numeric offset), a UTC date, or a duration (2d)."
         )]
         #[arg(long)]
         since: Option<String>,
 
         /// Latest last-activity time.
-        #[arg(
-            long_help = "Include sessions last written before this time. Accepts the same forms \
-            as --since."
-        )]
+        #[arg(long_help = "Select sessions last written before this time. See --since.")]
         #[arg(long)]
         until: Option<String>,
     },
@@ -122,20 +115,26 @@ enum Command {
         #[arg(long)]
         provider: Option<Provider>,
 
-        /// Records to skip.
-        #[arg(long_help = "Start at this projected record offset. Use next_offset to continue.")]
-        #[arg(long, default_value_t = 0)]
-        offset: usize,
+        /// First record index.
+        #[arg(long_help = "Read this exact record, even if noise. Use next_offset to continue.")]
+        #[arg(long)]
+        offset: Option<usize>,
 
         /// Maximum records.
         #[arg(long_help = "Return up to this many projected records on the page.")]
         #[arg(long)]
         limit: Option<usize>,
 
+        /// Include harness noise.
+        #[arg(
+            long_help = "Include omitted attachments, output-style reminders, and data-flow records."
+        )]
+        #[arg(long)]
+        all_records: bool,
+
         /// Previous page revision.
         #[arg(
-            long_help = "Pass the revision returned by the previous page. Growth is read as of \
-            that revision. Other changes fail the continuation."
+            long_help = "Read the previous page's revision. Appends preserve it.\nOther changes fail the continuation."
         )]
         #[arg(long, value_name = "REVISION")]
         expected_revision: Option<String>,
@@ -153,16 +152,13 @@ enum Command {
         provider: Option<Provider>,
 
         /// Characters to skip.
-        #[arg(
-            long_help = "Start at this character offset. Use truncated.next_offset to continue."
-        )]
+        #[arg(long_help = "Start at this character. Use truncated.next_offset to continue.")]
         #[arg(long, default_value_t = 0)]
         offset: usize,
 
         /// Previous part revision.
         #[arg(
-            long_help = "Pass the revision returned by the previous part. Growth is read as of \
-            that revision. Other changes fail the continuation."
+            long_help = "Read the previous part's revision. Appends preserve it.\nOther changes fail the continuation."
         )]
         #[arg(long, value_name = "REVISION")]
         expected_revision: Option<String>,
@@ -195,6 +191,22 @@ struct SearchArgs {
     )]
     query: String,
 
+    /// Include session details.
+    #[arg(long_help = "Add open_with, resource, and pull_requests to JSON hits.")]
+    #[arg(long)]
+    detail: bool,
+
+    /// Select the output format.
+    #[arg(long_help = "Print JSON (default) or human-readable text with terminal highlighting.")]
+    #[arg(
+        long,
+        value_enum,
+        default_value = "json",
+        hide_possible_values = true,
+        hide_default_value = true
+    )]
+    output: crate::cli::Output,
+
     /// Use FTS5 query syntax.
     #[arg(long_help = "Interpret the input as an FTS5 expression. For example, \
         `due recall search --fts 'error AND retry'` requires both terms.")]
@@ -225,16 +237,14 @@ struct SearchArgs {
 
     /// Include subagent sessions.
     #[arg(
-        long_help = "Include sessions started by another session. Set =false to hide them. \
-        Omitted uses DUE_RECALL_INCLUDE_SUBAGENTS, hidden by default."
+        long_help = "Include sessions started by another session. Set =false to hide.\nThe default follows DUE_RECALL_INCLUDE_SUBAGENTS (normally hidden)."
     )]
     #[arg(long, value_name = "BOOL", num_args = 0..=1, require_equals = true, default_missing_value = "true", hide_possible_values = true)]
     include_subagents: Option<bool>,
 
     /// Include active sessions.
     #[arg(
-        long_help = "Include sessions written within DUE_RECALL_ACTIVE_WINDOW_S. Set =false \
-        to hide them. Omitted uses DUE_RECALL_INCLUDE_ACTIVE, hidden by default."
+        long_help = "Include sessions written within DUE_RECALL_ACTIVE_WINDOW_S.\nUse =false to hide. DUE_RECALL_INCLUDE_ACTIVE defaults to false."
     )]
     #[arg(long, value_name = "BOOL", num_args = 0..=1, require_equals = true, default_missing_value = "true", hide_possible_values = true)]
     include_active: Option<bool>,
@@ -254,17 +264,13 @@ struct SearchArgs {
 
     /// Earliest last-activity time.
     #[arg(
-        long_help = "Include sessions last written at or after an RFC 3339 time (Z or numeric \
-        offset), a UTC date such as 2026-10-01, or a duration such as 2d."
+        long_help = "Include sessions last written at or after this time.\nUse RFC 3339 (Z or numeric offset), a UTC date, or a duration (2d)."
     )]
     #[arg(long)]
     since: Option<String>,
 
     /// Latest last-activity time.
-    #[arg(
-        long_help = "Include sessions last written before this time. Accepts the same forms \
-        as --since."
-    )]
+    #[arg(long_help = "Select sessions last written before this time. See --since.")]
     #[arg(long)]
     until: Option<String>,
 
@@ -279,10 +285,7 @@ struct SearchArgs {
     offset: usize,
 
     /// Filter by archived status.
-    #[arg(
-        long_help = "Filter by whether a session is in the Codex archived root. Set true to \
-        show only archived sessions. Set false to exclude them."
-    )]
+    #[arg(long_help = "Set true for archived Codex sessions only or false to exclude them.")]
     #[arg(long, hide_possible_values = true)]
     archived: Option<bool>,
 
@@ -300,6 +303,7 @@ struct SearchArgs {
 impl From<SearchArgs> for SearchOpts {
     fn from(args: SearchArgs) -> Self {
         Self {
+            detail: args.detail,
             query: args.query,
             fts: args.fts,
             regex: args.regex,
@@ -516,14 +520,18 @@ fn run(args: RecallArgs) -> ExitCode {
             provider,
             offset,
             limit,
+            all_records,
             expected_revision,
-        } => match sessions::transcript_at(
+        } => match sessions::transcript_page(
             &ctx,
             &id,
             provider,
-            offset,
-            limit,
-            expected_revision.as_deref(),
+            sessions::TranscriptOptions {
+                offset,
+                limit,
+                expected_revision: expected_revision.as_deref(),
+                include_noise: all_records,
+            },
         ) {
             Ok(t) => output.print(&t),
             Err(e) => output.session_failure(e),
@@ -537,14 +545,36 @@ fn run(args: RecallArgs) -> ExitCode {
             Ok(t) => output.print(&t),
             Err(e) => output.session_failure(e),
         },
-        Command::Search(search) => match sessions::search(&ctx, &search.into()) {
-            Ok(r) => output.print(&r),
-            Err(e) => output.session_failure(e),
-        },
-        Command::Find(search) => match sessions::find(&ctx, &search.into()) {
-            Ok(r) => output.print(&r),
-            Err(e) => output.session_failure(e),
-        },
+        Command::Search(search) => {
+            let format = search.output;
+            match sessions::search(&ctx, &search.into()) {
+                Ok(r) if format == crate::cli::Output::Text => {
+                    search_text::print(&r, &ctx, |hit, printer| {
+                        printer.session(&hit.row, hit.match_count);
+                        for m in &hit.matches {
+                            printer.record(m, None);
+                        }
+                    })
+                }
+                Ok(r) => output.print(&r),
+                Err(e) => output.session_failure(e),
+            }
+        }
+        Command::Find(search) => {
+            let format = search.output;
+            match sessions::find(&ctx, &search.into()) {
+                Ok(r) if format == crate::cli::Output::Text => {
+                    search_text::print(&r, &ctx, |hit, printer| {
+                        printer.session(&hit.row, hit.match_count);
+                        for m in &hit.matches {
+                            printer.record(&m.record, m.turn);
+                        }
+                    })
+                }
+                Ok(r) => output.print(&r),
+                Err(e) => output.session_failure(e),
+            }
+        }
         Command::Index { rebuild } => match sessions::reindex(&ctx, rebuild) {
             Ok(r) => match sessions::index_status(&ctx) {
                 Ok(index) => output.print(&json!({ "refresh": r, "index": index })),

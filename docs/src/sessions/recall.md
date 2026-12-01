@@ -60,6 +60,18 @@ mutually exclusive. Both hide active sessions by default.
 `--exclude-session` takes a full session ID. Supply optional boolean values
 with an equals sign, as in `--include-active=false`.
 
+Search and find return compact session hits by default. Use `--detail` or
+MCP `detail: true` to include `open_with`, `resource`, and any recorded
+`pull_requests`. You can also retrieve these fields with `show`.
+
+Each match has a plain `excerpt` and a `match_offsets` array. Each
+`{start, end}` pair gives a range of UTF-8 bytes in that excerpt, starting
+at zero and excluding the end. For example, matching `café` in `🐈 café`
+gives `{"start":5,"end":10}`. Literal brackets and whitespace are preserved.
+If redaction removes the match, the array can be empty. Use `--output text`
+with search or find to highlight matches on a terminal that supports color.
+Text output also reports `exhaustive` and the hidden session counts.
+
 Find adds `turns_total` to each session and a one-based `turn` to each
 placed match. Use `due session last --turn K ID` to read the prompt, steers,
 and answer. Use `-n N --turn K` to read up to N turns ending at K. The
@@ -82,7 +94,18 @@ text offsets count characters. Pass the returned `revision` as
 `--expected-revision` when continuing a transcript or text read. The positional
 ID for `show`, `transcript`, and `text` accepts an unambiguous prefix.
 
-Results are JSON only. A result uses one JSON document on stdout, with
+With an explicit offset, the transcript returns that exact record first,
+including at offset zero. Returned harness noise has `noise: true`.
+Transcript pages otherwise skip omitted attachments, output-style reminders,
+and data-flow records by default. Every page reports `skipped_noise`, the number
+of projected records skipped on that page. A consecutive run already grouped
+into one omitted record counts once. The limit counts returned records.
+Indexes, offsets, and the final `total` count the full projection. To read
+all surrounding noise too, pass `--all-records` or MCP `include_noise: true`.
+The `session://{provider}/{id}/transcript` resource always skips harness
+noise and returns the first page.
+
+By default, a result uses one JSON document on stdout, with
 diagnostics and progress on stderr. Exit status 0 means success, 1 means
 an operation failed, and 2 means a command-line usage error or refusal to use
 trovador's index directory. Session lookup and query errors exit 1. Doctor

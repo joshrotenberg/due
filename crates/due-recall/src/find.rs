@@ -476,6 +476,7 @@ mod tests {
             kind: "user".into(),
             name: None,
             excerpt: "needle".into(),
+            match_offsets: std::iter::once(0..6).collect(),
         }];
         (temp, source, matches)
     }

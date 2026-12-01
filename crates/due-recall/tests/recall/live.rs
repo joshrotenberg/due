@@ -196,7 +196,8 @@ fn sampled_transcripts_are_contiguous_capped_and_not_duplicated() {
             continue;
         }
         let offset = rng.below(recs.len());
-        let page = due_recall::transcript::page(e, offset, Some(25), limits).unwrap();
+        let page = due_recall::transcript::page_with_noise(e, Some(offset), Some(25), limits, true)
+            .unwrap();
         let want: Vec<_> = recs.iter().skip(offset).take(page.records.len()).collect();
         assert_eq!(
             page.records.iter().collect::<Vec<_>>(),
