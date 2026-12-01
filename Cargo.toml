@@ -7,6 +7,7 @@ members = [
     "crates/due-plugin",
     "crates/due-recall",
     "crates/due-session",
+    "crates/due-skills",
     "examples/core-compare",
 ]
 default-members = ["crates/due-cli"]
@@ -25,6 +26,7 @@ due-mcp = { path = "crates/due-mcp" }
 due-pilot = { path = "crates/due-pilot" }
 due-plugin = { path = "crates/due-plugin" }
 due-recall = { path = "crates/due-recall" }
+due-skills = { path = "crates/due-skills" }
 due-session = { path = "crates/due-session" }
 
 clap = "4.5"

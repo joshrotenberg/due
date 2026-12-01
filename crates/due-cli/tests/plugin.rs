@@ -269,13 +269,16 @@ fn relocated_dry_run_is_write_free_and_starts_no_host() {
     let value = report(&f.run(&["--dry-run"]), 0, "planned");
     assert_eq!(value["plan"]["ready"], true);
     assert_eq!(value["plan"]["commands"].as_array().unwrap().len(), 8);
-    assert_eq!(value["plan"]["files"].as_array().unwrap().len(), 9);
+    assert_eq!(
+        value["plan"]["files"].as_array().unwrap().len(),
+        due_skills::files().count() + 6
+    );
     assert!(
         value["plan"]["files"]
             .as_array()
             .unwrap()
             .contains(&serde_json::json!(
-                f.install.join("plugin/due/skills/recall/SKILL.md")
+                f.install.join("plugin/due/skills/sessions/SKILL.md")
             ))
     );
     assert!(!f.install.exists());
@@ -290,21 +293,23 @@ fn standalone_apply_materializes_both_formats_and_only_native_plugin_commands() 
     let f = Fixture::new();
     let value = report(&f.run(&[]), 0, "installed");
     assert_eq!(value["completed_steps"].as_array().unwrap().len(), 7);
-    assert_eq!(value["files_written"].as_array().unwrap().len(), 9);
+    assert_eq!(
+        value["files_written"].as_array().unwrap().len(),
+        due_skills::files().count() + 6
+    );
     let plugin = f.install.join("plugin/due");
     assert!(!plugin.join("plugin.json").exists());
-    assert_eq!(
-        fs::read(plugin.join("skills/delegate/SKILL.md")).unwrap(),
-        include_bytes!("../../../plugin/due/skills/delegate/SKILL.md")
-    );
-    assert_eq!(
-        fs::read(plugin.join("skills/work-loop/SKILL.md")).unwrap(),
-        include_bytes!("../../../plugin/due/skills/work-loop/SKILL.md")
-    );
-    assert_eq!(
-        fs::read(plugin.join("skills/recall/SKILL.md")).unwrap(),
-        include_bytes!("../../../plugin/due/skills/recall/SKILL.md")
-    );
+    for file in due_skills::files() {
+        assert_eq!(
+            fs::read(f.install.join(file.package_path)).unwrap(),
+            file.content().as_bytes(),
+            "{}",
+            file.path()
+        );
+    }
+    for path in due_skills::disabled_paths() {
+        assert!(!f.install.join(path).exists(), "{path}");
+    }
     let codex = read_json(&plugin.join(".codex-plugin/plugin.json"));
     let claude = read_json(&plugin.join(".claude-plugin/plugin.json"));
     assert_eq!(claude["name"], "due");
@@ -423,7 +428,10 @@ fn failed_native_step_preserves_local_package_and_stops_before_later_hosts() {
             .unwrap()
             .contains("synthetic setup failure")
     );
-    assert_eq!(value["files_written"].as_array().unwrap().len(), 9);
+    assert_eq!(
+        value["files_written"].as_array().unwrap().len(),
+        due_skills::files().count() + 6
+    );
     // The host whose registration failed is not recorded as using the directory.
     assert_eq!(f.recorded_hosts(), serde_json::json!([]));
     assert!(
@@ -753,7 +761,10 @@ fn cancellation_reports_partial_setup_and_settles_its_native_processes() {
         value["failed_step"]["stderr"],
         "native setup awaiting completion"
     );
-    assert_eq!(value["files_written"].as_array().unwrap().len(), 9);
+    assert_eq!(
+        value["files_written"].as_array().unwrap().len(),
+        due_skills::files().count() + 6
+    );
     assert!(!f.install.join(".due-init.lock").exists());
 }
 
@@ -1762,13 +1773,16 @@ fn uninstall_dry_run_changes_nothing_and_starts_no_host() {
         commands[7]["args"],
         serde_json::json!(["plugin", "marketplace", "remove", "due-local", "--json"])
     );
-    assert_eq!(value["plan"]["files"].as_array().unwrap().len(), 9);
+    assert_eq!(
+        value["plan"]["files"].as_array().unwrap().len(),
+        due_skills::files().count() + 6
+    );
     assert!(
         value["plan"]["files"]
             .as_array()
             .unwrap()
             .contains(&serde_json::json!(
-                f.install.join("plugin/due/skills/recall/SKILL.md")
+                f.install.join("plugin/due/skills/sessions/SKILL.md")
             ))
     );
     for name in ["claude", "codex"] {
@@ -1808,10 +1822,48 @@ fn previous_two_skill_package() -> Fixture {
         include_bytes!("../../../plugin/due/plugin.json"),
     )
     .unwrap();
-    let skill_dir = f.install.join("plugin/due/skills/recall");
-    fs::remove_file(skill_dir.join("SKILL.md")).unwrap();
-    fs::remove_dir(skill_dir).unwrap();
+    let skills = f.install.join("plugin/due/skills");
+    for entry in fs::read_dir(skills).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name() == "delegate" {
+            fs::remove_dir_all(entry.path().join("references")).unwrap();
+        } else if entry.file_name() != "work-loop" {
+            fs::remove_dir_all(entry.path()).unwrap();
+        }
+    }
     f
+}
+
+#[cfg(unix)]
+#[test]
+#[cfg_attr(
+    all(
+        feature = "mcp-stdio",
+        feature = "recall",
+        feature = "pilot",
+        feature = "rpc"
+    ),
+    ignore = "this build includes every skill file, so there is no larger package to downgrade"
+)]
+fn reinstall_removes_skill_files_from_a_larger_build() {
+    let f = Fixture::new();
+    report(&f.run(&[]), 0, "installed");
+    let paths: Vec<_> = due_skills::disabled_paths()
+        .map(|p| f.install.join(p))
+        .collect();
+    for path in &paths {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "previously installed").unwrap();
+    }
+    let plan = report(&f.run(&["--dry-run"]), 0, "planned");
+    assert_eq!(plan["plan"]["files_removed"], serde_json::json!(paths));
+    report(&f.run(&[]), 0, "installed");
+    for path in paths {
+        assert!(!path.exists());
+        if path.ends_with("SKILL.md") {
+            assert!(!path.parent().unwrap().exists());
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -1860,14 +1912,16 @@ fn previous_two_skill_package_is_reported_as_an_update_and_can_be_removed() {
 
 #[cfg(unix)]
 #[test]
-fn install_upgrades_a_two_skill_package_to_all_three_skills() {
+fn install_upgrades_a_two_skill_package_to_the_current_tree() {
     let f = previous_two_skill_package();
     report(&f.run(&[]), 0, "installed");
-    let skills = f.install.join("plugin/due/skills");
-    for name in ["delegate", "work-loop", "recall"] {
-        assert!(skills.join(name).join("SKILL.md").is_file(), "{name}");
+    for file in due_skills::files() {
+        assert!(
+            f.install.join(file.package_path).is_file(),
+            "{}",
+            file.path()
+        );
     }
-    assert_eq!(fs::read_dir(skills).unwrap().count(), 3);
     let status = report(&f.status(&[]), 0, "reported");
     assert_eq!(status["package"]["update_available"], false);
 }
@@ -1888,13 +1942,16 @@ fn uninstall_removes_both_hosts_and_the_managed_directory_and_is_repeatable() {
     assert!(value["skipped_steps"].as_array().unwrap().is_empty());
     assert!(value["failed_steps"].as_array().unwrap().is_empty());
     assert_eq!(value["directory"]["status"], "removed");
-    assert_eq!(value["files_removed"].as_array().unwrap().len(), 9);
+    assert_eq!(
+        value["files_removed"].as_array().unwrap().len(),
+        due_skills::files().count() + 6
+    );
     assert!(
         value["files_removed"]
             .as_array()
             .unwrap()
             .contains(&serde_json::json!(
-                f.install.join("plugin/due/skills/recall/SKILL.md")
+                f.install.join("plugin/due/skills/sessions/SKILL.md")
             ))
     );
     assert!(!f.install.exists());

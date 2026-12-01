@@ -1,6 +1,6 @@
 # Due plugin installer
 
-`due-plugin` renders the local delegate, work-loop and recall package, prepares the host command
+`due-plugin` renders the local plugin with the Agent Skills enabled in this build, prepares the host command
 plans, and manages installation, removal and inspection. The source assets live
 in [`plugin/due`](../../plugin/due). Each operation returns a versioned report
 for an embedding application to present. The Due executable owns argument

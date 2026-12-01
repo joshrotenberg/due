@@ -32,8 +32,6 @@ const LEGACY_MANIFEST: &str = "plugin/due/plugin.json";
 const CODEX_MANIFEST: &str = "plugin/due/.codex-plugin/plugin.json";
 const MCP_CONFIG: &str = "plugin/due/.mcp.json";
 const CLAUDE_HOOKS: &str = "plugin/due/hooks/hooks.json";
-const SKILL: &[u8] = include_bytes!("../../../plugin/due/skills/delegate/SKILL.md");
-const WORK_LOOP_SKILL: &[u8] = include_bytes!("../../../plugin/due/skills/work-loop/SKILL.md");
 const HOST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_OUTPUT: u64 = 64 * 1024;
 const KILLED_OUTPUT_GRACE: Duration = Duration::from_secs(1);
@@ -362,18 +360,13 @@ fn mcp_config(binary: &Path) -> Vec<u8> {
 
 type PackageFile = (&'static str, Vec<u8>);
 
-const ASSETS: &[(&str, &[u8])] = &[
-    (
+fn assets() -> impl Iterator<Item = (&'static str, &'static [u8])> {
+    std::iter::once((
         "plugin/due/README.md",
-        include_bytes!("../../../plugin/due/README.md"),
-    ),
-    ("plugin/due/skills/delegate/SKILL.md", SKILL),
-    ("plugin/due/skills/work-loop/SKILL.md", WORK_LOOP_SKILL),
-    (
-        "plugin/due/skills/recall/SKILL.md",
-        include_bytes!("../../../plugin/due/skills/recall/SKILL.md"),
-    ),
-];
+        include_bytes!("../../../plugin/due/README.md").as_slice(),
+    ))
+    .chain(due_skills::files().map(|file| (file.package_path, file.content().as_bytes())))
+}
 const CLAUDE_MANIFEST: &str = "plugin/due/.claude-plugin/plugin.json";
 const CODEX_MARKET: &str = ".agents/plugins/marketplace.json";
 const CLAUDE_MARKET: &str = ".claude-plugin/marketplace.json";
@@ -487,9 +480,8 @@ impl PackageInputs {
     fn package(self) -> (String, Vec<PackageFile>) {
         let portable: Value = serde_json::from_str(MANIFEST).expect("bundled manifest");
         let base = portable["version"].as_str().expect("bundled version");
-        let mut files: Vec<_> = ASSETS
-            .iter()
-            .map(|&(name, bytes)| (name, bytes.to_vec()))
+        let mut files: Vec<_> = assets()
+            .map(|(name, bytes)| (name, bytes.to_vec()))
             .collect();
         let mcp = self.mcp.is_some();
         if let Some(binary) = self.mcp {
@@ -535,9 +527,8 @@ fn binary_warning(binary: &Path, versions: &[Option<&str>]) -> Option<String> {
 }
 
 fn package_paths(root: &Path, options: BundleOptions) -> impl Iterator<Item = PathBuf> + '_ {
-    ASSETS
-        .iter()
-        .map(|&(name, _)| name)
+    assets()
+        .map(|(name, _)| name)
         .chain([CLAUDE_MANIFEST, CODEX_MANIFEST, CODEX_MARKET, CLAUDE_MARKET])
         .chain(options.files())
         .map(|name| root.join(name))
@@ -546,7 +537,9 @@ fn package_paths(root: &Path, options: BundleOptions) -> impl Iterator<Item = Pa
 
 // Earlier installations also owned the portable manifest at the plugin root.
 fn managed_paths(root: &Path, options: BundleOptions) -> impl Iterator<Item = PathBuf> + '_ {
-    package_paths(root, options).chain([root.join(LEGACY_MANIFEST)])
+    package_paths(root, options)
+        .chain(due_skills::disabled_paths().map(|path| root.join(path)))
+        .chain([root.join(LEGACY_MANIFEST)])
 }
 
 fn absolute(path: &Path) -> Result<PathBuf> {
@@ -688,6 +681,7 @@ fn write_metadata(root: &Path, metadata: &mut Metadata) -> Result<()> {
 fn obsolete_files(root: &Path, old: BundleOptions, new: BundleOptions) -> Vec<PathBuf> {
     old.files()
         .filter(|name| !new.files().any(|keep| keep == *name))
+        .chain(due_skills::disabled_paths())
         .chain([LEGACY_MANIFEST])
         .map(|name| root.join(name))
         .filter(|path| path.exists())
@@ -879,6 +873,15 @@ fn materialize(
     for path in obsolete_files(&plan.install_dir, metadata.bundle, bundle) {
         fs::remove_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
         removed.push(path);
+    }
+    // A smaller build can replace a package installed with recall or pilot.
+    for entry in due_skills::disabled_paths().filter_map(|p| p.strip_suffix("/SKILL.md")) {
+        let dir = plan.install_dir.join(entry);
+        match fs::remove_dir(&dir) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{}: {error}", dir.display())),
+        }
     }
     // Remove the optional subdirectory even if an earlier attempt removed its file.
     if metadata.bundle.claude_hook && !bundle.claude_hook {
@@ -1509,7 +1512,10 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin/due");
         let mut source = Vec::new();
         walk(&root, &root, &mut source);
-        source.retain(|(path, _)| path != LEGACY_MANIFEST);
+        source.retain(|(path, _)| {
+            path != LEGACY_MANIFEST
+                && !due_skills::disabled_paths().any(|disabled| disabled == path)
+        });
         source.sort();
         // The native manifests are generated from `plugin.json` at install time.
         let generated = [

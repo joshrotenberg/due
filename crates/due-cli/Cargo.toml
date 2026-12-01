@@ -28,11 +28,12 @@ required-features = ["recall"]
 default = ["mcp-stdio", "recall"]
 core = ["due-core/resident"]
 mcp-stdio = ["dep:due-mcp"]
-pilot = ["dep:due-pilot"]
-recall = ["dep:due-recall", "due-mcp?/recall", "tracing-subscriber/ansi", "tracing-subscriber/env-filter"]
-rpc = ["core", "dep:tokio-util", "dep:futures-util", "tokio/io-std", "tokio/net", "tokio/sync"]
+pilot = ["due-skills/pilot", "dep:due-pilot"]
+recall = ["due-skills/recall", "dep:due-recall", "due-mcp?/recall", "tracing-subscriber/ansi", "tracing-subscriber/env-filter"]
+rpc = ["due-skills/rpc", "core", "dep:tokio-util", "dep:futures-util", "tokio/io-std", "tokio/net", "tokio/sync"]
 
 [dependencies]
+due-skills.workspace = true
 due-core = { workspace = true, features = ["oneshot"] }
 due-mcp = { workspace = true, optional = true }
 due-pilot = { workspace = true, optional = true }

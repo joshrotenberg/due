@@ -42,6 +42,9 @@
 # The plugin
 
 - [The Due plugin](plugin.md)
+  - [Delegate skill](generated/guides/delegate.md)
+  - [Resident workers](generated/guides/resident.md)
+  - [Setup skill](generated/guides/setup.md)
   - [Overview guide](generated/guides/overview.md)
   - [Work-loop guide](generated/guides/work-loop.md)
 

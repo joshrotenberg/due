@@ -1,6 +1,5 @@
 ---
-name: overview
-description: Choose an interface, including REPL, MCP, and raw RPC in builds that provide them. Get started offline, find installed help and guides, and troubleshoot or report problems.
+description: Read when choosing an interface, checking an installation or troubleshooting a launch.
 ---
 
 # Due overview
@@ -22,57 +21,43 @@ Builds can be reduced, so confirm before relying on a command:
 due -h                          # Short help: the commands in this build
 due --help                      # Long help: examples and cross-references
 due COMMAND --help              # Options for a command available in this build
-due skills                      # Guide names and descriptions
+due skills                      # Entry names, kinds and descriptions
 due skills list --output json   # Same catalog for automated selection
-due skills show NAME            # One complete guide
-due skills show NAME --output json
+due skills list --all           # Include reference files
+due skills show delegate/references/profiles.md
 due schema request              # Also: result, trace, trace-summary
 ```
 
-`-h` is the compact reference; `--help` adds examples and detail. A command or
-guide missing from `due -h` or `due skills` is not available in this build. In
-particular, `repl`, `mcp`, and `rpc` and their guides depend on how Due was built.
-`repl` is available on Unix builds.
-Do not guess flags: read `due COMMAND --help`.
+`due -h` lists commands in this build. Use `due COMMAND --help` for options
+and examples, or `due skills list --all` for the installed skill files.
 
-Guides in the full catalog:
-
-| Guide | Read it to |
-| --- | --- |
-| `overview` | Choose a mode, set up, troubleshoot, report (this guide) |
-| `use-cases` | Decide whether Due fits a task and pick a pattern, with one provider or two |
-| `work-loop` | Carry out an order larger than one assignment through several workers |
-| `run` | Run one bounded turn, resume it, verify the effects |
-| `profiles` | Write a JSON profile and reuse it across run and RPC |
-| `contracts` | Interpret the result envelope, typed errors and exit codes |
-| `observe` | Watch a `due run` through content-limited traces |
-| `mcp` | Configure a stdio MCP client to manage workers (requires `mcp-stdio`, enabled by default) |
-| `repl` | Use Due's MCP tools in a terminal on Unix (requires `mcp-stdio` and a separate installation of mcp-repl) |
-| `rpc` | Write a raw stdio JSON-RPC client (requires the opt-in `rpc` feature) |
-
-Load only what the task needs.
+| Entry | When to use it | Supporting files |
+| --- | --- | --- |
+| `delegate/SKILL.md` | Give a worker one bounded assignment and check its result. | `delegate/references/run.md`, `delegate/references/resident.md`, `delegate/references/profiles.md`, `delegate/references/contracts.md`, `delegate/references/observe.md`, `delegate/references/use-cases.md` |
+| `sessions/SKILL.md` | Inspect a local session's state or wait for its current turn. | None |
+| `recall/SKILL.md` (Recall builds) | Find earlier work in session history. | None |
+| `pilot/SKILL.md` (Pilot builds) | Drive a shared interactive TUI in tmux. | None |
+| `setup/SKILL.md` | Install the plugin or connect a client. | `setup/references/overview.md`, `setup/references/mcp.md` (MCP builds), `setup/references/repl.md` (Unix MCP builds), `setup/references/rpc.md` (RPC builds) |
+| `work-loop/SKILL.md` | Consider an example workflow for an order with several pieces. | None |
 
 ## Choose a mode
 
 | Need | Use |
 | --- | --- |
-| One bounded task, one answer | `due run` (`due skills show run`) |
+| One bounded task, one answer | MCP `run`, or CLI `due run` (`delegate/references/run.md`) |
 | Follow-up using saved native context, separate processes | `due run --resume ID` |
-| Run turns and browse sessions interactively in a terminal | `due repl` on Unix if this build includes `mcp-stdio` and mcp-repl is installed (guide `repl`) |
-| An MCP client starts workers, follows up, reads items, or replies to approvals | `due mcp` (guide `mcp`) |
-| Your own program drives a resident session in any language | `due rpc` with the opt-in `rpc` feature (`due skills show rpc`) |
+| Run turns and browse sessions interactively in a terminal | `due repl` on Unix if this build includes `mcp-stdio` and mcp-repl is installed. See `setup/references/repl.md` (Unix MCP builds) |
+| An MCP client starts workers, follows up, reads items, or replies to approvals | `due mcp`. See `setup/references/mcp.md` (MCP builds) |
+| Your own program drives a resident session in any language | `due rpc`. See `setup/references/rpc.md` (RPC builds) |
 
 Choose the mode that fits the assignment. A resident session supports ongoing
 observation and caller-owned follow-up decisions. `due run` is one foreground
 invocation; the caller and the OS own concurrency, scheduling and retries.
 `due rpc` holds one session and one active turn per Due process.
 
-Due is useful with either provider alone; a fresh session of the same provider
-is a valid independent reviewer. For patterns such as review and revise,
-independent assignments, structured extraction, embedding Due in a program, and
-when direct work or the provider's interactive CLI is simpler, read
-`due skills show use-cases`. It also lists session lifecycle support by surface
-and links to a runnable, provider-free author/reviewer example.
+See `delegate/references/use-cases.md` for the session lifecycles supported by
+each interface. For a suggested workflow for a larger order, see
+`work-loop/SKILL.md`.
 
 ## Get started
 
@@ -98,8 +83,8 @@ PROMPT
 
 State the deliverable, working directory, allowed changes and stopping point in
 the prompt. After it returns, check the exit status, `status`, and the real
-artifacts or diff yourself. Next: `due skills show run` and
-`due skills show contracts`.
+artifacts or diff yourself. Next: `delegate/references/run.md` and
+`delegate/references/contracts.md`.
 
 ## Set up
 
@@ -111,7 +96,7 @@ artifacts or diff yourself. Next: `due skills show run` and
   host). `due plugin status` reports where it is installed and at which version;
   `due plugin uninstall` removes it. None of them starts model work or changes
   permissions or credentials.
-- Reusable settings live in JSON profiles you own: `due skills show profiles`.
+- Reusable settings live in JSON profiles you own: `delegate/references/profiles.md`.
 
 ## Give workers consistent instructions
 
@@ -141,7 +126,7 @@ and execution settings.
 Compose the same prompt in a resident client. Pass it to the `prompt` field of
 RPC `turn.start` or the `prompt` field of MCP `spawn`. On a follow-up, state any
 changed instructions in the new prompt.
-See `due skills show profiles` for execution settings.
+See `delegate/references/profiles.md` for execution settings.
 
 ## Troubleshooting
 
@@ -165,7 +150,7 @@ changes.
 
 Exit codes for `due run`: 0 success or plan, 1 execution failure, 2 invalid
 input, 124 timeout, 127 missing executable, 130 cancellation. See
-`due skills show contracts`.
+`delegate/references/contracts.md`.
 
 ## Report a Due problem
 

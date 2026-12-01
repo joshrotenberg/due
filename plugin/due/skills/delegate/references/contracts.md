@@ -1,6 +1,5 @@
 ---
-name: contracts
-description: Request structured answers with Due and interpret its result envelope, typed failures, and provider-specific limits.
+description: Read when requesting a structured answer or interpreting result fields, errors and exit codes.
 ---
 
 # Use the result contract
@@ -9,8 +8,8 @@ This guide covers `due run`. Raw `due rpc` has no envelope or exit-code
 contract per turn: each resident turn's `turn_finished` result uses the
 vocabulary below (`status`, `text`, `session_id`, `error`, `usage`), with
 `run_id` set to the Due turn ID, and RPC-level errors are JSON-RPC codes
-(`due skills show rpc`). Use `due skills show profiles` for the request and
-profile files shared by `due run` and `due rpc`.
+documented in `setup/references/rpc.md` (RPC builds). For request and profile files
+shared by `due run` and `due rpc`, see `delegate/references/profiles.md`.
 
 `due schema request`, `due schema result`, and `due schema trace` export the
 installed contracts as JSON Schema without a provider or network.
@@ -27,7 +26,8 @@ schema so older saved results without it remain valid.
 the file. Explicit CLI execution flags replace file values; omitted flags inherit.
 Provider (`claude` or `codex`) and a non-whitespace prompt must exist after merging,
 or use `--stdin` for the prompt. Optional file fields are `model`, `effort`,
-`cwd`, `timeout`, `schema`, `resume`, `ephemeral`, and `native_args`.
+`access`, `net`, `env`, `cwd`, `timeout`, `schema`, `resume`, `ephemeral`, and
+`native_args`.
 
 ```sh
 due run --request - --prompt 'Summarize without changing files.' --output json <<'JSON'
@@ -171,6 +171,6 @@ Dry runs have `status: planned` and an `invocation`, with no provider execution.
 
 A valid schema or successful execution does not verify artifacts or side effects.
 Check claimed changes and actions against the workspace or authorized external system.
-Load `due skills show run` for execution or `due skills show observe` for progress.
-`due run --help` lists every flag; `due skills show overview` has a troubleshooting
+Load `delegate/references/run.md` for execution or `delegate/references/observe.md` for progress.
+`due run --help` lists every flag; `setup/references/overview.md` has a troubleshooting
 table keyed by exit code.

@@ -1,6 +1,5 @@
 ---
-name: profiles
-description: Write and reuse versioned JSON profiles across due run and raw RPC, including precedence, path rules and which native options each surface accepts.
+description: Read when reusing provider settings or checking which permissions a profile grants.
 ---
 
 # Write and reuse JSON profiles
@@ -142,7 +141,7 @@ working-directory edits. To clear the policy, remove `access` from the file.
 The command line can switch between the two modes.
 
 Codex workspace profile with no extra writable roots, no network and no default
-temporary grants. It uses only keys that run, script and RPC all accept:
+temporary grants. It uses keys accepted by both `due run` and `due rpc`:
 
 ```json
 {
@@ -174,14 +173,11 @@ access, inherited native rules and managed requirements remain separate.
 In a git worktree, `.git` is a file naming the worktree's own git directory,
 `<base>/.git/worktrees/<name>`, which holds its index and `HEAD`. Objects and refs
 are in the shared `<base>/.git`. Both directories are outside the workspace, so
-this profile lets the worker edit files but not record them in git. To let the
-worker commit, replace the empty `sandbox_workspace_write.writable_roots` array
-with both directories printed by
-`git rev-parse --path-format=absolute --git-common-dir --git-dir`. The worktree's
-own git directory alone is not enough: the commit fails writing its object to
-the shared directory. Granting both makes the shared repository's git directory
-writable by the worker, so grant them only when the assignment has the worker
-commit.
+the profile permits file edits while protecting repository metadata. To commit from a linked worktree, a worker needs write access to both git
+directories. Run `git rev-parse --path-format=absolute --git-common-dir --git-dir` in that worktree
+to identify them. Supply their absolute paths in
+`sandbox_workspace_write.writable_roots` if the assignment permits it. The
+common directory contains objects and refs shared by other worktrees.
 
 Claude profile that permits reading and one test command, and
 denies anything else that would need approval. Resident sessions require one
@@ -210,9 +206,9 @@ does not audit what a hook executed.
 
 A Claude worker limited to file tools and a Bash allowlist of build and test
 commands cannot delete a file: the file tools have no delete and `rm` is not
-allowed. When the task removes tracked files, add `git rm` to the allowlist
-(for example `Bash(git rm:*)`) and name the paths in the assignment. It stages
-each deletion.
+allowed. For an authorized deletion of tracked files, the Claude Bash allowlist
+entry `Bash(git rm:*)` permits `git rm`, which also stages the deletion. The
+sandbox must permit writes to the worktree and index.
 
 Use the profile from each surface:
 
@@ -240,5 +236,6 @@ before a one-shot run; there is no dry run for `session.open`.
 3. Preview a `due run` merge with `--dry-run --output json`.
 4. Check required restrictions with a harmless probe on the actual surface,
    including its cwd and hooks. Resident sessions reject some options that
-   `due run` accepts. See the native permissions section of `run`.
-5. See `due skills show run` and, when available, `due skills show rpc`.
+   `due run` accepts. See the native permissions section of
+   `delegate/references/run.md`.
+5. See `delegate/references/run.md` and `setup/references/rpc.md` (RPC builds).

@@ -11,7 +11,7 @@
       "interface": {
         "displayName": "Due",
         "shortDescription": "Delegate with Claude or Codex",
-        "longDescription": "Delegate bounded Claude Code or Codex assignments through the local Due CLI, coordinate larger orders, and search past sessions. Discover commands, examples and task-specific guides from the installed binary.",
+        "longDescription": "Delegate bounded assignments, inspect live sessions and recall earlier work with Due. Use the host's Due MCP tools or the local CLI. The installed skills include procedures, references and an example for larger orders.",
         "developerName": "Josh Rotenberg",
         "category": "Developer Tools",
         "defaultPrompt": "Use Due to delegate a bounded task and verify the resulting changes."

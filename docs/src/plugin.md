@@ -28,18 +28,20 @@ With `--hook`, Due adds a SessionStart hook to
 to trust a new or changed hook with `/hooks` before it runs. Status reports
 whether the hook is installed. Due does not read hook trust.
 
-The skills-only plugin in [`plugin/due`](https://github.com/joshrotenberg/due/tree/main/plugin/due) provides
-[`delegate`](https://github.com/joshrotenberg/due/blob/main/plugin/due/skills/delegate/SKILL.md),
-[`work-loop`](https://github.com/joshrotenberg/due/blob/main/plugin/due/skills/work-loop/SKILL.md) for orders larger
-than one assignment, and [`recall`](https://github.com/joshrotenberg/due/blob/main/plugin/due/skills/recall/SKILL.md) for
-reading past sessions. The work-loop procedure is `due skills show work-loop`.
-The `delegate` skill frames Due as an
-independent worker and starts an agent with `due -h`, `due --help`,
-`due COMMAND --help`, `due skills list --output json` and `due skills show NAME`. The plugin requires local command
-execution, Due on PATH, and the selected provider CLI installed and authenticated.
-It follows the [Agent Plugins package format](https://agent-plugins.org/plugin-authors/build-an-agent-plugin).
-The package does not install Due or a provider and does not change the caller's
-authorization. See [install.md](install.md) for installation steps.
+The plugin installs one directory per entry skill under `skills/`. Each
+`SKILL.md` contains a complete procedure. Use `delegate` for one assignment
+and `sessions` for live session status. Use `recall` for past sessions and
+`pilot` for interactive tmux control in builds with those features.
+`setup` covers installation and client configuration. The `work-loop`
+example is an optional workflow for larger orders and defers to the
+repository's process.
+
+The delegate and setup directories also contain `references/` with the
+detailed guides. For example, the one-shot CLI guide is
+`delegate/references/run.md`. The plugin, CLI and MCP server use the same
+files. When the host exposes Due tools, use them first. The CLI provides
+the fallback and the CLI-only commands. Launching workers requires an
+authenticated provider on the machine running Due.
 
 ## Embedded guidance and contracts
 
@@ -51,7 +53,8 @@ due -h                             # Short help: commands in this build
 due --help                         # Long help: examples and cross-references
 due run --help                     # Every subcommand has short -h and long --help
 due skills                         # Names and short descriptions
-due skills list --output json      # Versioned catalog for automated selection
+due skills list --all --output json # Include supporting files and their paths
+due skills show delegate/references/profiles
 due skills show overview           # Choose a mode, set up, troubleshoot, report
 due skills show run                # Scope, execution, and verifying effects
 due skills show profiles           # JSON profiles across run and RPC
@@ -70,13 +73,16 @@ due schema trace-summary          # Installed offline summary contract
 due trace summarize run.jsonl --output json
 ```
 
-`skills show` prints a complete Agent Skills `SKILL.md` by default. JSON catalog
-and document output include `schema_version: 1` and `cli_version`; unknown names
-return a structured `invalid_input` error and exit 2 in JSON mode. Normal argument
-syntax errors use stderr and exit 2. These commands are read-only and do not need
-a provider installation. The canonical instructions live in
-[`embedded-skills/`](https://github.com/joshrotenberg/due/tree/main/crates/due-cli/embedded-skills) and are included at compile time;
-changing them requires rebuilding the binary.
+`skills list` reports each entry's kind (`tool` or `example`).
+`skills show` prints the selected file verbatim. It accepts an entry name,
+a reference path with or without `.md`, and legacy guide names such as
+`session`, `run` and `mcp`. JSON output includes `schema_version: 1` and
+`cli_version`. An unknown name returns `invalid_input` and exit 2.
+
+The [source tree](https://github.com/joshrotenberg/due/tree/main/plugin/due/skills)
+is embedded at compile time. The plugin installs only the files enabled in
+that build. MCP clients discover them with `skills/list` and read the listed
+URIs, such as `skill://due/delegate/references/profiles.md`, with `resources/read`.
 
 Short `-h` output lists commands and options compactly; `--help` adds examples
 and detail. `due help COMMAND` also opens detailed help. The layout follows the

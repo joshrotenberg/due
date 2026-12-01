@@ -8,8 +8,9 @@ The historical trial policy remains in Git history; it is not current guidance.
 
 ## Choose the right interface
 
-- Use `due run` for one bounded turn. Use `--resume ID` when a later invocation
-  needs the selected provider's saved context.
+- Use the Due MCP `run` tool for one bounded turn when available, or
+  `due run` on the CLI. Pass the native session ID as `resume` or
+  `--resume ID` to continue saved context.
 - Use `due mcp` to manage resident workers through an MCP client.
 - Use `due rpc` when implementing your own client.
 

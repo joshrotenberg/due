@@ -130,8 +130,8 @@ the symlink and restore the saved executable or use the regular Cargo install.
 
 ## Install the bundled plugin
 
-The binary embeds shared manifest fields and the delegate, work-loop and
-recall skills. It generates the native plugin manifests through the
+The binary embeds shared manifest fields and the Agent Skills enabled in
+that build. It generates the native plugin manifests through the
 [`due-plugin` library](https://github.com/joshrotenberg/due/blob/main/crates/due-plugin/README.md). Once `due` is on PATH,
 run from any directory:
 
@@ -221,16 +221,12 @@ shell. Native output received before cancellation or timeout is retained in the 
 step; output-limit failures retain a capped prefix and mark its stream as
 truncated. Host output can include local paths; inspect it before sharing.
 
-Start a new host session or reload plugins after installation or an update. The
-entry point is `due:delegate`, a short skill that routes agents to `due -h`,
-`due --help`, `due COMMAND --help` and `due skills` in the installed binary. Its
-guides (`overview`, `run`, `profiles`, `contracts`, `observe`, and `rpc` where
-built) cover one-shot work, profiles and raw RPC clients without a source
-checkout or website. The package also installs `due:work-loop`, a short skill
-for an order larger than one assignment that routes to the `work-loop` guide
-in the binary, and `due:recall`, which searches and reads past sessions. The
-recall skill uses `due recall` or a configured Due MCP server. It requires a Due
-build with the `recall` feature.
+Start a new host session or reload plugins after installation or an update. Each
+installed entry contains its procedure. Use `due:delegate` for one assignment,
+`due:sessions` for current sessions and `due:setup` for client configuration. `due:work-loop` is an optional example for larger
+orders. Recall and Pilot builds also include their corresponding skills.
+List the entries and reference files with `due skills list --all`. The
+[plugin guide](plugin.md) describes the layout and MCP resource URIs.
 Native host registration succeeding is distinct from verifying skill discovery in
 a fresh session. Codex uses the [official local-plugin workflow](https://developers.openai.com/plugins/build/plugins).
 
@@ -297,10 +293,9 @@ and can still be used by plugin authors; it is included at compile time.
 
 ## Choose how agents use Due
 
-The plugin is a scoped entry point, not a global delegation mandate. It directs
-agents to the installed binary's guidance and lets the caller choose `due run`,
-`due mcp`, or an independent RPC client for the authorized assignment.
-Installation does not require reports for every run or periodic A/B comparisons.
+Use the host's Due MCP tools for an authorized assignment when they are
+available. The CLI provides the fallback and options such as native answer
+schemas. A program can also drive a resident worker over raw RPC.
 
 The earlier source-trial policy is retired. If you previously added a `Due source
 trial` block to global `AGENTS.md`, `AGENTS.override.md`, or `CLAUDE.md`, review and

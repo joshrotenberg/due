@@ -1,33 +1,28 @@
 # Due plugin
 
-The delegate skill helps an agent give a bounded assignment to Claude Code or
-Codex and verify the outcome. The default path uses the local Due CLI. Start
-with `due run` for one turn and use `due skills show overview` to discover other
-commands and installed guides.
+The plugin installs the Agent Skills that ship with this Due executable.
+Use `delegate` for a bounded assignment, `sessions` for live session status,
+and `setup` for plugin and client configuration. Builds with Recall add
+`recall` for past sessions. Pilot builds add `pilot` for interactive TUIs.
+`work-loop` is a suggested workflow for larger orders. Follow your
+repository's own process.
 
-A host with a Due MCP connection can use the same skill for resident workers
-and follow-ups. Install with `due plugin install --mcp` to write `.mcp.json`
-in the package and reference it from both host manifests. It launches the
-absolute Due executable with `mcp`, using the directory where the host starts
-it. That directory bounds the `run` tool. With Recall built in, the Recall
-tools can read every available Claude Code and Codex session on the machine.
-A `[mcp_servers.due]` table in Codex's `config.toml` takes precedence over
-the plugin server. See `due skills show mcp` for tool details and named profiles.
+Each directory under `skills/` has a complete `SKILL.md`. Detailed guides
+live in `delegate/references/` and `setup/references/`. Use `due skills list`
+for entry names and kinds, or `due skills list --all` to include references.
+`due skills show run` and `due skills show delegate/references/run` both
+print the installed one-shot CLI guide.
 
-CLI delegation needs `due` on PATH. The machine running the worker needs an
-installed and authenticated provider CLI. Installation starts no model work.
-The former source-trial and A/B requirements are retired.
+Use Due MCP tools when the host provides them and the CLI as the fallback.
+Install with `due plugin install --mcp` to register the server with both
+hosts. The server also provides the same skill files over the Skills
+extension. Call `skills/list` for frontmatter, file URIs, sizes and digests,
+then `resources/read` on a URI such as `skill://due/delegate/SKILL.md`.
 
-The work-loop skill is for an order larger than one assignment, such as a
-backlog of issues or one change with independent review. It is a short entry
-that sends the calling agent to `due skills show work-loop`, where the
-procedure lives: split the order into pieces, run each piece through a Due
-worker in its own workspace, check every result, and keep a board and an inbox
-on disk.
-
-The `due:recall` skill searches and reads past Claude Code and Codex sessions.
-It uses `due recall` by default or `recall_find`, `recall_search`, and `recall_sessions` when
-the host has them through Due MCP. It requires a build with the `recall` feature.
+The server's starting directory bounds the `run` tool. Recall tools can
+read sessions across projects. A Codex `[mcp_servers.due]` configuration
+takes precedence over the plugin's server. The machine running a worker
+needs an installed and authenticated provider CLI.
 
 Use `due plugin install --dry-run`, then `due plugin install` to install for
 both hosts, or select `--host claude` or `--host codex`. Reload plugins or start

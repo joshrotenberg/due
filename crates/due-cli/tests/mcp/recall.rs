@@ -13,7 +13,8 @@ async fn mcp_stdio_without_recall_has_no_recall_tools_or_resources() {
             .iter()
             .all(|name| !name.starts_with("recall_"))
     );
-    assert!(init["capabilities"].get("resources").is_none());
+    let templates = peer.call("resources/templates/list", json!({})).await;
+    assert_eq!(templates["resourceTemplates"], json!([]));
 }
 
 #[cfg(feature = "recall")]
