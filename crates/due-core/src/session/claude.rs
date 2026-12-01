@@ -102,6 +102,8 @@ impl Backend {
             })
         };
         let mut client = Claude::builder()
+            // Spawn on a long-lived runtime thread for the Linux parent-death signal.
+            .die_with_parent(true)
             .env(crate::environment::WORKER_DEPTH, child_depth.to_string())
             .termination_signal(TerminationSignal::Interrupt)
             .kill_grace(Duration::from_secs(2));
