@@ -6,12 +6,12 @@ use std::{
 };
 
 use due_core::{
-    Access, Effort, Provider,
+    Effort, Provider,
     oneshot::{self, RunOptions},
     result::{ErrorKind, RunError, Status},
 };
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tower_mcp::{
     CallToolResult, RequestContext, RequestOutcome, TaskContext, TaskOutcome, Tool, ToolBuilder,
@@ -19,22 +19,14 @@ use tower_mcp::{
 };
 
 use super::{
-    App, MAX_CONCURRENT_RUNS, invalid_input, provider_schema, resolve_worker_dir, tool_error,
+    AccessMode, App, MAX_CONCURRENT_RUNS, invalid_input, provider_schema, resolve_worker_dir,
+    tool_error,
 };
 
 const DEFAULT_TIMEOUT_MS: u64 = 1_800_000;
 const MAX_TIMEOUT_MS: u64 = 14_400_000;
 const WALL_CLOCK_SLACK: Duration = Duration::from_secs(2);
 const WALL_CLOCK_POLL: Duration = Duration::from_millis(250);
-
-#[derive(Default, Deserialize, JsonSchema, Serialize)]
-#[serde(rename_all = "lowercase")]
-enum AccessMode {
-    #[default]
-    Read,
-    Edit,
-    Inherit,
-}
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -162,11 +154,7 @@ async fn execute(
         Err(message) => return invalid_input(message),
     };
     let mut options = RunOptions::new(input.provider);
-    options.access = match input.access {
-        AccessMode::Read => Some(Access::Read),
-        AccessMode::Edit => Some(Access::Edit),
-        AccessMode::Inherit => None,
-    };
+    options.access = input.access.into();
     options
         .managed_settings
         .clone_from(&app.config.managed_settings);

@@ -1,14 +1,13 @@
 //! Import only the deny list from the settings scopes disabled for a Claude run.
 
-#[cfg(unix)]
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
 };
 
-use crate::result::DenyFile;
 #[cfg(unix)]
-use crate::result::{DenySkipReason, RunError};
+use crate::result::DenySkipReason;
+use crate::result::{DenyFile, RunError};
 #[cfg(unix)]
 use rustix::{
     fd::AsFd,
@@ -24,6 +23,27 @@ pub(super) struct DenyRules {
     pub files: Vec<DenyFile>,
     #[cfg(unix)]
     rule_bytes: usize,
+}
+
+impl DenyRules {
+    pub fn for_claude(
+        cwd: &Path,
+        parent: &[(OsString, OsString)],
+        managed: Option<&Path>,
+    ) -> Result<Self, RunError> {
+        #[cfg(unix)]
+        return Self::load(
+            cwd,
+            &config_dir(parent)?,
+            managed,
+            crate::access::user_id()?,
+        );
+        #[cfg(not(unix))]
+        {
+            let _ = (cwd, parent, managed);
+            Ok(Self::default())
+        }
+    }
 }
 
 /// Platform location of the administrator's Claude settings file.

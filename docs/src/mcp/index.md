@@ -30,14 +30,34 @@ error if a new worker would exceed the limit. Set `DUE_MAX_WORKER_DEPTH=3`
 in the server's environment to allow depth 3. A live `follow_up` reuses its
 worker at the same depth. Due's SessionStart hook is silent inside workers.
 
-Both `run` and `spawn` remove the calling-session markers and host integration
-variables listed in `crates/due-core/src/environment.rs`. With `access: inherit`,
-`run` passes the remaining server variables through with the incremented
-depth. Resident workers inherit those variables too. The `spawn` result has no
-`env` field to report the removed names.
+Both `run` and `spawn` default to `access: read`. `edit` also allows changes in
+the working directory. Both modes filter secret-looking environment names and
+values. `inherit` uses the provider's default permissions and passes through
+the server environment. Due strips calling-session markers and host integration
+variables in all modes. Both results report environment changes by name in `env`.
+
+`spawn` returns after admission with `access`, `env`, Claude `deny_files` and
+the `native_policy` Due requested. `inspect` shows `reported_policy` after Codex
+opens its thread. Under `read` and `edit`, the run fails if Codex reports a broader policy or omits either field.
+`follow_up` uses the session's selected access.
+
+As with one-shot runs, `read` and `edit` require readable, well-formed Claude
+settings. `spawn` returns `invalid_input` for an unreadable or malformed file.
+Due automatically denies Claude tool permission requests and records each
+denial. With `inherit`, Claude uses native settings for memory, background
+tasks, MCP servers and plugins.
+
+The Codex app server cannot ignore user configuration or exec rules. Resident
+Codex loads both, and configured MCP servers, hooks and notify commands can
+run. A matching allow rule can run a command outside the sandbox. For `read`
+and `edit`, Due sends the sandbox and approval policy as thread parameters and
+fails the run before starting a turn if Codex reports a broader policy.
 
 With `--profiles`, `spawn` selects a
 [named worker](../generated/guides/mcp.md#named-worker-profiles) from the catalog.
+The catalog entry sets the worker's access, with `read` as the default.
+`read` and `edit` reject all resident native policy arguments. Set
+`access: inherit` to keep native arguments in a profile.
 Profile mode serves the nine resident tools. Neither the `session_*` nor the
 `recall_*` tools or Recall resources are available in this mode.
 

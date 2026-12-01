@@ -3,12 +3,14 @@
 use std::{
     collections::HashMap,
     future::Future,
+    path::Path,
     pin::Pin,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
 use codex_wrapper::{
-    Codex,
+    ApprovalPolicy, Codex, SandboxMode,
     app_server::{
         AppServer, AppServerHandle, Notification, RequestId, ServerMessage, ThreadStartParams,
         Turn, TurnStartParams, TurnStatus,
@@ -20,8 +22,9 @@ use tokio::{
     task::JoinHandle,
 };
 
-use super::{CloseError, EventSink, OpenOptions};
+use super::{CloseError, EventSink, Launch, OpenOptions};
 use crate::{
+    CodexReportedPolicy, NativePolicy,
     result::{ErrorKind, RunError, RunResult, Usage},
     types::Provider,
 };
@@ -283,18 +286,22 @@ impl Backend {
         options: &OpenOptions,
         sink: EventSink,
         fork_source: Option<&str>,
-        child_depth: u64,
+        launch: &mut Launch,
     ) -> Result<Self, String> {
         let turn_timeout = options.timeout_duration()?;
         let mut builder = Codex::builder()
             // Spawn on a long-lived runtime thread for the Linux parent-death signal.
             .die_with_parent(true)
-            .env(crate::environment::WORKER_DEPTH, child_depth.to_string())
             .timeout(CONTROL_TIMEOUT)
             .termination_grace(Duration::from_secs(5))
             .output_limit(MAX_OUTPUT);
-        for name in crate::environment::session_markers(std::env::vars_os()) {
-            builder = builder.env_remove(name);
+        if let Some(vars) = &launch.vars {
+            builder = builder.clear_env().envs(vars);
+        } else {
+            builder = builder.envs(&launch.report.env.set);
+            for name in &launch.report.env.removed {
+                builder = builder.env_remove(name);
+            }
         }
         if let Some(binary) = &options.binary {
             builder = builder.binary(binary);
@@ -302,7 +309,7 @@ impl Backend {
         if let Some(cwd) = &options.cwd {
             builder = builder.working_dir(cwd);
         }
-        for argument in &options.native_args {
+        for argument in launch.args.iter().chain(&options.native_args) {
             builder = builder.arg(argument);
         }
         let start = crate::start::Start::begin().await;
@@ -320,6 +327,17 @@ impl Backend {
             .map_err(|e| e.to_string())?;
         start.done();
         let handle = server.handle();
+        let sandbox = match &launch.report.native_policy {
+            Some(NativePolicy::Codex {
+                sandbox_mode: "read-only",
+                ..
+            }) => Some(SandboxMode::ReadOnly),
+            Some(NativePolicy::Codex {
+                sandbox_mode: "workspace-write",
+                ..
+            }) => Some(SandboxMode::WorkspaceWrite),
+            _ => None,
+        };
         let opened = if let Some(id) = fork_source.or(options.resume.as_deref()) {
             let method = if fork_source.is_some() {
                 "thread/fork"
@@ -336,6 +354,10 @@ impl Backend {
             if let Some(model) = &options.model {
                 params["model"] = json!(model);
             }
+            if let Some(sandbox) = sandbox {
+                params["sandbox"] = json!(sandbox);
+                params["approvalPolicy"] = json!(ApprovalPolicy::Never);
+            }
             handle
                 .request(method, params)
                 .await
@@ -346,6 +368,7 @@ impl Backend {
                         json!({"provider":"codex", "method":method, "response":response}),
                         None,
                     );
+                    check_thread_policy(launch, method, &response, options.cwd.as_deref())?;
                     if let Some(source) = fork_source
                         && let Some(ancestry) = response
                             .pointer("/thread/forkedFromId")
@@ -369,18 +392,29 @@ impl Backend {
             if let Some(model) = &options.model {
                 params = params.model(model);
             }
+            if let Some(sandbox) = sandbox {
+                params = params
+                    .sandbox(sandbox)
+                    .approval_policy(ApprovalPolicy::Never);
+            }
             handle
                 .thread_start(params)
                 .await
-                .map(|thread| {
+                .map_err(|error| report_rpc_error(error, &sink, None))
+                .and_then(|thread| {
                     sink.item(
                         "native_response",
                         json!({"provider":"codex", "method":"thread/start", "response":thread.raw}),
                         None,
                     );
-                    thread.id
+                    check_thread_policy(
+                        launch,
+                        "thread/start",
+                        &thread.raw,
+                        options.cwd.as_deref(),
+                    )?;
+                    Ok(thread.id)
                 })
-                .map_err(|error| report_rpc_error(error, &sink, None))
         };
         let thread_id = match opened {
             Ok(id) => id,
@@ -466,6 +500,90 @@ impl Backend {
             .expect("owner task")
             .await
             .map_err(|e| CloseError::Unconfirmed(format!("Codex owner task failed: {e}")))?
+    }
+}
+
+fn check_thread_policy(
+    launch: &mut Launch,
+    method: &str,
+    response: &Value,
+    cwd: Option<&Path>,
+) -> Result<(), String> {
+    let mut reported = CodexReportedPolicy {
+        sandbox: response.get("sandbox").cloned(),
+        approval_policy: response.get("approvalPolicy").cloned(),
+    };
+    for value in reported
+        .sandbox
+        .iter_mut()
+        .chain(reported.approval_policy.iter_mut())
+    {
+        due_session::redact::redact_value(value);
+    }
+    let result = if let Some(NativePolicy::Codex {
+        sandbox_mode,
+        approval_policy,
+    }) = &launch.report.native_policy
+    {
+        // Fail closed: the app server cannot ignore user config, so a
+        // response without either field leaves the policy unconfirmed.
+        let sandbox_allowed = response
+            .get("sandbox")
+            .is_some_and(|sandbox| sandbox_within(sandbox, sandbox_mode, cwd));
+        let approval_allowed = response
+            .get("approvalPolicy")
+            .is_some_and(|policy| policy == *approval_policy);
+        if sandbox_allowed && approval_allowed {
+            Ok(())
+        } else {
+            Err(format!(
+                "Codex {method} reported a broader, unrecognized or missing policy. Requested sandbox {sandbox_mode} and approvalPolicy {approval_policy}. Reported sandbox {} and approvalPolicy {}",
+                policy_value(reported.sandbox.as_ref()),
+                policy_value(reported.approval_policy.as_ref()),
+            ))
+        }
+    } else {
+        Ok(())
+    };
+    launch.reported_policy = Some(Arc::new(reported));
+    result
+}
+
+fn policy_value(value: Option<&Value>) -> String {
+    value.map_or_else(|| "unreported".into(), Value::to_string)
+}
+
+fn sandbox_within(sandbox: &Value, requested: &str, cwd: Option<&Path>) -> bool {
+    let kind = sandbox
+        .as_str()
+        .or_else(|| sandbox.get("type").and_then(Value::as_str));
+    if sandbox
+        .get("networkAccess")
+        .is_some_and(|network| network != false)
+    {
+        return false;
+    }
+    match kind {
+        Some("readOnly" | "read-only") => true,
+        Some("workspaceWrite" | "workspace-write") if requested == "workspace-write" => {
+            sandbox
+                .get("excludeSlashTmp")
+                .is_none_or(|exclude| exclude == true)
+                && sandbox.get("writableRoots").is_none_or(|roots| {
+                    roots.as_array().is_some_and(|roots| {
+                        roots.iter().all(|root| {
+                            root.as_str().is_some_and(|root| {
+                                let root = Path::new(root);
+                                cwd.is_some_and(|cwd| root.starts_with(cwd))
+                                    && !root
+                                        .components()
+                                        .any(|part| part == std::path::Component::ParentDir)
+                            })
+                        })
+                    })
+                })
+        }
+        _ => false,
     }
 }
 
@@ -976,7 +1094,7 @@ mod tests {
             "binary":binary,"cwd":dir.path()}))
         .unwrap();
         let sink = EventSink::new(Provider::Codex, "session".into(), None);
-        let mut backend = Backend::open(&options, sink.clone(), None, 1)
+        let mut backend = Backend::open(&options, sink.clone(), None, &mut Launch::inherited(1))
             .await
             .unwrap();
         let turn = sink.begin().unwrap();

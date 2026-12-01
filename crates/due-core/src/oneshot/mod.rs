@@ -1,35 +1,28 @@
 //! Run one native Claude Code or Codex turn in a child process.
 
-mod access;
 mod claude;
 mod codex;
-mod deny;
 mod observer;
 mod output;
 mod policy;
 mod resume;
 mod schema;
 
-use crate::provenance;
-pub use access::{
+pub use crate::access::{
     interactive_claude_args, interactive_claude_args_with_settings, interactive_codex_args,
     interactive_env, interactive_env_with, validate_env_names,
 };
-pub use deny::managed_settings_path;
+pub use crate::deny::managed_settings_path;
+use crate::{access, deny, provenance, require_utf8_path};
 pub use observer::{ActivityKind, ActivityStatus, RunObserver};
 pub use resume::ResumeCheck;
 
 use std::{
-    collections::BTreeMap,
-    ffi::OsString,
-    future::Future,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
+    collections::BTreeMap, ffi::OsString, future::Future, path::PathBuf, sync::Arc, time::Duration,
 };
 
 use crate::{
-    environment::{WORKER_DEPTH, WorkerDepth},
+    environment::WorkerDepth,
     result::{ErrorKind, Invocation, InvocationEnv, ResumeCheckResult, RunError, RunResult},
     types::{
         Access, Effort, MAX_INPUT, Provider, validate_model, validate_native_id,
@@ -202,20 +195,11 @@ impl Context {
             ));
         }
         let (filtered_vars, env_changes, denies) = if run.access.is_some() {
-            #[cfg(unix)]
             let denies = if run.provider == Provider::Claude {
-                let config = deny::config_dir(&parent)?;
-                deny::DenyRules::load(
-                    &cwd,
-                    &config,
-                    run.managed_settings.as_deref(),
-                    access::user_id()?,
-                )?
+                deny::DenyRules::for_claude(&cwd, &parent, run.managed_settings.as_deref())?
             } else {
                 deny::DenyRules::default()
             };
-            #[cfg(not(unix))]
-            let denies = deny::DenyRules::default();
             let mode = if run.net {
                 access::EnvMode::RunWithNet
             } else {
@@ -224,11 +208,7 @@ impl Context {
             let child = access::child_env(run.provider, parent, &run.env, mode, depth.child());
             (Some(child.vars), child.changes, denies)
         } else {
-            let changes = InvocationEnv {
-                set: BTreeMap::from([(WORKER_DEPTH.into(), depth.child().to_string())]),
-                removed: crate::environment::session_markers(parent),
-                ..Default::default()
-            };
+            let changes = access::inherited_env(parent, depth.child());
             (None, changes, deny::DenyRules::default())
         };
         Ok(Self {
@@ -250,15 +230,6 @@ impl Context {
             env: Some(self.env_changes.clone()),
         }
     }
-}
-
-fn require_utf8_path(path: &Path, label: &str) -> Result<(), RunError> {
-    if path.to_str().is_none() {
-        return Err(RunError::invalid(format!(
-            "{label} path must contain valid UTF-8; choose a UTF-8 path"
-        )));
-    }
-    Ok(())
 }
 
 /// Execute or plan one turn. Use `Arc::new(())` for buffered execution, or
@@ -303,7 +274,7 @@ where
         .with_schema_requested(run.schema.is_some())
 }
 
-async fn execute_turn<C, I>(
+pub(super) async fn execute_turn<C, I>(
     run: &RunOptions,
     prompt: &str,
     progress: &Progress,
