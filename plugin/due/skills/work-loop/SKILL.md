@@ -104,10 +104,9 @@ request or one artifact. For each piece write down:
 - A workspace of its own. For code, one git worktree and branch per piece:
   `git worktree add PATH -b BRANCH origin/MAIN`. Two workers never write to
   the same checkout.
-- Provider, model, and effort for the first attempt. Start with the cheaper
-  setting that has worked for this kind of piece. Use medium effort or higher
-  for reviews. Keep the stronger model and the other provider for retries and
-  for review.
+- Provider, model tier, and effort for the first attempt, sized with the
+  table in `delegate/SKILL.md`. Keep the stronger tier and the other provider
+  for retries and for review.
 
 Follow the repository's own workflow for issues, branches, and pull requests.
 If it asks for a draft pull request before work starts, open it when you
