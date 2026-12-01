@@ -127,6 +127,10 @@ def write_answer():
 
 
 def main():
+    # Due probes one-shot Codex with --version before the turn.
+    if sys.argv[1:] == ["--version"]:
+        print("codex-cli 0.0.0")
+        return
     publish_pid("provider.pid")
     sys.stdin.read()
     mode = os.environ["FIXTURE_MODE"]
