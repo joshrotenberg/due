@@ -141,8 +141,9 @@ and `holder` kind when known. With `unavailable`, the run went ahead unchecked
 and `detail` says why. Dry runs report the same outcomes.
 
 Error kinds are `invalid_input`, `authentication`, `max_turns`, `max_budget`,
-`configuration`, `session_not_found`, `session_busy`, `unsupported`, `provider`, `protocol`, `io`,
-`timeout`, `cancelled`, and `not_found`. Typed wrapper failures and verified
+`configuration`, `session_not_found`, `session_busy`, `worker_depth_limit`,
+`unsupported`, `provider`, `protocol`, `io`, `timeout`, `cancelled`, and
+`not_found`. Typed wrapper failures and verified
 native error codes supply these categories; unrecognized native failures remain
 `provider`. No message parsing is added by Due. `unsupported` covers a reported
 unsupported CLI version. Provider error categories still exit 1; callers can

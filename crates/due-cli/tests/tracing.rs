@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod support;
+
 use serde_json::Value;
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -43,7 +45,7 @@ impl Fixture {
     }
 
     fn command_output(&self, mode: &str, output: &str) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_due"));
+        let mut cmd = support::due_command();
         cmd.args([
             "run",
             "--provider",
@@ -921,7 +923,7 @@ fn codex_error_items_are_redacted_diagnostics_not_activities() {
             assert_eq!(finished["activities_completed"], 1);
             assert_eq!(finished["activities_failed"], 0);
 
-            let summary = run(Command::new(env!("CARGO_BIN_EXE_due"))
+            let summary = run(support::due_command()
                 .args(["trace", "summarize", "--output", "json"])
                 .arg(fixture.trace())
                 .stdout(Stdio::piped())

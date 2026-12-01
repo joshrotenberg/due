@@ -1,7 +1,9 @@
 #![cfg(unix)]
 
+mod support;
+
 use serde_json::Value;
-use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+use std::{fs, os::unix::fs::PermissionsExt};
 
 fn run(provider: &str, mode: &str, traced: bool) -> Value {
     let dir = tempfile::tempdir().unwrap();
@@ -9,7 +11,7 @@ fn run(provider: &str, mode: &str, traced: bool) -> Value {
     let pid_file = dir.path().join("pid");
     fs::write(&binary, include_bytes!("fixtures/output-bounds-agent.sh")).unwrap();
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_due"));
+    let mut command = support::due_command();
     command
         .args([
             "run",

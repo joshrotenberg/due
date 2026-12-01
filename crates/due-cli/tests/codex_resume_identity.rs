@@ -1,7 +1,9 @@
 #![cfg(unix)]
 
+mod support;
+
 use serde_json::Value;
-use std::{fs, os::unix::fs::PermissionsExt, process::Command};
+use std::{fs, os::unix::fs::PermissionsExt};
 
 #[test]
 fn resume_requires_consistent_native_thread_identity_in_buffered_and_traced_runs() {
@@ -25,7 +27,7 @@ fn resume_requires_consistent_native_thread_identity_in_buffered_and_traced_runs
                 Some("protocol"),
             ),
         ] {
-            let mut command = Command::new(env!("CARGO_BIN_EXE_due"));
+            let mut command = support::due_command();
             command
                 .args([
                     "run",
@@ -73,7 +75,7 @@ fn resume_requires_consistent_native_thread_identity_in_buffered_and_traced_runs
             ("exit", "provider"),
             ("mismatch_then_exit", "provider"),
         ] {
-            let mut command = Command::new(env!("CARGO_BIN_EXE_due"));
+            let mut command = support::due_command();
             command
                 .args([
                     "run",
@@ -112,7 +114,7 @@ fn resume_requires_consistent_native_thread_identity_in_buffered_and_traced_runs
         }
         let schema = dir.path().join("schema.json");
         fs::write(&schema, "false").unwrap();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_due"));
+        let mut command = support::due_command();
         command
             .args([
                 "run",
@@ -143,7 +145,7 @@ fn resume_requires_consistent_native_thread_identity_in_buffered_and_traced_runs
         assert_eq!(value["structured_output_present"], true);
         assert_eq!(value["usage"]["input_tokens"], 12);
 
-        let mut command = Command::new(env!("CARGO_BIN_EXE_due"));
+        let mut command = support::due_command();
         command
             .args([
                 "run",
@@ -170,7 +172,7 @@ fn resume_requires_consistent_native_thread_identity_in_buffered_and_traced_runs
         assert_eq!(value["session_id"], "Requested-Thread");
         assert_eq!(value["text"], "FINAL ANSWER");
 
-        let mut command = Command::new(env!("CARGO_BIN_EXE_due"));
+        let mut command = support::due_command();
         command
             .args([
                 "run",
@@ -209,7 +211,7 @@ fn long_failed_turn_identity_conflict_keeps_protocol_and_exit_code() {
     let first_id = "A".repeat(9000);
 
     for traced in [false, true] {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_due"));
+        let mut command = support::due_command();
         command
             .args([
                 "run",

@@ -1,5 +1,7 @@
 //! Session commands against local Claude Code and Codex transcript fixtures.
 
+mod support;
+
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -14,7 +16,7 @@ fn stderr(output: &Output) -> String {
 
 #[test]
 fn help_lists_every_session_command() {
-    let output = Command::new(env!("CARGO_BIN_EXE_due"))
+    let output = support::due_command()
         .args(["session", "--help"])
         .output()
         .expect("due runs");
@@ -69,7 +71,7 @@ impl Machine {
     }
 
     fn due(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_due"));
+        let mut command = support::due_command();
         command
             .env("CLAUDE_CONFIG_DIR", self.home().join("claude"))
             .env("CODEX_HOME", self.home().join("codex"))

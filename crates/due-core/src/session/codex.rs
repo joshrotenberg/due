@@ -283,9 +283,11 @@ impl Backend {
         options: &OpenOptions,
         sink: EventSink,
         fork_source: Option<&str>,
+        child_depth: u64,
     ) -> Result<Self, String> {
         let turn_timeout = options.timeout_duration()?;
         let mut builder = Codex::builder()
+            .env(crate::environment::WORKER_DEPTH, child_depth.to_string())
             .timeout(CONTROL_TIMEOUT)
             .termination_grace(Duration::from_secs(5))
             .output_limit(MAX_OUTPUT);
@@ -972,7 +974,9 @@ mod tests {
             "binary":binary,"cwd":dir.path()}))
         .unwrap();
         let sink = EventSink::new(Provider::Codex, "session".into(), None);
-        let mut backend = Backend::open(&options, sink.clone(), None).await.unwrap();
+        let mut backend = Backend::open(&options, sink.clone(), None, 1)
+            .await
+            .unwrap();
         let turn = sink.begin().unwrap();
         backend
             .start(turn.clone(), "startup-hold".into())

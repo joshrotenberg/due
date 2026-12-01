@@ -299,6 +299,8 @@ pub struct Error {
 pub enum ErrorKind {
     /// Invalid parameters rejected before execution.
     InvalidInput,
+    /// Starting a worker would exceed DUE_MAX_WORKER_DEPTH.
+    WorkerDepthLimit,
     /// Run does not belong to this engine.
     UnknownRun,
     /// Session does not belong to this engine or is unusable.

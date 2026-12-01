@@ -33,6 +33,7 @@ enum SessionStart {
 }
 
 struct Worker {
+    child_depth: u64,
     fork_source: Option<String>,
     options: WorkerOptions,
     manager: Manager,
@@ -62,6 +63,7 @@ struct State {
 }
 struct Inner {
     limits: Limits,
+    depth_env: fn(&str) -> Option<std::ffi::OsString>,
     runtime: Handle,
     state: Mutex<State>,
     changed: Notify,
@@ -80,6 +82,15 @@ pub struct Engine {
 impl Engine {
     /// Create an engine on the current Tokio runtime with explicit resource limits.
     pub fn new(limits: Limits) -> Result<Self, Error> {
+        Self::with_depth_env(limits, |name| std::env::var_os(name))
+    }
+
+    /// Create an engine with an explicit caller environment lookup for depth admission.
+    #[doc(hidden)]
+    pub fn with_depth_env(
+        limits: Limits,
+        depth_env: fn(&str) -> Option<std::ffi::OsString>,
+    ) -> Result<Self, Error> {
         if limits.max_runs == 0 || limits.max_sessions == 0 {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
@@ -96,6 +107,7 @@ impl Engine {
         Ok(Self {
             inner: Arc::new(Inner {
                 limits,
+                depth_env,
                 runtime,
                 state: Mutex::default(),
                 changed: Notify::new(),
@@ -228,6 +240,10 @@ impl Engine {
                 if state.sessions.len() >= self.inner.limits.max_sessions {
                     return Err(Error::new(ErrorKind::Capacity, "worker limit reached"));
                 }
+                let depth = crate::environment::WorkerDepth::from_lookup(self.inner.depth_env);
+                depth
+                    .check()
+                    .map_err(|error| Error::new(ErrorKind::WorkerDepthLimit, error.message))?;
                 let (options, start) = fresh.expect("new worker options");
                 let (native, fork_source) = match start {
                     SessionStart::Fresh => (None, None),
@@ -240,6 +256,7 @@ impl Engine {
                     id.clone(),
                     Session {
                         worker: Arc::new(Worker {
+                            child_depth: depth.child(),
                             fork_source,
                             options,
                             manager: Manager::with_items(Arc::clone(&items)),
@@ -1000,13 +1017,14 @@ async fn drive(
                 .open_with_fork(
                     open_options(&worker.options, native),
                     worker.fork_source.as_deref(),
+                    worker.child_depth,
                 )
                 .await
             {
                 Ok(value) => value,
                 Err(error) => {
                     worker.unavailable.store(true, Ordering::Release);
-                    return failed(worker, RunErrorKind::Provider, error);
+                    return failed(worker, RunErrorKind::Provider, error.message);
                 }
             };
             let handle = opened["session_id"].as_str().unwrap().to_owned();

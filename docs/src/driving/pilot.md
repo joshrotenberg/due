@@ -19,6 +19,11 @@ when someone may need to watch or take the keyboard.
 | `due pilot stop` | Stop the TUI and its tmux server and leave the session file available for resume. |
 | `due pilot list` | List state for pilots in all directories. |
 
+A Pilot session starts at the caller's `DUE_WORKER_DEPTH` plus one. Due's
+SessionStart hook stays silent in that session. The session has one fewer
+level available for delegation under `DUE_MAX_WORKER_DEPTH`. With the
+default limit of 2, a Pilot at depth 1 can launch a worker at depth 2.
+
 Use one driver at a time. A TUI does not see turns appended by another
 process. To move a saved session to a TUI, use
 `due pilot start PROVIDER -r ID`. To move back, use `due pilot stop` and

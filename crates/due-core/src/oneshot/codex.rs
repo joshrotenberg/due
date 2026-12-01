@@ -136,8 +136,9 @@ where
         .termination_grace(Duration::from_secs(2));
     if let Some(vars) = &context.filtered_vars {
         builder = builder.clear_env().envs(vars);
-    } else if let Some(env) = &context.env_changes {
-        for name in &env.removed {
+    } else {
+        builder = builder.envs(&context.env_changes.set);
+        for name in &context.env_changes.removed {
             builder = builder.env_remove(name);
         }
     }

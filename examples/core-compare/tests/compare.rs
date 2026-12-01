@@ -10,6 +10,8 @@ use support::fake_provider;
 fn independent_application_runs_both_providers_and_replays_their_sessions() {
     let workspace = tempfile::tempdir().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_due-core-compare"))
+        .env_remove("DUE_WORKER_DEPTH")
+        .env_remove("DUE_MAX_WORKER_DEPTH")
         .current_dir(workspace.path())
         .env(
             "COMPARE_CLAUDE_BINARY",

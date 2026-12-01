@@ -970,7 +970,7 @@ fn access_is_validated_after_overlay_and_reported_in_the_plan() {
             let value = result(&output, 0, "planned");
             assert_eq!(
                 value["invocation"]["env"],
-                json!({"set":{}, "removed":["CODEX_THREAD_ID"]})
+                json!({"set":{"DUE_WORKER_DEPTH":"1"}, "removed":["CODEX_THREAD_ID"]})
             );
             assert!(!value.to_string().contains("private-marker"));
             assert!(
@@ -1030,7 +1030,7 @@ fn no_access_removes_only_calling_session_markers() {
         for removed in markers {
             assert!(!names.lines().any(|name| name == removed));
         }
-        let report = json!({"set": {}, "removed": markers});
+        let report = json!({"set": {"DUE_WORKER_DEPTH":"1"}, "removed": markers});
         assert_eq!(executed["env"], report);
         let planned = result(&run(command.arg("--dry-run")), 0, "planned");
         assert_eq!(planned["env"], report);
@@ -1041,7 +1041,7 @@ fn no_access_removes_only_calling_session_markers() {
 #[test]
 fn spawned_children_receive_the_planned_environment() {
     let script = r#"#!/bin/sh
-printf '%s\n' "${CODEX_THREAD_ID-unset}" "${ANTHROPIC_MODEL-unset}" "${CLAUDE_CODE_DISABLE_AUTO_MEMORY-unset}" > "$DUE_TEST_DIR/environment"
+printf '%s\n' "${CODEX_THREAD_ID-unset}" "${ANTHROPIC_MODEL-unset}" "${CLAUDE_CODE_DISABLE_AUTO_MEMORY-unset}" "$DUE_WORKER_DEPTH" > "$DUE_TEST_DIR/environment"
 "#.to_owned() + include_str!("fixtures/fake-agent.sh");
     for provider in ["claude", "codex"] {
         for traced in [false, true] {
@@ -1050,6 +1050,7 @@ printf '%s\n' "${CODEX_THREAD_ID-unset}" "${ANTHROPIC_MODEL-unset}" "${CLAUDE_CO
                 let mut command = fixture.command("success");
                 command
                     .args(["--provider", provider, "-p", "test", "--output", "json"])
+                    .env("DUE_WORKER_DEPTH", "1")
                     .env("CODEX_THREAD_ID", "parent")
                     .env("ANTHROPIC_MODEL", "model")
                     .env("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "0");
@@ -1061,12 +1062,52 @@ printf '%s\n' "${CODEX_THREAD_ID-unset}" "${ANTHROPIC_MODEL-unset}" "${CLAUDE_CO
                 }
                 result(&run(&mut command), 0, "succeeded");
                 let expected = match (access, provider) {
-                    (false, _) => "unset\nmodel\n0\n",
-                    (true, "claude") => "unset\nunset\n1\n",
-                    _ => "unset\nmodel\n0\n",
+                    (false, _) => "unset\nmodel\n0\n2\n",
+                    (true, "claude") => "unset\nunset\n1\n2\n",
+                    _ => "unset\nmodel\n0\n2\n",
                 };
                 assert_eq!(fixture.capture("environment"), expected.as_bytes());
             }
+        }
+    }
+}
+
+#[test]
+fn worker_depth_controls_new_runs() {
+    for (caller, maximum, child_depth) in [
+        (None, None, Some("1")),
+        (Some("invalid"), None, Some("1")),
+        (Some("2"), None, None),
+        (Some("2"), Some("invalid"), None),
+        (Some("2"), Some("3"), Some("3")),
+        (None, Some("0"), None),
+    ] {
+        let fixture = Fixture::new("codex");
+        let mut command = fixture.command("success");
+        command.env("HOME", fixture.root.path()).args([
+            "--provider",
+            "codex",
+            "-p",
+            "test",
+            "--output",
+            "json",
+        ]);
+        if let Some(depth) = caller {
+            command.env("DUE_WORKER_DEPTH", depth);
+        }
+        if let Some(depth) = maximum {
+            command.env("DUE_MAX_WORKER_DEPTH", depth);
+        }
+        let output = run(&mut command);
+        if let Some(depth) = child_depth {
+            let value = result(&output, 0, "succeeded");
+            assert_eq!(value["env"]["set"]["DUE_WORKER_DEPTH"], depth);
+            assert!(fixture.was_spawned());
+        } else {
+            let value = result(&output, 1, "failed");
+            assert_eq!(value["error"]["kind"], "worker_depth_limit");
+            result(&run(command.arg("--dry-run")), 0, "planned");
+            assert!(!fixture.was_spawned());
         }
     }
 }
@@ -1481,7 +1522,10 @@ fn access_filters_secrets_from_the_child_without_reporting_values() {
         assert_no_values(&output.stderr);
 
         let output = run(command().args(["--output", "json"]));
-        assert!(result(&output, 0, "succeeded").get("env").is_none());
+        assert_eq!(
+            result(&output, 0, "succeeded")["env"],
+            json!({"set":{"DUE_WORKER_DEPTH":"1"}, "removed":[]})
+        );
         let names = read_names();
         for inherited in ["CUSTOM_TOKEN", "CUSTOM_SETTING", "KEYBOARD_LAYOUT"] {
             assert!(names.lines().any(|name| name == inherited));

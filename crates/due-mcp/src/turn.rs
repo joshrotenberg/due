@@ -196,6 +196,11 @@ async fn execute(
         }
     };
     if let Some(error) = &result.error
+        && error.kind == ErrorKind::WorkerDepthLimit
+    {
+        return tool_error(json!({"kind": error.kind, "message": error.message}));
+    }
+    if let Some(error) = &result.error
         && error.kind == ErrorKind::InvalidInput
     {
         return invalid_input(
