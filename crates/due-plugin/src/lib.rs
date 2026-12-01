@@ -1323,19 +1323,21 @@ where
 fn record_codex_setup(
     root: &Path,
     metadata: &mut Metadata,
-    hook: HookPlan,
+    mut hook: HookPlan,
     users_changed: bool,
 ) -> Result<Option<HookChange>> {
-    let record_changed = metadata.codex_hook != hook.record;
     hook.apply()?;
-    metadata.codex_hook.clone_from(&hook.record);
-    if (users_changed || record_changed)
-        && let Err(error) = write_metadata(root, metadata)
-    {
-        return Err(match hook.restore() {
-            Ok(()) => error,
-            Err(restore) => format!("{error}; could not restore hooks.json: {restore}"),
-        });
+    if users_changed || metadata.codex_hook != hook.record {
+        let previous = std::mem::replace(&mut metadata.codex_hook, hook.record.take());
+        let version = metadata.format_version;
+        if let Err(error) = write_metadata(root, metadata) {
+            metadata.codex_hook = previous;
+            metadata.format_version = version;
+            return Err(match hook.restore() {
+                Ok(()) => error,
+                Err(restore) => format!("{error}; could not restore hooks.json: {restore}"),
+            });
+        }
     }
     Ok(hook.change)
 }
@@ -1364,7 +1366,7 @@ mod tests {
         let path = temp.path().join("hooks.json");
         fs::write(&path, b"{}").unwrap();
         let desired = session_start(Path::new("/example/bin/due"), "codex");
-        let plan = HookPlan::prepare_at(&root, None, Some(desired), path.clone()).unwrap();
+        let mut plan = HookPlan::prepare_at(&root, None, Some(desired), path.clone()).unwrap();
         let edited = br#"{"elsewhere":true}"#;
         fs::write(&path, edited).unwrap();
         let error = plan.apply().unwrap_err();
@@ -1373,39 +1375,54 @@ mod tests {
     }
 
     #[test]
-    fn codex_hook_restores_content_and_mode_if_marker_write_fails() {
-        use std::os::unix::fs::PermissionsExt;
+    fn codex_hook_restores_the_owned_file_if_marker_write_fails() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("package");
-        // An atomic file rename cannot replace an existing directory.
-        fs::create_dir_all(root.join(MARKER)).unwrap();
         let path = temp.path().join("hooks.json");
         let entry = session_start(Path::new("/example/bin/due"), "codex");
         let added = HookPlan::prepare_at(&root, None, Some(entry), path.clone()).unwrap();
-        added.apply().unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
-        let before = fs::read(&path).unwrap();
-        let removal =
-            HookPlan::prepare_at(&root, added.record.as_ref(), None, path.clone()).unwrap();
         let mut metadata = Metadata {
-            format_version: 2,
+            format_version: 1,
             managed_by: "due".into(),
             cli_version: "test".into(),
             claude_hook_version: None,
             hosts: Some(vec!["codex".into()]),
             bundle: BundleOptions::default(),
-            codex_hook: added.record,
+            codex_hook: None,
         };
-        let Err(error) = record_codex_setup(&root, &mut metadata, removal, false) else {
-            panic!("the marker directory should prevent the write");
-        };
-        assert!(!error.contains("could not restore"), "{error}");
-        assert_eq!(fs::read(&path).unwrap(), before);
-        assert_eq!(
-            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o640
-        );
+        record_codex_setup(&root, &mut metadata, added, false).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        let before = fs::read(&path).unwrap();
+        let inode = fs::metadata(&path).unwrap().ino();
+        let marker = root.join(MARKER);
+        let saved = temp.path().join("saved-marker");
+
+        for desired in [None, Some(session_start(Path::new("/new/due"), "codex"))] {
+            let edit =
+                HookPlan::prepare_at(&root, metadata.codex_hook.as_ref(), desired, path.clone())
+                    .unwrap();
+            // An atomic marker write cannot replace a directory.
+            fs::rename(&marker, &saved).unwrap();
+            fs::create_dir(&marker).unwrap();
+            let Err(error) = record_codex_setup(&root, &mut metadata, edit, false) else {
+                panic!("the marker directory should prevent the write");
+            };
+            assert!(!error.contains("could not restore"), "{error}");
+            fs::remove_dir(&marker).unwrap();
+            fs::rename(&saved, &marker).unwrap();
+            metadata = read_metadata(&root).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), before);
+            let restored = fs::metadata(&path).unwrap();
+            assert_eq!(restored.ino(), inode);
+            assert_eq!(restored.permissions().mode() & 0o777, 0o640);
+        }
+
+        let removal =
+            HookPlan::prepare_at(&root, metadata.codex_hook.as_ref(), None, path.clone()).unwrap();
+        record_codex_setup(&root, &mut metadata, removal, false).unwrap();
+        assert!(!path.exists());
     }
 
     #[test]
