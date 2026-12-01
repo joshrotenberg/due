@@ -13,13 +13,28 @@ workers](workers.md), with the differences stated there.
 | `--output text`, failure | Nothing. Partial text is never printed. | Provider diagnostics, then `due: MESSAGE`. |
 | `--output text`, dry run | The [text plan](run.md#dry-run). | Warnings. |
 | `--output json` | Exactly one JSON result followed by a newline, for success, for a plan, and for every failure after argument parsing. | Provider diagnostics, then `due: MESSAGE` on failure. |
+| Result file reservation failure | One JSON result with kind `invalid_input`, in either stdout format. | Nothing. |
 
-- When stderr tracing is enabled, in either format, provider diagnostics and
-  Due's error message MUST NOT be written to stderr. See
+- When stderr tracing is enabled, in either format, Due MUST suppress native
+  diagnostics and normal run error text. See
   [content limits](traces.md#content-limits).
 - A failure to write stdout makes Due exit 1, whatever the run's own status.
   A broken pipe is not reported on stderr.
 - A closed stderr MUST NOT suppress stdout or change the exit code.
+
+### Result file
+
+After a successful `--result-file` reservation, Due MUST publish the final
+result before writing stdout, including after intake rejection, provider
+failure, timeout, cancellation, or a dry run. The file MUST match the exact
+bytes of JSON stdout for the same result, including its trailing newline.
+Due writes and syncs a temporary file in the target directory, then atomically
+renames it over the reservation. On Unix both files are created with mode
+`0600`. Due cleans up the temporary file on write or rename failure.
+
+If publishing fails, Due attempts stdout as usual and reports the failure on
+stderr. Any delivery failure takes precedence over the execution exit code.
+The envelope and the trace's execution status retain the original outcome.
 
 ## Result envelope
 
@@ -31,6 +46,7 @@ SHOULD ignore unknown fields. New optional fields MAY be added within
 | --- | --- | --- | --- |
 | `schema_version` | integer | Always | `1`. |
 | `run_id` | string | When tracing was initialized | The UUID shared with the trace records. |
+| `correlation_id` | string | When the CLI was given a valid label | The caller's `--correlation-id`, also included in `run_started` when traced. |
 | `trace` | object | When tracing was initialized | [Trace delivery summary](traces.md#loss-accounting). |
 | `permission_denials` | object | When any were reported | See [permission denials](#permission-denials). |
 | `provider` | `"claude"`, `"codex"` or null | Always | Null only for an [intake rejection](run.md#validation). |
@@ -107,8 +123,8 @@ started. A null value therefore does not mean the provider did not run.
 | Code | Meaning |
 | --- | --- |
 | 0 | Success, or a dry run that planned. |
-| 1 | Execution failure, or stdout could not be written. |
-| 2 | Invalid input, including command-line usage errors and editor failures. |
+| 1 | Execution failure, or stdout or the final result file could not be written. |
+| 2 | Invalid input, including command-line usage errors, result file reservation failures and editor failures. |
 | 3 | Refused before anything was done: the resume check blocked the run. |
 | 124 | Deadline. |
 | 127 | Provider executable not found. |
@@ -299,7 +315,9 @@ repository's command-line test suite, with a fixture provider.
 | Codex reports a different thread ID and exits nonzero | `failed`, `provider`, 1, with the exit code | The observed thread ID | Unknown. |
 | Codex reports a failed turn with conflicting thread IDs | `failed`, `protocol`, 1, with the exit code | Partial text | Unknown. |
 | A schema run whose turn failed or was stopped | The failure's own status and kind. `answer_schema_validation` stays `not_performed`. | A partial answer that parses as JSON is kept as `structured_output`. It is not a valid answer. | By the failure's row. |
-| Any outcome, and stdout cannot be written | Exit 1. No result reaches the caller. | A trace file, when one was requested, records the execution status in `run_finished`. | Yes, when the run had succeeded. The caller cannot tell without a trace. See [review notes](review.md). |
+| Result file reservation fails | `failed`, `invalid_input`, 2 | The rejection on JSON stdout. An existing path is untouched. | No. This attempt stopped before intake. |
+| Any outcome, and stdout cannot be written | Exit 1 | The published result file, if requested and written. A trace records execution status in `run_finished`. | By the outcome's row when recoverable. Otherwise the provider may have acted. |
+| Any outcome, and the final result file cannot be written | Exit 1 and a stderr notice | The original result on JSON stdout, if delivered. A trace records execution status in `run_finished`. | By the outcome's row when recoverable. Otherwise the provider may have acted. |
 | Any outcome, and stderr is closed | The outcome's own exit code. Stdout is unaffected. | Everything | By the outcome's row. |
 
 A retry is always the caller's decision. Due never retries.

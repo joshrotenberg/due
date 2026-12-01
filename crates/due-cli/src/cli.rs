@@ -337,6 +337,22 @@ pub struct RunCommand {
     #[arg(long, value_enum, default_value = "text", help_heading = "Output")]
     pub output: Output,
 
+    /// Save the JSON result to a new file.
+    #[arg(
+        long_help = "Reserve a new file before resolving the request and replace it with \
+        the final JSON result. Works with either stdout format."
+    )]
+    #[arg(long, value_name = "PATH", help_heading = "Output")]
+    pub result_file: Option<PathBuf>,
+
+    /// Label the result and trace start.
+    #[arg(
+        long_help = "Label the result and trace start with caller-supplied text. Use \
+        1 to 256 UTF-8 bytes without control characters."
+    )]
+    #[arg(long, value_name = "TEXT", help_heading = "Progress")]
+    pub correlation_id: Option<String>,
+
     /// Answer JSON Schema file.
     #[arg(
         long_help = "Request a structured answer with a provider-supported JSON Schema. \

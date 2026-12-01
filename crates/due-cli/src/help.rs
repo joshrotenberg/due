@@ -272,6 +272,9 @@ EXAMPLES:
     due run --request worker.json -p Review --trace --trace-file new-run.jsonl
     due trace summarize new-run.jsonl --output json
 
+  Save a result for recovery
+    due run --request worker.json -p Review --result-file result.json
+
   Preview native options
     due run --provider claude -p Review --dry-run -- --max-turns 3
 
@@ -311,8 +314,8 @@ PROFILES AND RESUME:
   hides other processes or denies ps or lsof. --no-resume-check skips the
   check and requires a resume ID.
 
-  A retry after a refusal needs a new --trace-file path if tracing to a file.
-  The refused run already created the trace file. Due never overwrites it.
+  When retrying after a refusal, choose new paths for --trace-file and
+  --result-file if you use them.
   The check and provider start are not atomic. Another process can take the
   session between them.
 
@@ -424,6 +427,11 @@ FILES:
   as cwd and schema, resolve from the caller's working directory even when
   the profile file lives elsewhere.
   --trace-file PATH creates a new JSONL log.
+  --result-file PATH reserves a new file. At settlement it atomically
+  replaces the empty file with the JSON result, regardless of stdout format.
+  If the file is absent, Due stopped before reserving it. If it is empty,
+  consult the trace and native session before retrying. A nonempty file
+  contains the authoritative result.
   --editor creates due-prompt.md in a temporary directory.
   Resume checks read the local roots described by `due session --help`.
   With --access, Codex still reads ~/.codex/AGENTS.md.
@@ -437,6 +445,8 @@ OUTPUT AND EXIT CODES:
   3  Refused, nothing was done, for a reason the caller can act on.
      For due run, the session check blocked resume before the provider started.
   After parsing, JSON mode returns an envelope on failure too.
+  A result-file reservation failure returns JSON on stdout only and exits 2.
+  If writing the final file fails, Due still writes stdout and exits 1.
   CLI syntax errors use stderr and exit 2.
 
 LEARN MORE:

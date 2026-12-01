@@ -33,6 +33,8 @@ pub struct RunResult {
     /// use the Due turn ID, independently of tracing.
     /// The `oneshot::execute` library path leaves this unset.
     pub run_id: Option<String>,
+    /// Caller-supplied label set by the `due run` CLI.
+    pub correlation_id: Option<String>,
     /// Trace delivery summary, when tracing was enabled.
     pub trace: Option<TraceSummary>,
     /// Tool permission denials reported by the provider.
@@ -245,6 +247,7 @@ impl Serialize for RunResult {
         let count = 14
             + usize::from(has_denials)
             + usize::from(self.run_id.is_some())
+            + usize::from(self.correlation_id.is_some())
             + usize::from(self.trace.is_some())
             + usize::from(self.resume_check.is_some())
             + usize::from(self.invocation.is_some())
@@ -256,6 +259,9 @@ impl Serialize for RunResult {
         fields.serialize_field("schema_version", &self.schema_version)?;
         if let Some(run_id) = &self.run_id {
             fields.serialize_field("run_id", run_id)?;
+        }
+        if let Some(correlation_id) = &self.correlation_id {
+            fields.serialize_field("correlation_id", correlation_id)?;
         }
         if let Some(trace) = &self.trace {
             fields.serialize_field("trace", trace)?;
@@ -603,6 +609,7 @@ impl RunResult {
         Self {
             schema_version: 1,
             run_id: None,
+            correlation_id: None,
             trace: None,
             permission_denials: PermissionDenials::default(),
             provider,

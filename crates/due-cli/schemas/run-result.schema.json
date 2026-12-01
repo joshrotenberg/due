@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Due run result version 1",
-  "description": "One JSON stdout envelope from due run --output json, including plans and errors. This is the transport envelope, not a model-answer schema.",
+  "description": "One JSON result from due run --output json or --result-file, including plans and errors. This is the transport envelope, not a model-answer schema.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -27,6 +27,13 @@
       "type": "string",
       "minLength": 1,
       "description": "For due run, present when tracing was initialized. Resident turn results use the Due turn ID, independently of tracing."
+    },
+    "correlation_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "not": { "pattern": "[\\u0000-\\u001f\\u007f-\\u009f]" },
+      "description": "Caller-supplied --correlation-id, limited to 256 UTF-8 bytes."
     },
     "trace": {
       "type": "object",

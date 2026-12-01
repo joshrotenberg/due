@@ -41,7 +41,11 @@ fn unsupported() -> RunError {
 }
 
 pub fn write_notice(notice: serde_json::Value) {
-    // A stopped JSONL consumer must not hold the run open.
+    write_stderr_notice(notice.to_string());
+}
+
+pub fn write_stderr_notice(notice: String) {
+    // A stopped stderr consumer must not hold the run open.
     let (done, written) = std::sync::mpsc::channel();
     let _ = std::thread::Builder::new().spawn(move || {
         let _ = writeln!(io::stderr().lock(), "{notice}");

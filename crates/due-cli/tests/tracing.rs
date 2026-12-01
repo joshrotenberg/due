@@ -718,10 +718,16 @@ fn trace_file_alone_does_not_print_trace_records_to_stderr() {
 fn bare_trace_uses_text_stderr_and_keeps_stdout_json() {
     for provider in ["claude", "codex"] {
         let fixture = Fixture::new(provider);
-        let output = run(fixture.command("success").arg("--trace"));
+        let output =
+            run(fixture
+                .command("success")
+                .args(["--trace", "--correlation-id", "trace check"]));
         let value = result(&output, 0, "succeeded");
         assert_eq!(value["text"], "FINAL TRACED ANSWER");
         assert!(!output.stderr.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).lines().any(|line| {
+            line.contains("run_started") && line.contains("correlation_id=\"trace check\"")
+        }));
         // Text trace need not have fixed punctuation, but is not a JSONL sink.
         assert!(
             String::from_utf8_lossy(&output.stderr)
@@ -1022,6 +1028,220 @@ fn trace_interval_requires_enabled_tracing_and_positive_duration() {
 }
 
 #[test]
+fn result_file_matches_json_stdout_and_correlates_the_trace_start() {
+    let fixture = Fixture::new("codex");
+    let path = fixture.dir.path().join("result.json");
+    let label = "é".repeat(128);
+    let output = run(fixture
+        .command("success")
+        .arg("--trace-file")
+        .arg(fixture.trace())
+        .arg("--result-file")
+        .arg(&path)
+        .args(["--correlation-id", &label]));
+    let value = result(&output, 0, "succeeded");
+    assert_eq!(value["correlation_id"], label);
+    assert_eq!(value["session_id"], "trace-session");
+    assert_eq!(fs::read(&path).unwrap(), output.stdout);
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let events = records(&fs::read(fixture.trace()).unwrap());
+    check_trace(&events, "codex", &value["run_id"], "succeeded", 0);
+    assert_eq!(events[0]["correlation_id"], label);
+    assert!(
+        events[1..]
+            .iter()
+            .all(|event| event.get("correlation_id").is_none())
+    );
+    for name in ["argv", "stdin"] {
+        assert!(
+            !fs::read(fixture.dir.path().join(name))
+                .unwrap()
+                .windows(label.len())
+                .any(|window| window == label.as_bytes())
+        );
+    }
+}
+
+#[test]
+fn result_file_records_provider_failure_intake_rejection_and_dry_run() {
+    for (mode, args, exit, status, kind) in [
+        ("nonzero", &[][..], 1, "failed", Some("provider")),
+        (
+            "success",
+            &["--request", "missing-request.json"][..],
+            2,
+            "failed",
+            Some("invalid_input"),
+        ),
+        ("success", &["--dry-run"][..], 0, "planned", None),
+    ] {
+        let fixture = Fixture::new("codex");
+        let path = fixture.dir.path().join("result.json");
+        let output = run(fixture
+            .command(mode)
+            .current_dir(fixture.dir.path())
+            .arg("--result-file")
+            .arg(&path)
+            .args(["--correlation-id", "attempt-a"])
+            .args(args));
+        let value = result(&output, exit, status);
+        assert_eq!(value["error"]["kind"].as_str(), kind);
+        assert_eq!(value["correlation_id"], "attempt-a");
+        assert_eq!(fs::read(path).unwrap(), output.stdout);
+        assert_eq!(fixture.dir.path().join("argv").exists(), mode == "nonzero");
+    }
+}
+
+#[test]
+fn result_file_reservation_failure_stops_before_intake_and_tracing() {
+    let fixture = Fixture::new("codex");
+    let existing = fixture.dir.path().join("existing.json");
+    fs::write(&existing, b"previous result").unwrap();
+    let missing = fixture.dir.path().join("missing/result.json");
+    for (path, format) in [(&existing, "json"), (&missing, "text")] {
+        let output = run(fixture
+            .command_output("success", format)
+            .args([
+                "--request",
+                "missing-request.json",
+                "--trace=json",
+                "--trace-file",
+            ])
+            .arg(fixture.trace())
+            .arg("--result-file")
+            .arg(path));
+        let value = result(&output, 2, "failed");
+        assert_eq!(value["error"]["kind"], "invalid_input");
+        let message = value["error"]["message"].as_str().unwrap();
+        assert!(message.contains("create result file"));
+        assert!(message.contains(path.to_str().unwrap()));
+        assert!(output.stderr.is_empty());
+        assert!(!fixture.trace().exists());
+        assert!(!fixture.dir.path().join("argv").exists());
+    }
+    assert_eq!(fs::read(existing).unwrap(), b"previous result");
+    assert!(!missing.exists());
+}
+
+#[test]
+fn result_file_still_contains_json_with_text_stdout() {
+    let fixture = Fixture::new("codex");
+    let output = run(fixture
+        .command_output("success", "text")
+        .current_dir(fixture.dir.path())
+        .args(["--result-file", "result.json"]));
+    assert!(output.status.success());
+    assert_eq!(output.stdout, b"FINAL TRACED ANSWER\n");
+    let value: Value =
+        serde_json::from_slice(&fs::read(fixture.dir.path().join("result.json")).unwrap()).unwrap();
+    assert_eq!(value["status"], "succeeded");
+    assert_eq!(value["text"], "FINAL TRACED ANSWER");
+    assert!(value.get("correlation_id").is_none());
+}
+
+#[test]
+fn result_file_records_invalid_correlation_ids_without_echoing_them() {
+    let fixture = Fixture::new("codex");
+    for (index, label) in [
+        "".into(),
+        "é".repeat(129),
+        "line\nbreak".into(),
+        "\u{85}".into(),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let path = fixture.dir.path().join(format!("result-{index}.json"));
+        let output = run(fixture
+            .command("success")
+            .arg("--result-file")
+            .arg(&path)
+            .args(["--trace-file"])
+            .arg(fixture.trace())
+            .args(["--correlation-id", label]));
+        let value = result(&output, 2, "failed");
+        assert_eq!(value["error"]["kind"], "invalid_input");
+        assert!(
+            value["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("--correlation-id")
+        );
+        assert!(value.get("correlation_id").is_none());
+        assert_eq!(fs::read(path).unwrap(), output.stdout);
+        assert!(!fixture.trace().exists());
+        assert!(!fixture.dir.path().join("argv").exists());
+    }
+}
+
+#[test]
+fn result_file_reservation_is_empty_while_provider_runs_and_survives_closed_stdout() {
+    let fixture = Fixture::new("codex");
+    let path = fixture.dir.path().join("result.json");
+    let mut child = fixture
+        .command("gated")
+        .arg("--result-file")
+        .arg(&path)
+        .spawn()
+        .unwrap();
+    wait_ready(&fixture, &mut child);
+    let metadata = fs::metadata(&path).unwrap();
+    assert_eq!(metadata.len(), 0);
+    assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+    drop(child.stdout.take());
+    fs::write(fixture.dir.path().join("release"), b"go").unwrap();
+    let output = finish(child);
+    assert_eq!(output.status.code(), Some(1));
+    let value: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    assert_eq!(value["status"], "succeeded");
+    assert_eq!(value["session_id"], "trace-session");
+}
+
+#[test]
+fn result_file_publish_failure_keeps_json_stdout_and_cleans_up() {
+    let fixture = Fixture::new("codex");
+    let path = fixture.dir.path().join("result.json");
+    let mut child = fixture
+        .command("gated")
+        .arg("--result-file")
+        .arg(&path)
+        .arg("--trace=json")
+        .spawn()
+        .unwrap();
+    wait_ready(&fixture, &mut child);
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    fs::write(fixture.dir.path().join("release"), b"go").unwrap();
+    let output = finish(child);
+    let value = result(&output, 1, "succeeded");
+    assert!(value["error"].is_null());
+    let events = records(&output.stderr);
+    let (notice, progress) = events.split_last().unwrap();
+    check_trace(progress, "codex", &value["run_id"], "succeeded", 0);
+    assert_eq!(notice["event"], "result_file_error");
+    assert!(
+        notice["message"]
+            .as_str()
+            .unwrap()
+            .contains(path.to_str().unwrap())
+    );
+    assert!(
+        !fs::read_dir(fixture.dir.path())
+            .unwrap()
+            .flatten()
+            .any(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".due-result-")
+            })
+    );
+}
+
+#[test]
 fn concurrent_trace_files_have_distinct_run_ids() {
     let claude = Fixture::new("claude");
     let codex = Fixture::new("codex");
@@ -1069,6 +1289,7 @@ fn traced_timeout_and_ctrl_c_report_final_outcome_after_process_cleanup() {
     });
     cases::run_cases(cases, |(provider, cancel)| {
         let fixture = Fixture::new(provider);
+        let path = fixture.dir.path().join("result.json");
         let mut child = fixture
             .command("blocked")
             .env(
@@ -1080,6 +1301,8 @@ fn traced_timeout_and_ctrl_c_report_final_outcome_after_process_cleanup() {
                 "--timeout",
                 if cancel { "30s" } else { "2s" },
             ])
+            .arg("--result-file")
+            .arg(&path)
             .spawn()
             .unwrap();
         wait_ready(&fixture, &mut child);
@@ -1095,6 +1318,7 @@ fn traced_timeout_and_ctrl_c_report_final_outcome_after_process_cleanup() {
             (124, "timed_out", "timeout")
         };
         let value = result(&output, code, status);
+        assert_eq!(fs::read(path).unwrap(), output.stdout);
         let events = records(&output.stderr);
         check_trace(&events, provider, &value["run_id"], status, code);
         assert_eq!(events.last().unwrap()["error_kind"], kind);
