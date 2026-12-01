@@ -132,9 +132,11 @@ Resident `native_args` deliberately supports a narrower set than `due run`:
   [workspace profile](https://github.com/joshrotenberg/due/blob/main/examples/codex-workspace-profile.json). This is Codex's
   existing argument syntax; the Due profile remains JSON.
 - Claude: `--allowedTools` / `--allowed-tools`, `--disallowedTools` /
-  `--disallowed-tools`, and `--permission-mode`, each with one argument value.
-  Use a comma-separated value for multiple tool patterns. Supported modes are
-  `default`, `acceptEdits`, `plan`, `dontAsk` and `bypassPermissions`.
+  `--disallowed-tools`, `--permission-mode` and `--tools`, each with one
+  argument value, plus the switches `--restricted` and `--strict-mcp-config`,
+  which take no value. Use a comma-separated value for multiple tool patterns.
+  `--tools` also accepts an empty value. Supported modes are `default`,
+  `acceptEdits`, `plan`, `dontAsk` and `bypassPermissions`.
 
 Other flags/config keys, including transport and session-routing overrides,
 fail before provider launch. This validation protects the resident transport;

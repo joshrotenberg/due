@@ -117,11 +117,13 @@ reject anything else before the provider starts:
   `sandbox_workspace_write.network_access`, `.writable_roots`,
   `.exclude_slash_tmp`, `.exclude_tmpdir_env_var`.
 - Claude: `--allowedTools` / `--allowed-tools`, `--disallowedTools` /
-  `--disallowed-tools`, `--permission-mode`. One value each; join several tool
-  patterns with commas. Modes: `default`, `acceptEdits`, `plan`, `dontAsk`,
+  `--disallowed-tools`, `--permission-mode` and `--tools`, one value each
+  (`--tools` also accepts an empty value), plus the switches `--restricted` and
+  `--strict-mcp-config`, which take no value. Join several tool patterns with
+  commas. Modes: `default`, `acceptEdits`, `plan`, `dontAsk`,
   `bypassPermissions`.
 
-So a profile written for `due run` that uses `--max-turns`, `--tools`,
+So a profile written for `due run` that uses `--max-turns`,
 `--permission-prompts` or other Codex config keys works for `run` but fails to
 open a resident session. Keep a separate profile for each surface when needed.
 Native permissions stay in force and are not made equivalent between providers.

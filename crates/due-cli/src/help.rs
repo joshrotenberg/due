@@ -584,8 +584,9 @@ pub const PLUGIN: &str = r#"EXAMPLES:
     due plugin uninstall # Remove the plugin and its package
 
 SCOPE:
-  The plugin bundles due:delegate, due:work-loop and due:recall. The commands
-  manage a local package and its registration through each selected host CLI.
+  The plugin bundles the delegate, sessions, setup and work-loop skills, plus
+  recall and pilot in builds with those features. The commands manage a local
+  package and its registration through each selected host CLI.
   They do not install or remove Due or provider binaries, manage credentials,
   or start a model turn. --host both|claude|codex selects hosts and defaults
   to both. --install-dir, --claude-bin and --codex-bin apply to every
@@ -614,9 +615,10 @@ pub const PLUGIN_INSTALL: &str = r#"EXAMPLES:
     due plugin install --host codex # Install/update only Codex's plugin
 
 WHAT SETUP DOES:
-  The binary embeds the delegate, work-loop and recall skills and the
-  manifests. Apply refreshes the managed package and registers it through each
-  selected host CLI. Existing matching marketplace registrations are retained.
+  The binary embeds the manifests and the skills enabled in this build:
+  delegate, sessions, setup and work-loop, plus recall and pilot where built.
+  Apply refreshes the managed package and registers it through each selected
+  host CLI. Existing matching marketplace registrations are retained.
   Keep the package directory in place and due on the host's PATH. The caller
   manages Due, provider binaries, and credentials. Setup starts no model work.
   Installed versions use <base>+due.<hash> for the package files and managed

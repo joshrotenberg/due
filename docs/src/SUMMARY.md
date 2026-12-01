@@ -52,6 +52,23 @@
 
 - [Rust library API](library-api.md)
 
+# Specification
+
+- [Scope and conformance](spec/index.md)
+  - [One-shot run](spec/run.md)
+  - [Library operations](spec/library.md)
+  - [Access modes and environment](spec/access.md)
+  - [Process lifecycle](spec/lifecycle.md)
+  - [Results](spec/results.md)
+  - [Traces](spec/traces.md)
+  - [Resident workers](spec/workers.md)
+  - [Local sessions](spec/sessions.md)
+  - [Recall](spec/recall.md)
+  - [Surfaces](spec/surfaces.md)
+  - [Plugin](spec/plugin.md)
+  - [Pilot](spec/pilot.md)
+  - [Review notes](spec/review.md)
+
 # Reference
 
 - [Schemas, exit codes, environment, and files](reference.md)
