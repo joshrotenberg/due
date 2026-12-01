@@ -217,7 +217,7 @@ fn search_and_find_use_the_transcript_key_rules_at_the_same_record_indexes() {
         let mut indexes = Vec::new();
         for (hit, located) in matches.iter().zip(placed) {
             assert!(
-                hit.excerpt.contains("[ordinaryfixturevalue]"),
+                &hit.excerpt[hit.match_offsets[0].clone()] == TOOL_PUBLIC,
                 "{}",
                 hit.excerpt
             );

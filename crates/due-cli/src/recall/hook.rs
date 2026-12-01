@@ -19,6 +19,9 @@ struct SessionStart {
 }
 
 pub(super) fn execute(provider: Option<Provider>) -> ExitCode {
+    if due_core::worker_depth() > 0 {
+        return ExitCode::SUCCESS;
+    }
     let mut input = String::new();
     if let Ok(bytes) = io::stdin()
         .take(MAX_PAYLOAD_BYTES + 1)

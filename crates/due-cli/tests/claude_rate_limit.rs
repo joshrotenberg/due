@@ -3,6 +3,8 @@
 //! Wrapper rate-limit and quota classifications are provider failures, while
 //! credential failures remain authentication, with and without tracing.
 
+mod support;
+
 use serde_json::Value;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -27,7 +29,7 @@ impl Fixture {
     }
 
     fn command(&self, mode: &str, trace: bool) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_due"));
+        let mut cmd = support::due_command();
         cmd.args([
             "run",
             "--provider",

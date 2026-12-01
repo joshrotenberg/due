@@ -1,4 +1,67 @@
-use std::{borrow::Cow, ffi::OsString};
+use std::{
+    borrow::Cow,
+    ffi::{OsStr, OsString},
+};
+
+use crate::result::{ErrorKind, RunError};
+
+pub(crate) const WORKER_DEPTH: &str = "DUE_WORKER_DEPTH";
+const MAX_WORKER_DEPTH: &str = "DUE_MAX_WORKER_DEPTH";
+const DEFAULT_MAX_DEPTH: u64 = 2;
+
+fn number(value: Option<&OsStr>) -> Option<u64> {
+    value?.to_str()?.parse().ok()
+}
+
+/// Depth of the calling Due worker, or zero outside a worker.
+pub fn worker_depth() -> u64 {
+    number(std::env::var_os(WORKER_DEPTH).as_deref()).unwrap_or(0)
+}
+
+pub(crate) struct WorkerDepth {
+    caller: u64,
+    maximum: u64,
+}
+
+impl WorkerDepth {
+    #[cfg(feature = "resident")]
+    pub(crate) fn from_lookup(get: impl Fn(&str) -> Option<OsString>) -> Self {
+        Self {
+            caller: number(get(WORKER_DEPTH).as_deref()).unwrap_or(0),
+            maximum: number(get(MAX_WORKER_DEPTH).as_deref()).unwrap_or(DEFAULT_MAX_DEPTH),
+        }
+    }
+
+    #[cfg(feature = "oneshot")]
+    pub(crate) fn from_parent(parent: &[(OsString, OsString)]) -> Self {
+        let get = |name| {
+            parent.iter().find_map(|(key, value)| {
+                (platform_name(key.to_str()?) == name).then_some(value.as_os_str())
+            })
+        };
+        Self {
+            caller: number(get(WORKER_DEPTH)).unwrap_or(0),
+            maximum: number(get(MAX_WORKER_DEPTH)).unwrap_or(DEFAULT_MAX_DEPTH),
+        }
+    }
+
+    pub(crate) fn child(&self) -> u64 {
+        self.caller.saturating_add(1)
+    }
+
+    pub(crate) fn check(&self) -> Result<(), RunError> {
+        if self.caller >= self.maximum {
+            return Err(RunError::new(
+                ErrorKind::WorkerDepthLimit,
+                format!(
+                    "cannot start another worker with {WORKER_DEPTH}={} and {MAX_WORKER_DEPTH}={}",
+                    self.caller, self.maximum
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
 
 pub(crate) fn platform_name(name: &str) -> Cow<'_, str> {
     if cfg!(windows) {

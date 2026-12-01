@@ -131,8 +131,9 @@ validate constraints, convert incompatible schemas, repair answers, or retry.
   Trace-enabled runs also include `run_id` and a trace delivery summary.
 
 Read typed errors before interpreting prose: `authentication`, `max_turns`,
-`max_budget`, `configuration`, `session_not_found`, `session_busy`, `unsupported`, `provider`,
-`protocol`, `io`, `invalid_input`, `timeout`, `cancelled`, and `not_found`.
+`max_budget`, `configuration`, `session_not_found`, `session_busy`,
+`worker_depth_limit`, `unsupported`, `provider`, `protocol`, `io`,
+`invalid_input`, `timeout`, `cancelled`, and `not_found`.
 Unknown native failures remain `provider`. Missing Claude structured data or
 invalid Codex JSON on an otherwise successful schema run becomes `protocol`.
 An earlier native, timeout, or cancellation failure keeps its category.

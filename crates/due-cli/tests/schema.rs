@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod support;
+
 use serde_json::{Value, json};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -35,7 +37,7 @@ impl Fixture {
     }
 
     fn command(&self, mode: &str) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_due"));
+        let mut command = support::due_command();
         command
             .args([
                 "run",

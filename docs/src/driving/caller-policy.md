@@ -31,6 +31,13 @@ messages, publication, broader permissions, recursive delegation or unrelated
 changes. Any nested delegation must follow the assignment's explicit scope.
 Parallel writers need separate caller-managed workspaces.
 
+Every worker gets `DUE_WORKER_DEPTH` equal to its caller's depth plus one.
+An absent or invalid depth counts as zero. The default maximum of 2 lets a
+worker at depth 1 delegate once more through `due run`, MCP `run`, or MCP
+`spawn`. At the limit, these calls return `worker_depth_limit`. For an
+assignment that needs a third level, set `DUE_MAX_WORKER_DEPTH=3` in the
+launching environment. Due's SessionStart hook is silent inside a worker.
+
 ## Accept work independently
 
 Execution success is separate from acceptance. Inspect the diff, artifacts and

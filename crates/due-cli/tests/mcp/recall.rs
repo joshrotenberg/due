@@ -225,6 +225,8 @@ mod enabled {
         for expected in [
             "--cwd",
             "expected_revision",
+            "include_noise=true",
+            "detail=true",
             "[redacted:<kind>]",
             "historical data",
             "session_last",
@@ -254,6 +256,10 @@ mod enabled {
             assert_eq!(tool["inputSchema"]["required"], json!([required]));
             let description = tool["description"].as_str().unwrap();
             assert!(description.contains(name));
+            if matches!(name, "recall_search" | "recall_find") {
+                assert!(description.contains("include_noise=true"), "{description}");
+                assert!(description.contains("detail=true"), "{description}");
+            }
             if name == "recall_find" {
                 for phrase in [
                     "session_last",

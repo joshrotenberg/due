@@ -17,6 +17,11 @@ Start in the working directory with `due pilot start claude` or
 `due pilot start codex`. Send a prompt with `due pilot say`, hand over the
 keyboard with `due pilot take`, and finish with `due pilot stop`.
 
+A Pilot session starts at the caller's `DUE_WORKER_DEPTH` plus one. Due's
+SessionStart hook stays silent in that session. The session has one fewer
+level available for delegation under `DUE_MAX_WORKER_DEPTH`. With the
+default limit of 2, a Pilot at depth 1 can launch a worker at depth 2.
+
 Use one driver at a time. A TUI does not see turns another process appends
 to its session. To move a saved session to a TUI, finish the headless turn
 and run `due pilot start PROVIDER -r ID` from the working directory. To

@@ -1,5 +1,7 @@
 #![cfg(all(feature = "rpc", unix))]
 
+mod support;
+
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -41,6 +43,52 @@ fn spawn_rpc(command: &mut Command) -> Child {
     command.spawn().unwrap()
 }
 
+fn write_fake_provider(binary: &Path) {
+    fs::write(
+        binary,
+        include_bytes!("../../due-core/tests/fixtures/session-agent.sh"),
+    )
+    .unwrap();
+    fs::set_permissions(binary, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn session_open_enforces_worker_depth_before_launch() {
+    for caller in ["1", "2"] {
+        let home = tempfile::tempdir().unwrap();
+        let mut command = support::due_command();
+        command
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", home.path())
+            .env("DUE_WORKER_DEPTH", caller)
+            .env("DUE_MAX_WORKER_DEPTH", "2");
+        let mut client =
+            Client::with_fixture(command, false, |_| Stdio::null(), write_fake_provider);
+        let root = client.dir.path().to_owned();
+        let response = client.call(
+            "session.open",
+            json!({
+                "provider":"codex", "binary":root.join("provider"), "cwd":root
+            }),
+        );
+        if caller == "2" {
+            let error = &response["error"];
+            assert_eq!(error["code"], -32000);
+            assert_eq!(error["data"]["kind"], "worker_depth_limit");
+            let message = error["message"].as_str().unwrap();
+            assert!(message.contains("DUE_WORKER_DEPTH=2"));
+            assert!(message.contains("DUE_MAX_WORKER_DEPTH=2"));
+            assert!(!root.join("argv").exists());
+        } else {
+            let session = response["result"]["session_id"].as_str().unwrap();
+            assert!(root.join("argv").is_file());
+            client.close(session);
+        }
+        client.eof();
+    }
+}
+
 struct Client {
     dir: TempDir,
     child: Child,
@@ -72,17 +120,11 @@ impl Client {
     }
 
     fn with_stderr(early: bool, stderr: impl FnOnce(&Path) -> Stdio) -> Self {
-        Self::with_fixture(early, stderr, |binary| {
-            fs::write(
-                binary,
-                include_bytes!("../../due-core/tests/fixtures/session-agent.sh"),
-            )
-            .unwrap();
-            fs::set_permissions(binary, fs::Permissions::from_mode(0o755)).unwrap();
-        })
+        Self::with_fixture(support::due_command(), early, stderr, write_fake_provider)
     }
 
     fn with_fixture(
+        mut command: Command,
         early: bool,
         stderr: impl FnOnce(&Path) -> Stdio,
         prepare: impl FnOnce(&Path),
@@ -90,7 +132,7 @@ impl Client {
         let dir = tempfile::tempdir().unwrap();
         prepare(&dir.path().join("provider"));
         let mut child = spawn_rpc(
-            Command::new(env!("CARGO_BIN_EXE_due"))
+            command
                 .arg("rpc")
                 .env("DUE_SESSION_FIXTURE_DIR", dir.path())
                 .env("DUE_SESSION_EARLY", if early { "1" } else { "0" })
@@ -371,6 +413,7 @@ impl Drop for Client {
 fn provenance_client() -> Client {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/provenance-agent.py");
     Client::with_fixture(
+        support::due_command(),
         false,
         |_| Stdio::inherit(),
         |binary| {
@@ -1222,7 +1265,7 @@ fn stalled_stdout_times_out_with_stdin_and_stdout_still_open() {
     }
 
     let mut child = OwnedChild(spawn_rpc(
-        Command::new(env!("CARGO_BIN_EXE_due"))
+        support::due_command()
             .arg("rpc")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

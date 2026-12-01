@@ -526,9 +526,16 @@ fn a_rewrite_during_a_library_read_fails_both_kinds_of_read_and_an_append_does_n
         .unwrap()
         .revision;
 
-    let r = sessions::transcript_at_hooked(&ctx, ID_A, None, 0, None, Some(&id), || {
-        rewrite_keeping_mtime(&path, &same_size_rewrite())
-    });
+    let r = sessions::transcript_at_hooked(
+        &ctx,
+        ID_A,
+        None,
+        sessions::TranscriptOptions {
+            expected_revision: Some(&id),
+            ..Default::default()
+        },
+        || rewrite_keeping_mtime(&path, &same_size_rewrite()),
+    );
     assert!(matches!(r, Err(Error::ChangedWhileReading { .. })), "{r:?}");
 
     // Restore the original content, then do the same through text.
@@ -541,7 +548,7 @@ fn a_rewrite_during_a_library_read_fails_both_kinds_of_read_and_an_append_does_n
 
     let (f, path) = claude_fixture();
     let ctx = f.ctx();
-    let t = sessions::transcript_at_hooked(&ctx, ID_A, None, 0, None, None, || {
+    let t = sessions::transcript_at_hooked(&ctx, ID_A, None, Default::default(), || {
         append(&path, &claude_assistant("appended during the read"))
     })
     .unwrap();

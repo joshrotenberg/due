@@ -10,6 +10,14 @@ describe exactly what that build accepts. For resident sessions see the
 Each `due run` invocation owns one foreground provider run; the caller and operating
 system own concurrency, scheduling, and any later retry.
 
+Due sets `DUE_WORKER_DEPTH` to the caller's depth plus one on every worker.
+An absent or invalid caller depth counts as zero. The default maximum is 2,
+so the first worker can delegate once more. A run that would exceed the
+maximum fails before launch with `worker_depth_limit`. For three levels,
+set `DUE_MAX_WORKER_DEPTH=3` in the caller's environment. Zero blocks even
+a first run. An invalid maximum uses the default. Dry runs can still preview
+the invocation at the limit.
+
 ## Shared options
 
 | Option | Behavior |
@@ -257,9 +265,10 @@ Use Due's `--net` before `--` to enable networking under either access mode.
 
 Native options unknown to Due pass through. The MCP `run` tool applies the
 same environment filter with `read` or `edit`. Without an access mode, the
-provider inherits every variable except calling-session markers and host
-integration variables. MCP `run` with `inherit` and resident workers started
-with `spawn`, `Engine`, or `due rpc` follow the same rule.
+provider inherits the caller's environment with the depth incremented and
+calling-session markers and host integration variables removed. MCP `run` with
+`inherit` and resident workers started with `spawn`, `Engine`, or `due rpc`
+follow the same rule.
 Resident workers use native settings for memory, background tasks, MCP servers
 and plugins.
 One-shot results and dry runs list removed marker names in `env.removed`.
@@ -274,15 +283,15 @@ may create an explicitly requested trace file and a temporary schema snapshot.
 Provider options themselves are shown in dry-run output, including an inline
 Claude schema, so secrets in native options or schemas are not redacted.
 
-Under an access mode, executed JSON results and JSON plans report environment
+Executed JSON results and JSON plans report environment
 changes in top-level `env`. Plans also retain `invocation.env` for compatibility.
 The top-level `access` and `net` fields report the selected policy. `net_note`
 appears where the provider's sandbox limits the network opt-in. Text plans
 display the same selection and any note.
-The `set` map holds fixed values Due supplies. The `removed`, `passed` and
-`not_set` arrays list sorted names of removed, explicitly passed and absent
-variables. Empty `passed`, `not_set` and `cloud_auth` lists are omitted. Text
-plans show counts. Runs using native defaults omit the environment report.
+The `set` map includes the child's `DUE_WORKER_DEPTH` and any other values Due
+supplies. The `removed`, `passed` and `not_set` arrays list sorted names of
+removed, explicitly passed and absent variables. Empty `passed`, `not_set` and
+`cloud_auth` lists are omitted. Text plans show counts.
 Consumers validating against a pinned result schema should update it for
 the top-level `env` field and the newer `passed` and `not_set` fields within it.
 

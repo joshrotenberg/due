@@ -1183,7 +1183,8 @@ INDEX:
   limits."#;
 
 #[cfg(feature = "recall")]
-const RECALL_OUTPUT: &str = r#"  Each result is one JSON document on stdout. Diagnostics go to stderr.
+const RECALL_OUTPUT: &str = r#"  Results default to one JSON document on stdout. Diagnostics go to stderr.
+  Find and search also accept --output text.
   Output redacts recognized secrets by default. --no-redact shows them.
   0 means success. 1 means an operation failed, including session lookup
   and query errors. Doctor can print a report with errors and exit 1.

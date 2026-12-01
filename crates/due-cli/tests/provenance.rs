@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+mod support;
+
 use serde_json::{Value, json};
 use std::{fs, os::unix::fs::symlink, path::Path, process::Command};
 
@@ -41,7 +43,7 @@ fn provenance_run_merges_requests_and_preserves_reports_and_failures() {
         .unwrap();
         for traced in [false, true] {
             for prompt in ["reported", "unknown", "fail"] {
-                let mut command = Command::new(env!("CARGO_BIN_EXE_due"));
+                let mut command = support::due_command();
                 command
                     .args(["run", "--request"])
                     .arg(&profile)
@@ -92,7 +94,7 @@ fn provenance_run_merges_requests_and_preserves_reports_and_failures() {
 fn provenance_planned_defaults_pre_spawn_failures_and_rejected_intake() {
     let directory = tempfile::tempdir().unwrap();
     for provider in ["claude", "codex"] {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_due"));
+        let mut command = support::due_command();
         command
             .args([
                 "run",
@@ -129,7 +131,7 @@ fn provenance_planned_defaults_pre_spawn_failures_and_rejected_intake() {
         assert_eq!(value["provenance"]["requested"]["model"], "alias");
     }
     let value = result(
-        Command::new(env!("CARGO_BIN_EXE_due"))
+        support::due_command()
             .args(["run", "--request"])
             .arg(directory.path().join("missing-request"))
             .args(["--model", "alias", "--effort", "high", "--output", "json"]),

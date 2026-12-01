@@ -55,6 +55,7 @@ impl Backend {
         options: &OpenOptions,
         sink: EventSink,
         fork_source: Option<&str>,
+        child_depth: u64,
     ) -> Result<Self, String> {
         let deadline = options.timeout_duration()?;
         let pending = Pending::default();
@@ -101,6 +102,7 @@ impl Backend {
             })
         };
         let mut client = Claude::builder()
+            .env(crate::environment::WORKER_DEPTH, child_depth.to_string())
             .termination_signal(TerminationSignal::Interrupt)
             .kill_grace(Duration::from_secs(2));
         for name in crate::environment::session_markers(std::env::vars_os()) {

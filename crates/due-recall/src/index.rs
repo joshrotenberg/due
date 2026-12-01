@@ -625,7 +625,7 @@ impl Index {
         }
         // Everything here is derived from the archives, so an unknown schema is rebuilt
         // rather than migrated.
-        tx.execute_batch(&format!(
+        tx.execute_batch(
             "DROP TABLE IF EXISTS records;
              DROP TABLE IF EXISTS sessions;
              CREATE TABLE sessions (
@@ -658,12 +658,9 @@ impl Index {
                  codex_inherited_end INTEGER,
                  last_record_ns INTEGER,
                  UNIQUE (provider, session_id)
-             );
-             CREATE VIRTUAL TABLE records USING fts5(
-                 text, kind UNINDEXED, name UNINDEXED, redacted_text UNINDEXED,
-                 tokenize = '{TOKENIZER}'
-             );"
-        ))?;
+             );",
+        )?;
+        create_records(&tx)?;
         let (schema, projection, settings) = built_with(limits);
         for (key, value) in [
             ("schema", schema),
@@ -1608,6 +1605,9 @@ pub struct SearchOpts {
     /// Words and "quoted phrases", all required. A word or phrase matches as a sequence of
     /// tokens, so a UUID or a snake_case name matches as written.
     pub query: String,
+    /// Include open_with, resource and recorded pull_requests in each session hit.
+    #[serde(default)]
+    pub detail: bool,
     /// Treat `query` as an FTS5 expression (AND, OR, NOT, NEAR, prefix*, column filters).
     #[serde(default)]
     pub fts: bool,
@@ -1661,6 +1661,8 @@ pub struct Match {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub excerpt: String,
+    /// Half-open UTF-8 byte ranges in the returned excerpt.
+    pub match_offsets: Vec<std::ops::Range<usize>>,
 }
 
 pub struct SessionHits {
@@ -2059,10 +2061,16 @@ impl Index {
              WHERE {matcher} AND rowid BETWEEN ?2 AND ?3
              ORDER BY {order_by} LIMIT {per_session}"
         ))?;
-        let re = if opts.regex {
-            search_regex(&opts.query).ok()
+        let matcher = if opts.regex {
+            ExcerptMatcher::Regex(
+                search_regex(&expression).map_err(|e| IndexError::Query(e.to_string()))?,
+            )
         } else {
-            fts_highlighter(&expression)
+            // Reapply FTS5 to display text. Redaction can change both token positions and
+            // length, and the unicode61 tokenizer cannot be reproduced with a Rust regex.
+            let db = Connection::open_in_memory()?;
+            create_records(&db)?;
+            ExcerptMatcher::Fts(db)
         };
 
         let mut hits = Vec::new();
@@ -2078,11 +2086,14 @@ impl Index {
                     params![expression, id << 32, (id << 32) | 0xffff_ffff],
                     |r| {
                         let text: String = r.get(3)?;
+                        let (excerpt, match_offsets) =
+                            matcher.excerpt(&text, &expression, redact)?;
                         Ok(Match {
                             index: r.get::<_, i64>(0)? as usize,
                             kind: r.get(1)?,
                             name: r.get(2)?,
-                            excerpt: excerpt(&text, re.as_ref(), redact),
+                            excerpt,
+                            match_offsets,
                         })
                     },
                 )?
@@ -2143,118 +2154,119 @@ impl Index {
     }
 }
 
-/// A pattern that finds a terms or FTS5 query's words and phrases in a record, for
-/// highlighting. Operators, column names, and grouping are dropped; `word*` matches as a
-/// prefix. Approximate by design: it only decides where the brackets go.
-pub fn fts_highlighter(expression: &str) -> Option<regex::Regex> {
-    let mut pieces: Vec<(String, bool)> = Vec::new();
-    let mut chars = expression.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '"' {
-            let mut phrase = String::new();
-            while let Some(c) = chars.next() {
-                if c == '"' {
-                    if chars.peek() == Some(&'"') {
-                        chars.next();
-                        phrase.push('"');
-                        continue;
-                    }
-                    break;
-                }
-                phrase.push(c);
-            }
-            let prefix = chars.peek() == Some(&'*');
-            pieces.push((phrase, prefix));
-        } else if !c.is_whitespace() && !"(),^+-".contains(c) {
-            let mut word = String::from(c);
-            while let Some(&n) = chars.peek() {
-                if n.is_whitespace() || "()\",".contains(n) {
-                    break;
-                }
-                word.push(n);
-                chars.next();
-            }
-            let word = word.rsplit(':').next().unwrap_or("").to_string();
-            if matches!(word.as_str(), "AND" | "OR" | "NOT") || word.starts_with("NEAR") {
-                continue;
-            }
-            let prefix = word.ends_with('*');
-            pieces.push((word.trim_end_matches('*').to_string(), prefix));
-        }
-    }
-    let alternatives: Vec<String> = pieces
-        .iter()
-        .filter_map(|(text, prefix)| {
-            let words: Vec<String> = text
-                .split(|c: char| !c.is_alphanumeric())
-                .filter(|w| !w.is_empty())
-                .map(regex::escape)
-                .collect();
-            if words.is_empty() {
-                return None;
-            }
-            let body = words.join(r"[^\p{L}\p{N}]+");
-            Some(if *prefix {
-                format!(r"\b{body}[\p{{L}}\p{{N}}]*")
-            } else {
-                format!(r"\b{body}\b")
-            })
-        })
-        .collect();
-    if alternatives.is_empty() {
-        return None;
-    }
-    regex::RegexBuilder::new(&alternatives.join("|"))
-        .case_insensitive(true)
-        .build()
-        .ok()
+fn create_records(db: &Connection) -> rusqlite::Result<()> {
+    db.execute_batch(&format!(
+        "CREATE VIRTUAL TABLE records USING fts5(
+             text, kind UNINDEXED, name UNINDEXED, redacted_text UNINDEXED,
+             tokenize = '{TOKENIZER}'
+         )"
+    ))
 }
 
-/// About 90 characters either side of the first match, with every match in that window
-/// bracketed and whitespace collapsed. With `redact`, the whole text is redacted first, so
-/// neither a bracket inside a key nor the window's edge can keep a key from being caught.
-/// A match that lay inside a secret is gone from the redacted text, and the excerpt shows
-/// the start of the record instead.
-pub fn excerpt(text: &str, re: Option<&regex::Regex>, redact: bool) -> String {
-    let text: std::borrow::Cow<str> = if redact {
+fn display_text(text: &str, redact: bool) -> std::borrow::Cow<'_, str> {
+    if redact {
         crate::redact::redact_str(text)
+    } else {
+        text.into()
+    }
+}
+
+enum ExcerptMatcher {
+    Regex(regex::Regex),
+    Fts(Connection),
+}
+
+type ByteRange = std::ops::Range<usize>;
+
+impl ExcerptMatcher {
+    fn excerpt(
+        &self,
+        text: &str,
+        expression: &str,
+        redact: bool,
+    ) -> rusqlite::Result<(String, Vec<ByteRange>)> {
+        let text = display_text(text, redact);
+        let (excerpt, offsets) = match self {
+            Self::Regex(re) => excerpt_window(&text, re.find_iter(&text).map(|m| m.range())),
+            Self::Fts(db) => fts_excerpt(db, &text, expression)?,
+        };
+        // Cutting a window can create a new token boundary for output redaction.
+        // Return offsets only for the exact string both output adapters will emit.
+        if redact
+            && let std::borrow::Cow::Owned(clean) = crate::redact::redact_str(&excerpt)
+            && clean != excerpt
+        {
+            return Ok((clean, Vec::new()));
+        }
+        Ok((excerpt, offsets))
+    }
+}
+
+fn fts_excerpt(
+    db: &Connection,
+    text: &str,
+    expression: &str,
+) -> rusqlite::Result<(String, Vec<ByteRange>)> {
+    // SQLite highlight() treats NUL as the end of a string when copying text
+    // between matches. A space is also a unicode61 separator of one byte.
+    let tokens = if text.contains('\0') {
+        std::borrow::Cow::Owned(text.replace('\0', " "))
     } else {
         std::borrow::Cow::Borrowed(text)
     };
-    let collapse = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
-    let Some(first) = re.and_then(|re| re.find(&text)) else {
-        let head: String = text.chars().take(180).collect();
-        let more = head.len() < text.len();
-        return format!("{}{}", collapse(&head), if more { "..." } else { "" });
-    };
-    let start = text[..first.start()]
-        .char_indices()
-        .rev()
-        .nth(89)
-        .map(|(i, _)| i)
-        .unwrap_or(0);
-    let end = text[first.end()..]
-        .char_indices()
-        .nth(90)
-        .map(|(i, _)| first.end() + i)
-        .unwrap_or(text.len());
-    let window = &text[start..end];
-    let mut body = String::with_capacity(window.len() + 8);
-    let mut last = 0;
-    for m in re.into_iter().flat_map(|re| re.find_iter(window)) {
-        body.push_str(&window[last..m.start()]);
-        body.push('[');
-        body.push_str(m.as_str());
-        body.push(']');
-        last = m.end();
+    db.prepare_cached("INSERT OR REPLACE INTO records(rowid, text) VALUES (1, ?1)")?
+        .execute([tokens])?;
+    // Distinct end characters keep the delimiter unambiguous even next to
+    // partial copies of itself. Choose one absent from this particular text.
+    let mut marker = String::from("\x02\x03");
+    while text.contains(&marker) {
+        marker.insert(1, '\x04');
     }
-    body.push_str(&window[last..]);
-    format!(
-        "{}{}{}",
-        if start > 0 { "..." } else { "" },
-        collapse(&body),
-        if end < text.len() { "..." } else { "" }
-    )
+    let marked: Option<String> = db
+        .prepare_cached("SELECT highlight(records, 0, ?2, ?2) FROM records WHERE records MATCH ?1")?
+        .query_row(params![expression, marker], |r| r.get(0))
+        .optional()?;
+    let mut pos = 0;
+    let ranges = marked
+        .as_deref()
+        .unwrap_or("")
+        .split(&marker)
+        .enumerate()
+        .filter_map(|(i, part)| {
+            let start = pos;
+            pos += part.len();
+            (i % 2 == 1).then_some(start..pos)
+        });
+    Ok(excerpt_window(text, ranges))
+}
+
+fn excerpt_window(text: &str, ranges: impl Iterator<Item = ByteRange>) -> (String, Vec<ByteRange>) {
+    let mut ranges = ranges.peekable();
+    let (start, end) = match ranges.peek() {
+        Some(first) => {
+            let start = text[..first.start]
+                .char_indices()
+                .rev()
+                .nth(89)
+                .map_or(0, |(i, _)| i);
+            let end = text[first.end..]
+                .char_indices()
+                .nth(90)
+                .map_or(text.len(), |(i, _)| first.end + i);
+            (start, end)
+        }
+        None => (
+            0,
+            text.char_indices().nth(180).map_or(text.len(), |(i, _)| i),
+        ),
+    };
+    let prefix = if start == 0 { "" } else { "..." };
+    let suffix = if end == text.len() { "" } else { "..." };
+    let offsets = ranges
+        .take_while(|m| m.end <= end)
+        .map(|m| m.start - start + prefix.len()..m.end - start + prefix.len())
+        .collect();
+    (format!("{prefix}{}{suffix}", &text[start..end]), offsets)
 }
 
 #[cfg(test)]
@@ -2273,54 +2285,55 @@ mod tests {
     }
 
     #[test]
-    fn an_excerpt_brackets_every_match_in_its_window() {
-        let re = regex::Regex::new("needle").unwrap();
-        assert_eq!(
-            excerpt("a needle, another needle", Some(&re), false),
-            "a [needle], another [needle]"
-        );
+    fn cutting_a_window_creates_a_secret_boundary_and_invalidates_the_offsets() {
+        // The preceding letter prevents the token from matching the redactor. The
+        // window starts at the token, putting it directly after the leading dots.
+        let token = "ghp_012345678901234567890123456789";
+        let padding = " ".repeat(90 - token.len());
+        let text = format!("x{token}{padding}needle");
+        assert_eq!(crate::redact::redact_str(&text), text);
+        let re = ExcerptMatcher::Regex(regex::Regex::new("needle").unwrap());
+        let (raw, offsets) = re.excerpt(&text, "", false).unwrap();
+        assert!(raw.starts_with(&format!("...{token}")));
+        assert_eq!(&raw[offsets[0].clone()], "needle");
+        let (clean, offsets) = re.excerpt(&text, "", true).unwrap();
+        assert_eq!(clean, format!("...[redacted:github]{padding}needle"));
+        assert!(offsets.is_empty());
     }
 
     #[test]
-    fn a_match_inside_a_key_cannot_expose_it() {
-        // The #22 reproduction: a terms match on the key's prefix and a regex match on its
-        // body both used to return the whole key with brackets inside it.
-        let key = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789";
-        let text = format!("fixture key {key} here");
-        let terms = fts_highlighter("\"api03\"").unwrap();
-        let body = regex::RegexBuilder::new("abc")
-            .case_insensitive(true)
-            .build()
-            .unwrap();
-        for re in [&terms, &body] {
-            let e = excerpt(&text, Some(re), true);
-            assert!(!e.contains("sk-ant-api03"), "{e}");
-            assert!(!e.contains("defghijklmnop"), "{e}");
-            assert!(e.contains("[redacted:anthropic]"), "{e}");
-        }
-        // --no-redact still highlights inside the raw text.
-        assert!(excerpt(&text, Some(&terms), false).contains("sk-ant-[api03]-"));
-        assert!(excerpt(&text, Some(&body), false).contains("api03-[abc]def"));
+    fn regex_offsets_follow_the_window_and_keep_literal_brackets() {
+        let re = ExcerptMatcher::Regex(regex::Regex::new("needle").unwrap());
+        let text = format!("{} [needle] 🐈 needle {}", "é".repeat(95), "x".repeat(100));
+        let (excerpt, offsets) = re.excerpt(&text, "", false).unwrap();
+        assert!(excerpt.starts_with("...") && excerpt.ends_with("..."));
+        assert!(excerpt.contains("[needle] 🐈 needle"));
+        let matches: Vec<_> = offsets.into_iter().map(|r| &excerpt[r]).collect();
+        assert_eq!(matches, ["needle", "needle"]);
     }
 
     #[test]
-    fn a_key_at_the_window_edge_is_redacted_before_the_window_is_cut() {
+    fn fts_offsets_survive_nul_and_literal_marker_characters() {
+        let db = Connection::open_in_memory().unwrap();
+        create_records(&db).unwrap();
+        let text = "🦑\0é\x02\x03 [CAFÉ]";
+        let (excerpt, offsets) = fts_excerpt(&db, text, "cafe").unwrap();
+        assert_eq!(excerpt, text);
+        assert_eq!(&excerpt[offsets[0].clone()], "CAFÉ");
+    }
+
+    #[test]
+    fn a_key_is_redacted_before_selecting_match_offsets_or_cutting_the_window() {
         let key = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789";
-        // The match sits 90 characters before the key's middle, so the window ends inside it.
         let text = format!("needle {} {key}", "x".repeat(70));
-        let re = regex::Regex::new("needle").unwrap();
-        let e = excerpt(&text, Some(&re), true);
-        assert!(!e.contains("sk-ant-api03"), "{e}");
-    }
-
-    #[test]
-    fn the_highlighter_drops_operators_and_keeps_phrases_and_prefixes() {
-        let re = fts_highlighter(r#""exact phrase" OR deploy* NOT text:skip"#).unwrap();
-        let hits: Vec<&str> = re
-            .find_iter("an Exact  Phrase, deploying, skip, OR not")
-            .map(|m| m.as_str())
-            .collect();
-        assert_eq!(hits, vec!["Exact  Phrase", "deploying", "skip"]);
+        for pattern in ["api03", "abc", "needle"] {
+            let re = ExcerptMatcher::Regex(regex::Regex::new(pattern).unwrap());
+            let (excerpt, offsets) = re.excerpt(&text, "", true).unwrap();
+            assert!(!excerpt.contains("sk-ant-api03"), "{excerpt}");
+            assert_eq!(offsets.is_empty(), pattern != "needle");
+            let (raw, offsets) = re.excerpt(&text, "", false).unwrap();
+            assert_eq!(&raw[offsets[0].clone()], pattern);
+        }
     }
 
     #[cfg(feature = "mcp")]

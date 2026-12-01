@@ -23,10 +23,18 @@ and tool arguments.
 | `recall_find` | Locate where something was said. Takes the same inputs as `recall_search` and adds turn numbers. |
 | `recall_sessions` | Browse sessions or read metadata, transcript pages or text using `action=list`, `show`, `transcript`, or `text`. |
 
+Each new worker gets `DUE_WORKER_DEPTH` equal to the server's depth plus one.
+An absent or invalid depth counts as zero. By default, `run` and `spawn`
+allow workers at depths 1 and 2. Both return a `worker_depth_limit` tool
+error if a new worker would exceed the limit. Set `DUE_MAX_WORKER_DEPTH=3`
+in the server's environment to allow depth 3. A live `follow_up` reuses its
+worker at the same depth. Due's SessionStart hook is silent inside workers.
+
 Both `run` and `spawn` remove the calling-session markers and host integration
 variables listed in `crates/due-core/src/environment.rs`. With `access: inherit`,
-`run` passes all other server variables through. Resident workers inherit those
-variables too. The `spawn` result has no `env` field to report the removed names.
+`run` passes the remaining server variables through with the incremented
+depth. Resident workers inherit those variables too. The `spawn` result has no
+`env` field to report the removed names.
 
 With `--profiles`, `spawn` selects a
 [named worker](../generated/guides/mcp.md#named-worker-profiles) from the catalog.

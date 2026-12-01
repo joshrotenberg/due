@@ -101,6 +101,10 @@ null-id replies can belong to valid requests that explicitly used `id: null`.
 | `-32000` | Operation failed: unknown session or turn handle, empty prompt, a turn already running, invalid session state, stale interaction, cursor errors, provider startup or cleanup failure |
 | `-32001` | Too many in-flight requests |
 
+When the next worker would exceed `DUE_MAX_WORKER_DEPTH`, `session.open`
+returns `-32000` with `error.data.kind` set to `worker_depth_limit`.
+The message includes the caller's depth and the maximum.
+
 Some `session.open` checks run after parameter/profile resolution: unsupported
 resident `native_args`, an invalid merged `timeout`, or conflicting session
 options currently return `-32000`, even before a provider starts. The code alone

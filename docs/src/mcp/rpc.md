@@ -81,6 +81,10 @@ server can remain usable; a client may choose to fail explicitly on these codes.
 Do not treat every null-id reply as a protocol failure: explicit `id: null`
 requests are valid and their method errors also retain null.
 
+When the next worker would exceed `DUE_MAX_WORKER_DEPTH`, `session.open`
+returns `-32000` with `error.data.kind` set to `worker_depth_limit`.
+The message includes the caller's depth and the maximum.
+
 After parameter/profile resolution, some merged open-option checks (unsupported
 resident `native_args`, invalid `timeout`, conflicting session options) currently
 return `-32000` before provider launch. Preserve their messages; the error code

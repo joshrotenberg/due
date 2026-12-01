@@ -873,7 +873,16 @@ fn consecutive_omitted_records_collapse_into_one_with_a_count() {
     records.push(claude_assistant("done"));
     records.push(json!({"type": "queue-operation"}));
     f.claude("-w", ID_A, &records, 0);
-    let t = sessions::transcript(&f.ctx(), ID_A, None, 0, None).unwrap();
+    let t = sessions::transcript_page(
+        &f.ctx(),
+        ID_A,
+        None,
+        sessions::TranscriptOptions {
+            include_noise: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     let recs = &t.page.records;
     assert_eq!(recs.len(), 4);
     assert_eq!(recs[1].kind, RecordKind::Omitted);

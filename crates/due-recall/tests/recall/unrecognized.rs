@@ -175,7 +175,18 @@ fn known_claude_bookkeeping_stays_omitted_without_text() {
         ],
     );
     let ctx = f.ctx();
-    let recs = records(&ctx, ID_A);
+    let recs = sessions::transcript_page(
+        &ctx,
+        ID_A,
+        None,
+        sessions::TranscriptOptions {
+            include_noise: true,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .page
+    .records;
     assert!(
         recs.iter().all(|r| r.kind != RecordKind::Unrecognized),
         "{recs:?}"

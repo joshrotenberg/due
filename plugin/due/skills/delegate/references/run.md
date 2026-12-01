@@ -17,6 +17,12 @@ The caller owns scheduling, concurrency, verification and authorized follow-ups.
 To decide whether a task suits Due at all, or to combine runs into review,
 fan-out or extraction patterns, read `delegate/references/use-cases.md`.
 
+Every Due worker gets `DUE_WORKER_DEPTH` equal to the caller's depth plus one.
+An absent or invalid caller depth counts as zero. By default the first worker
+runs at depth 1 and can delegate to a worker at depth 2. Another `due run`
+from depth 2 returns `worker_depth_limit`. Set `DUE_MAX_WORKER_DEPTH=3` in
+the caller's environment to allow a third level.
+
 ## Run and inspect
 
 Use stdin for longer prompts and JSON for programmatic results:
@@ -228,9 +234,9 @@ were removed. JSON reports include the same hint in `env.cloud_auth`.
 
 By default, the worker starts with the provider's ordinary user, project and
 managed settings for the selected cwd and noninteractive mode, and inherits the
-caller environment except for calling-session markers and host integration
-variables. Leave native permission options unset unless the assignment calls
-for explicit controls.
+caller environment with the incremented depth and the calling-session markers
+and host integration variables removed. Leave native permission options unset
+unless the assignment calls for explicit controls.
 Due cannot read the calling session's effective permission mode, temporary
 grants or approvals. Carry the user's authorization into the prompt and state
 whether delegation is allowed. A prompt sets scope but cannot enforce a tool

@@ -90,8 +90,10 @@ pub struct SessionRow {
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub archived: bool,
     /// The MCP resource for this session.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub resource: String,
     /// What to paste in a terminal to pick the session up.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub open_with: String,
 }
 
@@ -641,7 +643,35 @@ pub fn transcript_at(
     limit: Option<usize>,
     expected_revision: Option<&str>,
 ) -> Result<TranscriptResult, Error> {
-    transcript_at_hooked(ctx, id, provider, offset, limit, expected_revision, || {})
+    transcript_page(
+        ctx,
+        id,
+        provider,
+        TranscriptOptions {
+            offset: Some(offset),
+            limit,
+            expected_revision,
+            include_noise: false,
+        },
+    )
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct TranscriptOptions<'a> {
+    /// Always return the record at this index, including harness noise.
+    pub offset: Option<usize>,
+    pub limit: Option<usize>,
+    pub expected_revision: Option<&'a str>,
+    pub include_noise: bool,
+}
+
+pub fn transcript_page(
+    ctx: &Ctx,
+    id: &str,
+    provider: Option<Provider>,
+    options: TranscriptOptions<'_>,
+) -> Result<TranscriptResult, Error> {
+    transcript_at_hooked(ctx, id, provider, options, || {})
 }
 
 /// [`transcript_at`] that runs `after_read` between the read and the final check. Public
@@ -653,16 +683,20 @@ pub fn transcript_at_hooked(
     ctx: &Ctx,
     id: &str,
     provider: Option<Provider>,
-    offset: usize,
-    limit: Option<usize>,
-    expected_revision: Option<&str>,
+    options: TranscriptOptions<'_>,
     after_read: impl FnOnce(),
 ) -> Result<TranscriptResult, Error> {
     ctx.paths.validate_recall_home().map_err(IndexError::from)?;
     let e = archive::find_session(&ctx.paths, id, provider)?;
+    let TranscriptOptions {
+        offset,
+        limit,
+        expected_revision,
+        include_noise,
+    } = options;
     let read = begin_read(ctx, &e, expected_revision)?;
-    let page =
-        transcript::page(&read.entry, offset, limit, &ctx.limits).map_err(|source| Error::Io {
+    let page = transcript::page_with_noise(&read.entry, offset, limit, &ctx.limits, include_noise)
+        .map_err(|source| Error::Io {
             path: e.file.display().to_string(),
             source,
         })?;
@@ -670,7 +704,7 @@ pub fn transcript_at_hooked(
     end_read(&read)?;
     tracing::debug!(target: "trovador::sessions",
         file = %e.file.display(),
-        offset,
+        offset = page.offset,
         records = page.records.len(),
         grown = read.grown.is_some(),
         "transcript page"
@@ -952,8 +986,14 @@ pub(crate) fn search_inner(
         // Issue #36: a complete final title without a newline is display metadata,
         // so search must use the same bounded read as list and show.
         let meta = idx.read_meta_entry(entry, &ctx.limits).unwrap_or(h.meta);
+        let mut row = row(entry, meta, &ctx.limits);
+        if !opts.detail {
+            row.open_with.clear();
+            row.resource.clear();
+            row.meta.pull_requests.clear();
+        }
         let hit = SearchHit {
-            row: row(entry, meta, &ctx.limits),
+            row,
             match_count: h.match_count,
             matches: h.matches,
         };
