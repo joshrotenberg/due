@@ -22,13 +22,15 @@ Before `run` or `spawn`, size the assignment and choose effort and a model tier:
 | Review of another worker's change | `medium` or `high` | another provider when available, else strongest |
 
 Start at the sized tier and raise effort or the tier after a failure, rather
-than starting high. The operator maps tiers to models: one request file per
-tier for `due run --request`, or one entry per tier in a `due mcp --profiles`
-catalog for `spawn`. Without a mapping, set only `effort` (MCP `run` or
-`--effort`) and leave the model to the provider default. `spawn` without a
-catalog uses provider defaults. Record the choice with the assignment so it
-can be compared with `provenance.requested`, `provenance.configured` and
-`provenance.cli` in the result.
+than starting high. The operator maps tiers to models. For `due run`, use
+one request file per tier. Pass its path with `--request FILE` or use the
+tier as a profile name, for example `--profile standard`. For `spawn`, use
+one entry per tier in a `due mcp --profiles` catalog. Without a mapping,
+set only `effort` (MCP `run` or `--effort`) and leave the model to the
+provider default. `spawn` without a catalog uses provider defaults.
+Record the choice with the assignment so it can be compared with
+`provenance.requested`, `provenance.configured` and `provenance.cli` in
+the result.
 
 When the host offers the Due MCP `run` tool, call it for one turn. For example:
 
@@ -68,9 +70,8 @@ on the idle session for another turn or `release_session` when finished.
 
 When the tools are unavailable, run
 `due run --provider codex --access read --cwd . -p 'Summarize README.md' --output json`.
-Select the assignment's provider and access, and size its model and effort to
-the work. A tier can be a named profile, such as `--profile review`, that
-supplies those defaults. Use `--resume ID` for a saved follow-up. Check the exit code, result status and actual effects even after
+Select the assignment's provider and access. Use `--resume ID` for a saved
+follow-up. Check the exit code, result status and actual effects even after
 failure or timeout. If an earlier call may have started the work, resolve its
 outcome before retrying.
 

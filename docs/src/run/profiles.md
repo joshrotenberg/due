@@ -45,21 +45,26 @@ Due selects one directory using the first applicable source below.
 1. `DUE_PROFILES_DIR`, when set. Its value must be an absolute path.
 2. `$XDG_CONFIG_HOME/due/profiles`, when `XDG_CONFIG_HOME` is set. Its value
    must be an absolute path.
-3. `$HOME/.config/due/profiles`.
+3. `$HOME/.config/due/profiles`, when `HOME` is set to an absolute path.
 
-A relative or empty value for either override fails with `invalid_input`.
-A missing profile fails with `invalid_input` (exit 2) and reports the attempted
-filename and up to 20 available names from the selected directory.
+The first set variable selects the directory even if it does not exist. A
+relative or empty value for that variable fails with `invalid_input`. Set
+`DUE_PROFILES_DIR` if none of the three variables is set. A missing profile
+fails with `invalid_input` (exit 2) and reports the attempted filename and up
+to 20 available names from the selected directory.
 
 Names have 1 to 64 ASCII letters, digits, underscores or hyphens. Use the name
-without the `.json` extension. `--profile` conflicts with `--request` and uses
-the same schema, merge rules and validation. Relative `cwd` and `schema`
-paths resolve from the caller's directory.
+without the `.json` extension. Use `--profile=NAME` if the name starts with a
+hyphen. Due follows symlinks and requires the target to be a regular file.
+`--profile` conflicts with `--request` and uses the same schema, merge rules
+and validation. Relative `cwd` and `schema` paths resolve from the caller's
+directory.
 
 `--list-profiles` prints the directory followed by sorted names, one per line.
 With `--output json` it prints an object such as
 `{"dir":"/home/me/.config/due/profiles","profiles":["review"]}`. A missing or
-empty directory produces an empty list. Listing starts no provider.
+empty directory produces an empty list. Listing accepts only `--output` and
+starts no provider.
 
 A named profile appears as `invocation.profile` in the JSON dry-run plan,
 `profile: NAME` in the text plan, and `profile` on the `run_started` trace

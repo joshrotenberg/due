@@ -11,6 +11,7 @@ pub fn directory() -> Result<PathBuf, RunError> {
     for (key, suffix) in [
         ("DUE_PROFILES_DIR", ""),
         ("XDG_CONFIG_HOME", "due/profiles"),
+        ("HOME", ".config/due/profiles"),
     ] {
         if let Some(value) = env::var_os(key) {
             let path = PathBuf::from(value);
@@ -24,10 +25,9 @@ pub fn directory() -> Result<PathBuf, RunError> {
             });
         }
     }
-    env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .map(|home| PathBuf::from(home).join(".config/due/profiles"))
-        .ok_or_else(|| RunError::invalid("HOME is unset; set DUE_PROFILES_DIR"))
+    Err(RunError::invalid(
+        "no profile directory is configured; set DUE_PROFILES_DIR",
+    ))
 }
 
 fn valid_name(name: &str) -> bool {
@@ -68,7 +68,7 @@ pub fn read(name: &str) -> Result<(PathBuf, String), RunError> {
     }
     let dir = directory()?;
     let path = dir.join(format!("{name}.json"));
-    match fs::read_to_string(&path) {
+    match read_regular_file(&path) {
         Ok(source) => Ok((path, source)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             let available = match list(&dir) {
@@ -88,5 +88,31 @@ pub fn read(name: &str) -> Result<(PathBuf, String), RunError> {
             "cannot read profile file {}: {error}",
             path.display()
         ))),
+    }
+}
+
+fn read_regular_file(path: &Path) -> io::Result<String> {
+    require_regular(fs::metadata(path)?)?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // A replacement between the metadata check and open must not block on a FIFO.
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    }
+    let file = options.open(path)?;
+    require_regular(file.metadata()?)?;
+    io::read_to_string(file)
+}
+
+fn require_regular(metadata: fs::Metadata) -> io::Result<()> {
+    if metadata.is_file() {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a regular file",
+        ))
     }
 }

@@ -246,12 +246,11 @@ pub struct RunCommand {
     #[arg(
         long_help = "Load NAME.json from the profile directory. The file uses the same \
         schema and overrides as --request. Names use 1 to 64 ASCII letters, digits, \
-        underscores or hyphens."
+        underscores or hyphens. Use --profile=NAME for names that start with a hyphen."
     )]
     #[arg(
         long,
         value_name = "NAME",
-        allow_hyphen_values = true,
         conflicts_with = "request",
         help_heading = "Request and prompt"
     )]
@@ -260,9 +259,19 @@ pub struct RunCommand {
     /// List named request profiles.
     #[arg(
         long_help = "List the profile directory and available names without starting a \
-        provider. Use --output json for an object with dir and profiles fields."
+        provider. Combine this only with --output. JSON output has dir and profiles fields."
     )]
-    #[arg(long, conflicts_with_all = ["request", "profile"], help_heading = "Request and prompt")]
+    #[arg(
+        long,
+        conflicts_with_all = [
+            "request", "profile", "provider", "prompt", "stdin", "editor", "model", "effort",
+            "access", "net", "no_net", "env_mode", "env", "no_env", "cwd", "timeout",
+            "result_file", "correlation_id", "schema", "resume", "resume_check",
+            "no_resume_check", "ephemeral", "no_ephemeral", "dry_run", "binary", "trace",
+            "trace_file", "trace_interval", "trace_detail", "clear_native_args", "native_args",
+        ],
+        help_heading = "Request and prompt"
+    )]
     pub list_profiles: bool,
 
     /// Provider CLI.

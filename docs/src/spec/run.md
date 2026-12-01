@@ -60,7 +60,11 @@ code is 2, in both output formats.
 - `--provider` and one prompt source are required unless `--request`,
   `--profile` or `--list-profiles` is present. At most one of `--prompt`,
   `--stdin` and `--editor` may be given.
-- `--request`, `--profile` and `--list-profiles` are mutually exclusive.
+- `--request` conflicts with `--profile`.
+- `--profile` requires a name. Use `--profile=NAME` for names that start with
+  a hyphen.
+- `--list-profiles` accepts `--output` and conflicts with all run options
+  and native arguments.
 - `--resume` conflicts with `--ephemeral`. `--ephemeral` conflicts with
   `--no-ephemeral`.
 - `--no-resume-check` is shorthand for `--resume-check skip` and conflicts
@@ -111,13 +115,17 @@ working directory, not from the directory of the file.
 `--profile NAME` reads `NAME.json` from the selected profile directory and
 then applies the request file schema, merging and validation rules. The
 directory is the first of `DUE_PROFILES_DIR`, `$XDG_CONFIG_HOME/due/profiles`
-or `$HOME/.config/due/profiles` with its base variable set.
-`DUE_PROFILES_DIR` and `XDG_CONFIG_HOME`, when selected, MUST be absolute.
-Names MUST match `[A-Za-z0-9_-]{1,64}`. Relative `cwd` and `schema` paths
-resolve from the caller's directory.
+or `$HOME/.config/due/profiles` with its base variable set. The selected
+variable MUST contain an absolute path. A missing directory MUST NOT
+trigger lookup in a lower-priority directory. If no variable is set, the
+error message MUST tell the caller to set `DUE_PROFILES_DIR`.
+Names MUST match `[A-Za-z0-9_-]{1,64}`. Due follows symlinks and MUST check
+for a regular file before opening it. Relative `cwd` and `schema` paths resolve
+from the caller's directory.
 
-Invalid names, invalid directory configuration and missing profiles MUST
-report `invalid_input` with exit 2. A missing profile message names the
+Invalid names, invalid directory configuration and missing or non-regular
+profiles MUST report `invalid_input` with exit 2. A non-regular file
+message names the attempted file. A missing profile message names the
 attempted file and reports up to 20 available names in sorted order when the
 directory can be listed.
 

@@ -1,8 +1,14 @@
 use super::*;
 
 fn profile_command(fixture: &Fixture) -> Command {
+    let mut command = profile_catalog_command(fixture);
+    command.args(["--binary", "bin/fake-provider"]);
+    command
+}
+
+fn profile_catalog_command(fixture: &Fixture) -> Command {
     let root = fixture.root.path();
-    let mut command = fixture.command("success");
+    let mut command = fixture.run_command("success");
     command
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("DUE_PROFILES_DIR", root.join("profiles"));
@@ -81,8 +87,7 @@ fn profile_rejects_invalid_names_and_accepts_length_boundaries() {
             json!({"schema_version": 1, "provider": "codex", "prompt": "Review"}),
         );
         let output = run(profile_command(&fixture).args([
-            "--profile",
-            name,
+            &format!("--profile={name}"),
             "--dry-run",
             "--output",
             "json",
@@ -95,12 +100,13 @@ fn profile_rejects_invalid_names_and_accepts_length_boundaries() {
 #[test]
 fn profile_rejects_relative_or_empty_configured_directory() {
     let fixture = Fixture::new("codex");
-    for key in ["DUE_PROFILES_DIR", "XDG_CONFIG_HOME"] {
+    let sources = ["DUE_PROFILES_DIR", "XDG_CONFIG_HOME", "HOME"];
+    for (index, key) in sources.into_iter().enumerate() {
         for value in ["relative", ""] {
             for args in [&["--profile", "review"][..], &["--list-profiles"][..]] {
-                let mut command = profile_command(&fixture);
-                if key == "XDG_CONFIG_HOME" {
-                    command.env_remove("DUE_PROFILES_DIR");
+                let mut command = profile_catalog_command(&fixture);
+                for earlier in &sources[..index] {
+                    command.env_remove(earlier);
                 }
                 let output = run(command
                     .env(key, value)
@@ -110,6 +116,86 @@ fn profile_rejects_relative_or_empty_configured_directory() {
             }
         }
     }
+    assert!(!fixture.was_spawned());
+}
+
+#[test]
+fn nonexistent_override_directory_does_not_fall_back_to_xdg() {
+    let fixture = Fixture::new("codex");
+    let root = fixture.root.path();
+    write_profile(
+        &root.join("config/due/profiles"),
+        "review",
+        json!({"schema_version": 1, "provider": "codex", "prompt": "Review"}),
+    );
+
+    let output = run(profile_command(&fixture).args([
+        "--profile",
+        "review",
+        "--dry-run",
+        "--output",
+        "json",
+    ]));
+    let error = profile_error(&output);
+    assert!(error.contains(&root.join("profiles/review.json").display().to_string()));
+    assert!(error.contains("available profiles: none"));
+    assert!(!root.join("profiles").exists());
+    assert!(!fixture.was_spawned());
+}
+
+#[test]
+fn missing_directory_configuration_suggests_due_profiles_dir() {
+    let fixture = Fixture::new("codex");
+    for args in [&["--profile", "review"][..], &["--list-profiles"][..]] {
+        let output = run(profile_catalog_command(&fixture)
+            .env_remove("DUE_PROFILES_DIR")
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("HOME")
+            .args(args)
+            .args(["--output", "json"]));
+        assert!(profile_error(&output).contains("set DUE_PROFILES_DIR"));
+    }
+    assert!(!fixture.was_spawned());
+}
+
+#[test]
+fn profile_lookup_rejects_special_files_and_follows_regular_symlinks() {
+    use std::{
+        ffi::CString,
+        os::unix::{ffi::OsStrExt, fs::symlink},
+    };
+
+    let fixture = Fixture::new("codex");
+    let dir = fixture.root.path().join("profiles");
+    write_profile(
+        &dir,
+        "review",
+        json!({"schema_version": 1, "provider": "codex", "prompt": "Review"}),
+    );
+    let fifo = dir.join("pipe.json");
+    let c_path = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+    fs::create_dir(dir.join("directory.json")).unwrap();
+    symlink("pipe.json", dir.join("pipe-link.json")).unwrap();
+    symlink("review.json", dir.join("review-link.json")).unwrap();
+
+    for name in ["pipe", "directory", "pipe-link"] {
+        let output = run(profile_command(&fixture).args(["--profile", name, "--output", "json"]));
+        let error = profile_error(&output);
+        assert!(error.contains("regular file"));
+        assert!(error.contains(&dir.join(format!("{name}.json")).display().to_string()));
+    }
+    let output = run(profile_command(&fixture).args([
+        "--profile",
+        "review-link",
+        "--dry-run",
+        "--output",
+        "json",
+    ]));
+    assert_eq!(
+        result(&output, 0, "planned")["invocation"]["profile"],
+        "review-link"
+    );
     assert!(!fixture.was_spawned());
 }
 
@@ -148,18 +234,46 @@ fn profile_and_request_conflict_at_argument_parsing() {
 }
 
 #[test]
+fn profile_missing_value_is_a_usage_error() {
+    let fixture = Fixture::new("codex");
+    let output =
+        run(profile_command(&fixture).args(["--output", "json", "--profile", "--dry-run"]));
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("a value is required") && stderr.contains("--profile"));
+    assert!(!fixture.was_spawned());
+}
+
+#[test]
+fn list_profiles_conflicts_with_execution_options() {
+    let fixture = Fixture::new("codex");
+    for args in [["--prompt", "Review"], ["--", "--native-option"]] {
+        let output = run(profile_catalog_command(&fixture)
+            .args(["--list-profiles", "--output", "json"])
+            .args(args));
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("cannot be used with") && stderr.contains("--list-profiles"));
+    }
+    assert!(!fixture.was_spawned());
+}
+
+#[test]
 fn list_profiles_reports_directory_and_sorted_names_in_both_output_modes() {
     let fixture = Fixture::new("codex");
     let dir = fixture.root.path().join("profiles");
     let listing = |names: &[&str]| {
-        let output = run(profile_command(&fixture).arg("--list-profiles"));
+        let output = run(profile_catalog_command(&fixture).arg("--list-profiles"));
         assert!(output.status.success());
         assert!(output.stderr.is_empty());
         let text = String::from_utf8(output.stdout).unwrap();
         let mut lines = text.lines();
         assert_eq!(lines.next(), dir.to_str());
         assert_eq!(lines.collect::<Vec<_>>(), names);
-        let output = run(profile_command(&fixture).args(["--list-profiles", "--output", "json"]));
+        let output =
+            run(profile_catalog_command(&fixture).args(["--list-profiles", "--output", "json"]));
         assert!(output.status.success());
         assert!(output.stderr.is_empty());
         assert_eq!(

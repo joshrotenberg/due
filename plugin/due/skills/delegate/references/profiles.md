@@ -13,10 +13,12 @@ RPC resident session:
 
 For named profiles, Due checks `DUE_PROFILES_DIR`, then
 `$XDG_CONFIG_HOME/due/profiles`, then `$HOME/.config/due/profiles`, and uses
-the first configured location. Both overrides must be absolute. Names use
-1 to 64 ASCII letters, digits, underscores or hyphens. Use
-`due run --list-profiles` to see the selected directory and its names, or add
-`--output json` for structured output. `--profile` and `--request` conflict.
+the first configured location. The selected base variable must be absolute.
+Set `DUE_PROFILES_DIR` if none is set. Names use 1 to 64 ASCII letters,
+digits, underscores or hyphens. Use `--profile=NAME` for a leading hyphen.
+Due follows symlinks and requires regular files. Use `due run --list-profiles`
+to see the selected directory and its names. Listing accepts only `--output`.
+`--profile` and `--request` conflict.
 Relative `cwd` and `schema` paths resolve from the caller's working directory.
 
 Omit permission options to use the provider's ordinary user, project and

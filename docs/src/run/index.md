@@ -49,7 +49,7 @@ result and the start of a trace to your caller's records.
 | --- | --- |
 | `--request FILE\|-` | Read a versioned JSON request or partial profile; explicit CLI values override it. |
 | `--profile NAME` | Load a [named request profile](profiles.md#named-profiles). Conflicts with `--request`. |
-| `--list-profiles` | Print the selected profile directory and available names without starting a provider. |
+| `--list-profiles` | Print the selected profile directory and available names. Accepts only `--output`. |
 | `--provider claude\|codex` | Select the native CLI; required after merging request and flags. |
 | `-p, --prompt TEXT` | Prompt text, replacing any profile prompt. |
 | `--stdin` | Read the entire UTF-8 prompt, replacing any profile prompt. Conflicts with `--request -`. |

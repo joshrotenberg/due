@@ -214,7 +214,9 @@ mod help_layout {
         let arg = command
             .get_arguments()
             .find(|arg| arg.get_long() == Some("dry-run"))?;
-        Some((depth, matches.get_flag(arg.get_id().as_str())))
+        let offline = matches.get_flag(arg.get_id().as_str())
+            || (command.get_name() == "run" && matches.get_flag("list_profiles"));
+        Some((depth, offline))
     }
 
     fn planned_example(scratch: &Path, args: &[&str]) {
