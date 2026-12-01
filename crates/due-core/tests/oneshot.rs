@@ -14,15 +14,24 @@ use tempfile::TempDir;
 const PROMPT: &str = "Read this from stdin.\nThis is the second line.\n";
 const PROVIDERS: [Provider; 2] = [Provider::Claude, Provider::Codex];
 const FAKE_PROVIDER: &str = r#"
+block_group() {
+    /bin/sleep 30 &
+    printf '%s\n%s\n' "$$" "$!" > pids.tmp
+    /bin/mv pids.tmp pids
+    exec /bin/sleep 30
+}
+if [ "${1:-}" = --version ]; then
+    if [ "$mode" = version-block ]; then
+        trap '' INT TERM
+        block_group
+    fi
+    printf 'codex-cli 0.172.0\n'
+    exit 0
+fi
 /bin/cat > stdin
 case "$mode" in
     fail) printf 'fixture provider failure\n' >&2; exit 7 ;;
-    block)
-        /bin/sleep 30 &
-        printf '%s\n%s\n' "$$" "$!" > pids.tmp
-        /bin/mv pids.tmp pids
-        exec /bin/sleep 30
-        ;;
+    block) block_group ;;
 esac
 
 if [ "${0##*/}" = claude ]; then
@@ -149,6 +158,31 @@ async fn a_run_cancelled_before_it_starts_never_launches_the_provider() {
             "{provider}"
         );
     }
+}
+
+#[tokio::test]
+async fn cancelling_a_codex_version_probe_stops_its_group_without_starting_the_turn() {
+    let fixture = Fixture::new(Provider::Codex, "version-block");
+    let result = tokio::time::timeout(
+        Duration::from_secs(3),
+        execute_with_parent_env(
+            &fixture.options,
+            PROMPT,
+            Arc::new(()),
+            async {
+                fixture.launched_pids().await;
+            },
+            || [],
+        ),
+    )
+    .await
+    .expect("cancellation did not stop the version probe promptly");
+    assert!(matches!(result.status, Status::Cancelled), "{result:?}");
+    assert_eq!(result.error.unwrap().kind, ErrorKind::Cancelled);
+    assert!(result.provenance.cli.version.is_none());
+    assert!(!fixture.directory.path().join("stdin").exists());
+    let [provider_pid, grandchild_pid] = fixture.launched_pids().await;
+    tokio::join!(assert_reaped(provider_pid), assert_reaped(grandchild_pid));
 }
 
 #[tokio::test]

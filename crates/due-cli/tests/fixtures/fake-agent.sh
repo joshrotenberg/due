@@ -5,6 +5,11 @@
 # uses the observed thread.started/item.completed/turn.completed vocabulary.
 set -eu
 
+if [ "${1:-}" = --version ]; then
+    printf 'codex-cli 0.172.0\n'
+    exit 0
+fi
+
 printf '%s\0' "$@" > "$DUE_TEST_DIR/argv"
 /bin/pwd > "$DUE_TEST_DIR/cwd"
 /bin/cat > "$DUE_TEST_DIR/stdin"

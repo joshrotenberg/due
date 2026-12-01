@@ -428,6 +428,9 @@ impl Backend {
             }
         };
         sink.native_session(thread_id.clone());
+        sink.cli(crate::provenance::codex_user_agent(
+            &server.server_info().user_agent,
+        ));
         // The effort Due sends applies once Codex accepts a turn/start.
         sink.configured(configured);
         let (commands, receiver) = mpsc::channel(16);

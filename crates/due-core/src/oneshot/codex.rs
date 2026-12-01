@@ -1,13 +1,15 @@
-use std::{future::Future, io::ErrorKind as IoErrorKind, path::Path, sync::Arc};
+use std::{
+    future::Future, io::ErrorKind as IoErrorKind, path::Path, pin::Pin, sync::Arc, time::Duration,
+};
 
 use codex_wrapper::{
-    Codex, CodexCommand, Error, ExecCommand, ExecResumeCommand, JsonLineEvent, QueryResult,
-    TerminationSignal, TokenUsage,
+    Codex, CodexBuilder, CodexCommand, Error, ExecCommand, ExecResumeCommand, JsonLineEvent,
+    QueryResult, TerminationSignal, TokenUsage, VersionCommand, exec::run_codex_cancellable,
 };
 
 use super::{ActivityKind, ActivityStatus, Context, Progress, RunOptions, access, output, rollout};
 use crate::{
-    result::{ErrorKind, RunError, RunResult, Usage},
+    result::{CliProvenance, ErrorKind, RunError, RunResult, Usage},
     types::Provider,
 };
 
@@ -126,38 +128,31 @@ where
     if run.dry_run {
         return RunResult::planned(Provider::Codex, context.invocation(command.args(), prompt));
     }
+    let mut cancel = std::pin::pin!(cancel);
+    let report = progress.enabled();
+    let cancelled = || {
+        let error = Error::Cancelled { grace_seconds: 0 };
+        if report {
+            StreamState::default().fail(error, &output_path)
+        } else {
+            failure(error, &output_path)
+        }
+    };
+    let Some(cli) = probe_version(context, cancel.as_mut()).await else {
+        return cancelled();
+    };
     let rollout = mark_rollout(run, context).await;
-    let mut builder = Codex::builder()
-        // Spawn on a long-lived runtime thread for the Linux parent-death signal.
-        .die_with_parent(true)
-        .binary(&context.binary)
-        .working_dir(&context.cwd)
+    let mut builder = client_builder(context)
         .output_limit(output::STREAM_LIMIT)
         // The CLI owns tool groups that a forced provider-group kill cannot
         // reach. Give its interrupt handler a bounded chance to clean them up.
         .termination_signal(TerminationSignal::Interrupt)
         .termination_grace(super::stop_grace());
-    if let Some(vars) = &context.filtered_vars {
-        builder = builder.clear_env().envs(vars);
-    } else {
-        builder = builder.envs(&context.env_changes.set);
-        for name in &context.env_changes.removed {
-            builder = builder.env_remove(name);
-        }
-    }
     if let Some(timeout) = run.timeout {
         builder = builder.timeout(timeout);
     }
-    let report = progress.enabled();
-    let mut cancel = std::pin::pin!(cancel);
     let Some(start) = crate::start::Start::begin_unless(cancel.as_mut()).await else {
-        // Cancelled while another provider was being started: nothing ran.
-        let cancelled = Error::Cancelled { grace_seconds: 0 };
-        return if report {
-            StreamState::default().fail(cancelled, &output_path)
-        } else {
-            failure(cancelled, &output_path)
-        };
+        return cancelled();
     };
     builder = builder.on_spawn(Arc::new({
         let progress = progress.clone();
@@ -172,7 +167,7 @@ where
         Ok(client) => client,
         Err(error) => return failure(error, &output_path),
     };
-    let (result, turn_started) = if progress.enabled() {
+    let (mut result, turn_started) = if report {
         let mut state = StreamState::default();
         let outcome = command
             .stream(&client, cancel, |event| state.observe(event, progress))
@@ -202,12 +197,57 @@ where
             }
         }
     };
+    result.provenance.cli = cli;
     if !turn_started {
         // A run that failed before its turn, for example on the thread's
         // writer lock, wrote no turn_context of its own.
         return result;
     }
     configure(result, rollout, run.resume.as_deref()).await
+}
+
+fn client_builder(context: &Context) -> CodexBuilder {
+    let mut builder = Codex::builder()
+        // Spawn on a long-lived runtime thread for the Linux parent-death signal.
+        .die_with_parent(true)
+        .binary(&context.binary)
+        .working_dir(&context.cwd);
+    if let Some(vars) = &context.filtered_vars {
+        builder.clear_env().envs(vars)
+    } else {
+        builder = builder.envs(&context.env_changes.set);
+        for name in &context.env_changes.removed {
+            builder = builder.env_remove(name);
+        }
+        builder
+    }
+}
+
+/// Probe failure yields empty evidence. None means the run itself was cancelled.
+async fn probe_version<C>(context: &Context, mut cancel: Pin<&mut C>) -> Option<CliProvenance>
+where
+    C: Future<Output = ()> + Send,
+{
+    let start = crate::start::Start::begin_unless(cancel.as_mut()).await?;
+    // The wrapper owns the process group, closes stdin and reaps the child.
+    // No grace period is needed for a version command.
+    let client = client_builder(context)
+        .timeout(Duration::from_secs(5))
+        .termination_grace(Duration::ZERO)
+        .output_limit(4096)
+        .on_spawn(Arc::new(move |_| start.done()))
+        .build();
+    let Ok(client) = client else {
+        return Some(CliProvenance::default());
+    };
+    match run_codex_cancellable(&client, VersionCommand::new().args(), cancel).await {
+        Ok(output) => Some(super::provenance::codex_version(&output.stdout)),
+        Err(Error::Cancelled { .. }) => None,
+        Err(Error::CleanupFailed { reason, .. }) if matches!(*reason, Error::Cancelled { .. }) => {
+            None
+        }
+        Err(_) => Some(CliProvenance::default()),
+    }
 }
 
 /// Native events that exist only once the run's turn has started.

@@ -27,7 +27,8 @@ pub(crate) use launch::Launch;
 use crate::{
     Access,
     result::{
-        ConfiguredSettings, ErrorKind, ReportedSettings, RequestedSettings, RunError, RunResult,
+        CliProvenance, ConfiguredSettings, ErrorKind, ReportedSettings, RequestedSettings,
+        RunError, RunResult,
     },
     types::{Effort, Provider},
 };
@@ -148,6 +149,8 @@ struct State {
     configured: ConfiguredSettings,
     /// Native session the carried configuration belongs to.
     configured_session: Option<String>,
+    /// CLI version of the resident Codex worker, observed at initialization.
+    cli: CliProvenance,
     native_session_id: Option<String>,
     failure: Option<String>,
     turn: Option<Turn>,
@@ -173,6 +176,7 @@ impl EventSink {
                 requested: RequestedSettings::default(),
                 configured: ConfiguredSettings::default(),
                 configured_session: None,
+                cli: CliProvenance::default(),
                 native_session_id: None,
                 failure: None,
                 turn: None,
@@ -257,6 +261,10 @@ impl EventSink {
         }
     }
 
+    fn cli(&self, cli: CliProvenance) {
+        self.state.lock().unwrap().cli = cli;
+    }
+
     /// Record the effort of a `turn/start` request Codex accepted. It
     /// replaces the thread's effort for this and later turns.
     pub fn accepted_effort(&self, effort: &str) {
@@ -329,6 +337,9 @@ impl EventSink {
             result.session_id = state.native_session_id.clone();
         }
         result.provenance.requested = Some(state.requested.clone());
+        if state.provider == Provider::Codex {
+            result.provenance.cli = state.cli.clone();
+        }
         if result.provenance.configured.is_empty() {
             result.provenance.configured = state.configured.clone();
         } else {
@@ -966,7 +977,8 @@ mod tests {
             json!({
                 "requested":{"model":"alias", "effort":"high"},
                 "reported":{"models":["native-first"], "effort":null, "truncated":false},
-                "configured":{"model":null, "effort":null, "source":null}
+                "configured":{"model":null, "effort":null, "source":null},
+                "cli":{"version":null, "source":null}
             })
         );
         let second = sink.begin().unwrap();

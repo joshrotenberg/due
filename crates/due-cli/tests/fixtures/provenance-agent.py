@@ -8,7 +8,9 @@ Model IDs, unknown fields, counters, and failures below are synthetic.
 """
 import json
 import os
+import signal
 import sys
+import time
 
 
 def emit(value):
@@ -44,7 +46,8 @@ def write_rollout(args, prompt):
     path = os.path.join(directory, "rollout-2026-12-01T00-00-00-native-id.jsonl")
     records = []
     if not os.path.exists(path):
-        records.append({"type": "session_meta", "payload": {"id": "native-id", "model": "meta"}})
+        records.append({"type": "session_meta", "payload": {
+            "id": "native-id", "model": "meta", "cli_version": "0.160.0"}})
     if "lockfail" in prompt:
         # Another client's turn, appended while this run waits on the lock.
         records.append(turn_context("other-client", "high"))
@@ -71,11 +74,28 @@ def terminal(prompt):
 
 
 args = sys.argv[1:]
+version_mode = os.environ.get("FIXTURE_VERSION_MODE")
+if args == ["--version"]:
+    if version_mode:
+        with open("version-invocations", "a") as record:
+            record.write("version\n")
+        assert os.fstat(sys.stdin.fileno()).st_rdev == os.stat(os.devnull).st_rdev
+    if version_mode == "hang":
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        with open("version-pid", "w") as record:
+            record.write(str(os.getpid()))
+        time.sleep(30)
+    print("unrecognized output" if version_mode == "garbage" else "codex-cli 0.172.0")
+    sys.exit(9 if version_mode == "fail" else 0)
 codex = "app-server" in args or "exec" in args
 resident = "app-server" in args or "--input-format" in args
 if not resident:
     prompt = sys.stdin.read()
     if codex:
+        if version_mode:
+            with open("version-invocations", "a") as record:
+                record.write("turn\n")
         path = args[args.index("--output-last-message") + 1]
         with open(path, "w") as output:
             output.write("partial" if "fail" in prompt else "")
@@ -94,6 +114,8 @@ if not resident:
     else:
         init = [] if "unknown" in prompt else [
             {"type": "system", "subtype": "init", "session_id": "native-id", "model": "configured"}]
+        if init and "no-version" not in prompt:
+            init[0]["claude_code_version"] = "2.1.332"
         records = init + messages(prompt) + [terminal(prompt)]
         if "stream-json" in args:
             for record in records:
@@ -118,6 +140,8 @@ for line in sys.stdin:
                 emit(result)
         elif request.get("type") == "user":
             init = {"type": "system", "subtype": "init", "session_id": "native-id", "model": "configured"}
+            if "unknown" not in line:
+                init["claude_code_version"] = "2.1.332"
             if "switch" in line:
                 init["model"] = "switched"
             if "newsession" in line:

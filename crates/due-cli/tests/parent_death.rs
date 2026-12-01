@@ -39,6 +39,10 @@ impl Children {
         fs::write(
             &binary,
             r#"#!/bin/sh
+if [ "${1:-}" = --version ]; then
+    printf 'codex-cli 0.172.0\n'
+    exit 0
+fi
 echo "$$" > "$DUE_TEST_DIR/starting" &&
     ln "$DUE_TEST_DIR/starting" "$DUE_TEST_DIR/pid" &&
     exec sleep 600

@@ -14,6 +14,7 @@ use due_core::{
     result::{ErrorKind as RunErrorKind, Status},
     *,
 };
+use serde_json::json;
 use tempfile::TempDir;
 
 struct Fixture {
@@ -509,6 +510,14 @@ async fn both_providers_keep_live_context_and_immutable_earlier_results() {
             "{original:?}"
         );
         assert_eq!(original.result.as_ref().unwrap().text, "turn 1");
+        let cli = match provider {
+            Provider::Claude => json!({"version":"2.1.332","source":"claude_init"}),
+            Provider::Codex => json!({"version":"0.149.0","source":"codex_user_agent"}),
+        };
+        assert_eq!(
+            serde_json::to_value(&original.result.as_ref().unwrap().provenance.cli).unwrap(),
+            cli
+        );
         let saved = original.saved_session.as_ref().unwrap();
         assert_eq!(saved.worker.provider, provider);
         assert_eq!(
@@ -530,6 +539,10 @@ async fn both_providers_keep_live_context_and_immutable_earlier_results() {
             .unwrap();
         let revised = finished(&engine, &second).await;
         assert_eq!(revised.result.as_ref().unwrap().text, "turn 2");
+        assert_eq!(
+            serde_json::to_value(&revised.result.as_ref().unwrap().provenance.cli).unwrap(),
+            cli
+        );
         assert_eq!(revised.session, original.session);
         assert_ne!(revised.run, original.run);
         assert_eq!(

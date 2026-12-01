@@ -135,8 +135,11 @@ when the assignment also requires changes in the working directory.
 due run --provider codex --access edit -C ./project -p 'Fix the parser and run its unit tests.'
 ```
 
-The policy without `--net` was tested on macOS with Claude Code 2.1.332 and
-codex-cli 0.171.0. Writes were checked on disk. Other baseline capabilities
+The JSON result records the provider CLI version observed by Due.
+See [`provenance.cli`](results.md#results-and-errors).
+
+The access policy without `--net` was tested on macOS with Claude Code 2.1.332
+and codex-cli 0.171.0. Writes were checked on disk. Other baseline capabilities
 reflect the children's reports. The `--net` entries below describe native
 settings and policy code. They have no live sandbox verification on macOS,
 Linux, or WSL2.
