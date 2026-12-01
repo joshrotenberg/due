@@ -90,6 +90,7 @@ printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","ind
 printf '%s\n' '{"type":"future_event","message":{"type":"assistant","content":"SECRET_NESTED"}}'
 case "$mode" in
     cancel|timeout)
+        trap 'printf "SIGINT\n" > "$DUE_TRACE_DIR/interrupt"; /bin/kill "$descendant" 2>/dev/null || :; wait "$descendant" 2>/dev/null || :; exit 0' INT
         /bin/sleep 30 &
         descendant=$!
         printf '%s\n%s\n' "$$" "$descendant" > "$DUE_TRACE_DIR/processes"

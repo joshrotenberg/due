@@ -2,7 +2,7 @@
 
 #[path = "fixtures/assert_stopped.rs"]
 mod cleanup;
-use cleanup::assert_stopped;
+use cleanup::{INTERRUPT_GRACE, assert_stopped};
 
 #[path = "mcp/recall.rs"]
 mod recall;
@@ -29,6 +29,7 @@ use tokio::{
 // only reached on failure: eight fake providers starting at once have taken
 // longer than 15 seconds on a loaded CI runner.
 const DEADLINE: Duration = Duration::from_secs(60);
+const STOP_DEADLINE: Duration = Duration::from_secs(INTERRUPT_GRACE.as_secs() + 5);
 
 fn due_binary() -> PathBuf {
     match env::var_os("DUE_MCP_TEST_BINARY") {
@@ -283,6 +284,17 @@ exec /bin/bash "$DUE_SESSION_FIXTURE_DIR/native" "$@"
 
 fn oneshot_peer(root: &Path, provider: &str, mode: &str) -> Peer {
     oneshot_peer_with(root, provider, mode, |_| {})
+}
+
+fn set_interrupt_grace(command: &mut Command) {
+    command.env(
+        "DUE_TEST_STOP_GRACE_MS",
+        INTERRUPT_GRACE.as_millis().to_string(),
+    );
+}
+
+fn interruptible_peer(root: &Path) -> Peer {
+    oneshot_peer_with(root, "codex", "interruptible", set_interrupt_grace)
 }
 
 fn oneshot_peer_with(
@@ -1084,6 +1096,7 @@ async fn wall_clock_timeout_settles_provider_processes_for_direct_calls_and_task
         let dir = tempfile::tempdir_in(root).unwrap();
         let jump = dir.path().join("wake");
         let mut peer = oneshot_peer_with(dir.path(), "codex", "interruptible", |command| {
+            set_interrupt_grace(command);
             command.env(loader, &clock).env("DUE_TEST_WALL_JUMP", &jump);
         });
         peer.initialize().await;
@@ -1117,7 +1130,7 @@ async fn wall_clock_timeout_settles_provider_processes_for_direct_calls_and_task
 async fn cancelling_run_request_stops_the_provider() {
     let workspace = tempfile::tempdir().unwrap();
     let root = workspace.path();
-    let mut peer = oneshot_peer(root, "codex", "interruptible");
+    let mut peer = interruptible_peer(root);
     peer.initialize().await;
     let request = peer
         .request(
@@ -1152,7 +1165,7 @@ async fn cancelling_run_request_stops_the_provider() {
 async fn run_rejects_excess_concurrency_and_eof_settles_active_runs() {
     let workspace = tempfile::tempdir().unwrap();
     let root = workspace.path();
-    let mut peer = oneshot_peer(root, "codex", "interruptible");
+    let mut peer = interruptible_peer(root);
     peer.initialize().await;
     let arguments = json!({
         "name":"run","arguments":{"provider":"codex","prompt":"Wait for shutdown."}
@@ -1208,7 +1221,7 @@ async fn run_rejects_excess_concurrency_and_eof_settles_active_runs() {
 async fn a_run_slot_reopens_and_resident_tools_keep_their_capacity() {
     let workspace = tempfile::tempdir().unwrap();
     let root = workspace.path();
-    let mut peer = oneshot_peer(root, "codex", "interruptible");
+    let mut peer = interruptible_peer(root);
     peer.initialize().await;
     let resident = peer
         .tool("spawn", json!({"provider":"claude","prompt":"ask"}))
@@ -1272,7 +1285,7 @@ async fn a_run_slot_reopens_and_resident_tools_keep_their_capacity() {
 
     fs::write(root.join("oneshot/finish"), "").unwrap();
     peer.cancel(runs[0]).await;
-    timeout(Duration::from_secs(5), async {
+    timeout(STOP_DEADLINE, async {
         loop {
             let response = peer.call("tools/call", run_call.clone()).await;
             if response["structuredContent"]["error"]["kind"] != "busy" {
@@ -1309,7 +1322,7 @@ async fn a_run_slot_reopens_and_resident_tools_keep_their_capacity() {
 async fn server_shutdown_signal_interrupts_a_blocking_run() {
     let workspace = tempfile::tempdir().unwrap();
     let root = workspace.path();
-    let mut peer = oneshot_peer(root, "codex", "interruptible");
+    let mut peer = interruptible_peer(root);
     peer.initialize().await;
     peer.request(
         "tools/call",
@@ -1329,7 +1342,7 @@ async fn server_shutdown_signal_interrupts_a_blocking_run() {
             .success()
     );
     assert!(
-        timeout(Duration::from_secs(5), peer.child.wait())
+        timeout(STOP_DEADLINE, peer.child.wait())
             .await
             .unwrap()
             .unwrap()
@@ -1391,7 +1404,7 @@ async fn run_as_a_task_returns_the_answer() {
 async fn cancelling_run_task_stops_the_provider_and_preserves_its_result() {
     let workspace = tempfile::tempdir().unwrap();
     let root = workspace.path();
-    let mut peer = oneshot_peer(root, "codex", "interruptible");
+    let mut peer = interruptible_peer(root);
     peer.initialize().await;
     let started = peer
         .call(

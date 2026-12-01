@@ -1,25 +1,16 @@
-use std::{fs, io, path::Path};
+use std::{fs, path::Path};
+
+#[path = "assert_interrupt.rs"]
+mod interrupt;
+pub use interrupt::INTERRUPT_GRACE;
+use interrupt::{assert_interrupt, process_is_gone};
 
 pub fn assert_stopped(run: &Path) {
-    assert_eq!(
-        fs::read_to_string(run.join("interrupt")).unwrap(),
-        "SIGINT\n"
-    );
     let pids = fs::read_to_string(run.join("pids")).unwrap();
-    assert_eq!(
-        pids.lines().count(),
-        2,
-        "expected the provider and its child"
-    );
-    for pid in pids.lines() {
-        let pid = pid.parse::<libc::pid_t>().unwrap();
-        assert!(pid > 0);
-        // Signal zero checks existence without sending a signal.
-        assert_eq!(
-            unsafe { libc::kill(pid, 0) },
-            -1,
-            "process {pid} is still alive"
-        );
-        assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+    let pids: Vec<_> = pids.lines().map(|pid| pid.parse().unwrap()).collect();
+    assert_eq!(pids.len(), 2, "expected the provider and its child");
+    assert_interrupt(run, &pids);
+    for pid in pids {
+        assert!(process_is_gone(pid), "process {pid} still exists");
     }
 }

@@ -2,6 +2,13 @@
 
 mod support;
 
+#[path = "support/cases.rs"]
+mod cases;
+
+#[path = "fixtures/assert_interrupt.rs"]
+mod interrupt;
+use interrupt::{INTERRUPT_GRACE, assert_interrupt};
+
 use serde_json::Value;
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -145,6 +152,14 @@ fn check_trace(events: &[Value], provider: &str, run_id: &Value, status: &str, e
     assert_eq!(events.last().unwrap()["event"], "run_finished");
     assert_eq!(events.last().unwrap()["status"], status);
     assert_eq!(events.last().unwrap()["exit_code"], exit);
+    if status == "cancelled" {
+        assert!(
+            events
+                .iter()
+                .any(|event| event["event"] == "cancel_requested"),
+            "trace did not record cancel_requested"
+        );
+    }
     let mut previous = None;
     let mut elapsed = 0;
     for event in events {
@@ -455,10 +470,18 @@ fn partial_schema_intent_and_text_mode_failure_remain_truthful() {
 
 #[test]
 fn claude_partial_message_survives_timeout_and_cancel_after_receipt() {
-    for cancel in [false, true] {
+    let cases = [
+        ("Claude partial message: timeout".to_owned(), false),
+        ("Claude partial message: SIGINT".to_owned(), true),
+    ];
+    cases::run_cases(cases, |cancel| {
         let fixture = Fixture::parsing("claude");
         let mut child = fixture
             .command(if cancel { "cancel" } else { "timeout" })
+            .env(
+                "DUE_TEST_STOP_GRACE_MS",
+                INTERRUPT_GRACE.as_millis().to_string(),
+            )
             .arg("--trace-file")
             .arg(fixture.trace())
             .args(["--timeout", if cancel { "30s" } else { "2s" }])
@@ -504,9 +527,11 @@ fn claude_partial_message_survives_timeout_and_cancel_after_receipt() {
         let bytes = fs::read(fixture.trace()).unwrap();
         check_trace(&records(&bytes), "claude", &value["run_id"], status, exit);
         no_secrets(&bytes);
-        assert_eq!(fixture.pids().len(), 2);
-        assert_stopped(&fixture.pids());
-    }
+        let pids = fixture.pids();
+        assert_eq!(pids.len(), 2);
+        assert_interrupt(fixture.dir.path(), &pids);
+        assert_stopped(&pids);
+    });
 }
 
 #[test]
@@ -1038,38 +1063,45 @@ fn concurrent_trace_files_have_distinct_run_ids() {
 
 #[test]
 fn traced_timeout_and_ctrl_c_report_final_outcome_after_process_cleanup() {
-    for provider in ["claude", "codex"] {
-        for cancel in [false, true] {
-            let fixture = Fixture::new(provider);
-            let mut child = fixture
-                .command("blocked")
-                .args([
-                    "--trace=json",
-                    "--timeout",
-                    if cancel { "30s" } else { "2s" },
-                ])
-                .spawn()
-                .unwrap();
-            wait_ready(&fixture, &mut child);
-            let pids = fixture.pids();
-            assert_eq!(pids.len(), 2);
-            if cancel {
-                assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGINT) }, 0);
-            }
-            let output = finish(child);
-            let (code, status, kind) = if cancel {
-                (130, "cancelled", "cancelled")
-            } else {
-                (124, "timed_out", "timeout")
-            };
-            let value = result(&output, code, status);
-            let events = records(&output.stderr);
-            check_trace(&events, provider, &value["run_id"], status, code);
-            assert_eq!(events.last().unwrap()["error_kind"], kind);
-            no_secrets(&output.stderr);
-            assert_stopped(&pids);
+    let cases = ["claude", "codex"].into_iter().flat_map(|provider| {
+        [("timeout", false), ("SIGINT", true)]
+            .map(|(stop, cancel)| (format!("{provider} traced {stop}"), (provider, cancel)))
+    });
+    cases::run_cases(cases, |(provider, cancel)| {
+        let fixture = Fixture::new(provider);
+        let mut child = fixture
+            .command("blocked")
+            .env(
+                "DUE_TEST_STOP_GRACE_MS",
+                INTERRUPT_GRACE.as_millis().to_string(),
+            )
+            .args([
+                "--trace=json",
+                "--timeout",
+                if cancel { "30s" } else { "2s" },
+            ])
+            .spawn()
+            .unwrap();
+        wait_ready(&fixture, &mut child);
+        let pids = fixture.pids();
+        assert_eq!(pids.len(), 2);
+        if cancel {
+            assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGINT) }, 0);
         }
-    }
+        let output = finish(child);
+        let (code, status, kind) = if cancel {
+            (130, "cancelled", "cancelled")
+        } else {
+            (124, "timed_out", "timeout")
+        };
+        let value = result(&output, code, status);
+        let events = records(&output.stderr);
+        check_trace(&events, provider, &value["run_id"], status, code);
+        assert_eq!(events.last().unwrap()["error_kind"], kind);
+        no_secrets(&output.stderr);
+        assert_interrupt(fixture.dir.path(), &pids);
+        assert_stopped(&pids);
+    });
 }
 
 #[test]

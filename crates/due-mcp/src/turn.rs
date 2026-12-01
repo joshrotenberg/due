@@ -321,6 +321,8 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
+        // The override is process-wide. This test runs in an isolated test process.
+        due_core::oneshot::set_test_stop_grace(crate::fixture_cleanup::INTERRUPT_GRACE);
         let app = fake_app(root, "interruptible");
         let ready = root.join("pids");
         let now = || {

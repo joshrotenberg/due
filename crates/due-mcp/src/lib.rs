@@ -44,7 +44,10 @@ use tower_mcp::{
 const MAX_CONCURRENT_REQUESTS: usize = 16;
 const MAX_CONCURRENT_RUNS: u32 = 8;
 const MAX_SESSION_QUERIES: usize = 4;
-const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+// Preserve time to drain the transport after the provider's stop grace.
+fn drain_timeout() -> Duration {
+    due_core::oneshot::stop_grace() + Duration::from_secs(3)
+}
 
 /// Host-controlled settings for one MCP connection.
 pub struct Config {
@@ -515,7 +518,7 @@ fn connection(
     let transport = StdioTransport::without_server_notifications(router)
         .protocol_support(ProtocolSupport::stable())
         .max_concurrent_requests(request_limit)
-        .drain_timeout(DRAIN_TIMEOUT);
+        .drain_timeout(drain_timeout());
     Ok((app, transport, tasks))
 }
 
@@ -557,7 +560,7 @@ async fn cleanup(app: &App, tasks: &LiveTaskExecutionHandle) -> Result<(), BoxEr
     };
     let (workers, runs) = tokio::join!(
         app.engine.shutdown(),
-        tokio::time::timeout(DRAIN_TIMEOUT, drain_runs)
+        tokio::time::timeout(drain_timeout(), drain_runs)
     );
     let run_error = runs.is_err().then_some("one-shot runs did not settle");
     match (workers, run_error) {

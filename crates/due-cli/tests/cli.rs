@@ -2,6 +2,13 @@
 
 mod support;
 
+#[path = "support/cases.rs"]
+mod cases;
+
+#[path = "fixtures/assert_interrupt.rs"]
+mod interrupt;
+use interrupt::{INTERRUPT_GRACE, assert_interrupt};
+
 use serde_json::Value;
 use std::ffi::OsString;
 use std::fs;
@@ -160,6 +167,17 @@ fn assert_reaped(pids: &[i32]) {
             thread::sleep(Duration::from_millis(20));
         }
     }
+}
+
+fn assert_cancel_requested(trace: &[u8]) {
+    assert!(
+        std::str::from_utf8(trace)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .any(|event| event["event"] == "cancel_requested"),
+        "trace did not record cancel_requested"
+    );
 }
 
 #[test]
@@ -1336,105 +1354,117 @@ fn codex_partial_schema_answers_keep_failure_and_validation_intent() {
 #[test]
 fn codex_stopped_turn_keeps_only_available_partial_data_and_reaps_processes() {
     let partial = r#"{"answer":42}"#;
+    let mut cases = Vec::new();
     for traced in [false, true] {
         for with_message in [false, true] {
             for cancel in [false, true] {
-                let fixture = Fixture::new("codex");
-                let mut command = fixture.command(if with_message {
-                    "codex_partial_stop"
-                } else {
-                    "codex_no_message_stop"
-                });
-                let schema = fixture.root.path().join("schema.json");
-                fs::write(&schema, "false").unwrap();
-                command
-                    .args([
-                        "--prompt",
-                        "x",
-                        "--output",
-                        "json",
-                        "--timeout",
-                        if cancel { "30s" } else { "2s" },
-                        "--schema",
-                    ])
-                    .arg(schema)
-                    .env(
-                        "DUE_TEST_PARTIAL_TEXT",
-                        serde_json::to_string(partial).unwrap(),
-                    );
-                let trace = fixture.root.path().join("trace.jsonl");
-                if traced {
-                    command.arg("--trace-file").arg(&trace);
-                }
-                let mut child = command.spawn().unwrap();
-                wait_for(&fixture.root.path().join("pids"), &mut child);
-                let pids = fixture.pids();
-                if cancel {
-                    if traced {
-                        // Wait for Due to observe the event after the last message,
-                        // not just for the fixture to have written it to a pipe.
-                        let deadline = Instant::now() + Duration::from_secs(5);
-                        while !fs::read_to_string(&trace)
-                            .unwrap_or_default()
-                            .contains("\"activity_id\":\"partial-ready\"")
-                        {
-                            assert!(child.try_wait().unwrap().is_none());
-                            assert!(
-                                Instant::now() < deadline,
-                                "partial events were not observed"
-                            );
-                            thread::sleep(Duration::from_millis(20));
-                        }
-                    }
-                    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGINT) }, 0);
-                }
-                let output = finish(child);
-                assert_reaped(&pids);
-                assert_eq!(
-                    fs::read_to_string(fixture.root.path().join("interrupt")).unwrap(),
-                    "SIGINT\n"
-                );
-                let (code, status, kind) = if cancel {
-                    (130, "cancelled", "cancelled")
-                } else {
-                    (124, "timed_out", "timeout")
-                };
-                let value = json(&output, code, status);
-                assert_eq!(value["error"]["kind"], kind);
-                assert!(value["error"]["provider_exit_code"].is_null());
-                if traced {
-                    assert!(
-                        fs::read_to_string(&trace)
-                            .unwrap()
-                            .contains("\"activity_id\":\"partial-ready\""),
-                        "partial events were not observed: with_message={with_message}, cancel={cancel}"
-                    );
-                }
-                let has_partial = traced && with_message;
-                assert_eq!(value["text"], if has_partial { partial } else { "" });
-                assert_eq!(
-                    value["session_id"],
-                    if traced {
-                        serde_json::json!("codex-test-thread")
-                    } else {
-                        Value::Null
-                    }
-                );
-                assert!(value["usage"].is_null());
-                assert!(value["cost_usd"].is_null());
-                assert_eq!(value["structured_output_present"], has_partial);
-                assert_eq!(
-                    value["structured_output"],
-                    if has_partial {
-                        serde_json::json!({"answer":42})
-                    } else {
-                        Value::Null
-                    }
-                );
-                assert_eq!(value["answer_schema_validation"], "not_performed");
+                cases.push((
+                    format!("Codex partial turn: traced={traced}, with_message={with_message}, cancel={cancel}"),
+                    (traced, with_message, cancel),
+                ));
             }
         }
     }
+    cases::run_cases(cases, |(traced, with_message, cancel)| {
+        let fixture = Fixture::new("codex");
+        let mut command = fixture.command(if with_message {
+            "codex_partial_stop"
+        } else {
+            "codex_no_message_stop"
+        });
+        let schema = fixture.root.path().join("schema.json");
+        fs::write(&schema, "false").unwrap();
+        command
+            .env(
+                "DUE_TEST_STOP_GRACE_MS",
+                INTERRUPT_GRACE.as_millis().to_string(),
+            )
+            .args([
+                "--prompt",
+                "x",
+                "--output",
+                "json",
+                "--timeout",
+                if cancel { "30s" } else { "2s" },
+                "--schema",
+            ])
+            .arg(schema)
+            .env(
+                "DUE_TEST_PARTIAL_TEXT",
+                serde_json::to_string(partial).unwrap(),
+            );
+        let trace = fixture.root.path().join("trace.jsonl");
+        if traced {
+            command.arg("--trace-file").arg(&trace);
+        }
+        let mut child = command.spawn().unwrap();
+        wait_for(&fixture.root.path().join("pids"), &mut child);
+        let pids = fixture.pids();
+        if cancel {
+            if traced {
+                // Wait for Due to observe the event after the last message,
+                // not just for the fixture to have written it to a pipe.
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !fs::read_to_string(&trace)
+                    .unwrap_or_default()
+                    .contains("\"activity_id\":\"partial-ready\"")
+                {
+                    assert!(child.try_wait().unwrap().is_none());
+                    assert!(
+                        Instant::now() < deadline,
+                        "partial events were not observed"
+                    );
+                    thread::sleep(Duration::from_millis(20));
+                }
+            }
+            assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGINT) }, 0);
+        }
+        let output = finish(child);
+        let (code, status, kind) = if cancel {
+            (130, "cancelled", "cancelled")
+        } else {
+            (124, "timed_out", "timeout")
+        };
+        let value = json(&output, code, status);
+        assert_eq!(value["error"]["kind"], kind);
+        assert!(value["error"]["provider_exit_code"].is_null());
+        if traced {
+            let trace_bytes = fs::read(&trace).unwrap();
+            if cancel {
+                assert_cancel_requested(&trace_bytes);
+            }
+            assert!(
+                std::str::from_utf8(&trace_bytes)
+                    .unwrap()
+                    .contains("\"activity_id\":\"partial-ready\""),
+                "partial events were not observed: with_message={with_message}, cancel={cancel}"
+            );
+        }
+        assert_interrupt(fixture.root.path(), &pids);
+        assert_reaped(&pids);
+        let has_partial = traced && with_message;
+        assert_eq!(value["text"], if has_partial { partial } else { "" });
+        assert_eq!(
+            value["session_id"],
+            if traced {
+                serde_json::json!("codex-test-thread")
+            } else {
+                Value::Null
+            }
+        );
+        assert!(value["usage"].is_null());
+        assert!(value["cost_usd"].is_null());
+        assert_eq!(value["structured_output_present"], has_partial);
+        assert_eq!(
+            value["structured_output"],
+            if has_partial {
+                serde_json::json!({"answer":42})
+            } else {
+                Value::Null
+            }
+        );
+        assert_eq!(value["answer_schema_validation"], "not_performed");
+    });
 }
 
 #[test]
@@ -1568,73 +1598,93 @@ fn ctrl_c_stops_provider_and_its_child() {
 
 #[test]
 fn termination_and_hangup_clean_up_providers_and_return_cancellation_json() {
+    let mut cases = Vec::new();
     for provider in ["claude", "codex"] {
-        for signal in [libc::SIGTERM, libc::SIGHUP] {
+        for (signal_name, signal) in [("SIGTERM", libc::SIGTERM), ("SIGHUP", libc::SIGHUP)] {
             for traced in [false, true] {
-                let fixture = Fixture::new(provider);
-                let mut command = fixture.command("interruptible");
-                command.args(["--prompt", "x", "--output", "json", "--timeout", "30s"]);
-                if traced {
-                    command.arg("--trace=json");
-                }
-                let mut child = command.spawn().unwrap();
-                wait_for(&fixture.root.path().join("pids"), &mut child);
-                let pids = fixture.pids();
-                assert_eq!(unsafe { libc::kill(child.id() as i32, signal) }, 0);
-                let output = finish(child);
-                assert_reaped(&pids);
-                let result = json(&output, 130, "cancelled");
-                assert_eq!(result["error"]["kind"], "cancelled");
-                assert_eq!(result["provider"], provider);
-                assert_eq!(
-                    fs::read_to_string(fixture.root.path().join("interrupt")).unwrap(),
-                    "SIGINT\n",
-                    "{provider}: signal {signal} did not reach native cleanup"
-                );
+                cases.push((
+                    format!("{provider} {signal_name}: traced={traced}"),
+                    (provider, signal, traced),
+                ));
             }
         }
     }
+    cases::run_cases(cases, |(provider, signal, traced)| {
+        let fixture = Fixture::new(provider);
+        let mut command = fixture.command("interruptible");
+        command.env(
+            "DUE_TEST_STOP_GRACE_MS",
+            INTERRUPT_GRACE.as_millis().to_string(),
+        );
+        command.args(["--prompt", "x", "--output", "json", "--timeout", "30s"]);
+        if traced {
+            command.arg("--trace=json");
+        }
+        let mut child = command.spawn().unwrap();
+        wait_for(&fixture.root.path().join("pids"), &mut child);
+        let pids = fixture.pids();
+        assert_eq!(unsafe { libc::kill(child.id() as i32, signal) }, 0);
+        let output = finish(child);
+        let result = json(&output, 130, "cancelled");
+        assert_eq!(result["error"]["kind"], "cancelled");
+        assert_eq!(result["provider"], provider);
+        if traced {
+            assert_cancel_requested(&output.stderr);
+        }
+        assert_interrupt(fixture.root.path(), &pids);
+        assert_reaped(&pids);
+    });
 }
 
 #[test]
 fn cooperative_native_shutdown_keeps_the_original_stop_outcome() {
+    let mut cases = Vec::new();
     for provider in ["claude", "codex"] {
         for traced in [false, true] {
             for cancel in [false, true] {
-                let fixture = Fixture::new(provider);
-                let mut command = fixture.command("interruptible");
-                command.args([
-                    "--prompt",
-                    "x",
-                    "--output",
-                    "json",
-                    "--timeout",
-                    if cancel { "30s" } else { "2s" },
-                ]);
-                if traced {
-                    command.arg("--trace=json");
-                }
-                let mut child = command.spawn().unwrap();
-                wait_for(&fixture.root.path().join("pids"), &mut child);
-                let pids = fixture.pids();
-                if cancel {
-                    assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGINT) }, 0);
-                }
-                let output = finish(child);
-                let (code, status, kind) = if cancel {
-                    (130, "cancelled", "cancelled")
-                } else {
-                    (124, "timed_out", "timeout")
-                };
-                let result = json(&output, code, status);
-                assert_eq!(result["error"]["kind"], kind);
-                assert_eq!(
-                    fs::read_to_string(fixture.root.path().join("interrupt")).unwrap(),
-                    "SIGINT\n",
-                    "{provider}: native cleanup handler did not run"
-                );
-                assert_reaped(&pids);
+                cases.push((
+                    format!("{provider} cooperative shutdown: traced={traced}, cancel={cancel}"),
+                    (provider, traced, cancel),
+                ));
             }
         }
     }
+    cases::run_cases(cases, |(provider, traced, cancel)| {
+        let fixture = Fixture::new(provider);
+        let mut command = fixture.command("interruptible");
+        command.env(
+            "DUE_TEST_STOP_GRACE_MS",
+            INTERRUPT_GRACE.as_millis().to_string(),
+        );
+        command.args([
+            "--prompt",
+            "x",
+            "--output",
+            "json",
+            "--timeout",
+            if cancel { "30s" } else { "2s" },
+        ]);
+        if traced {
+            command.arg("--trace=json");
+        }
+        let mut child = command.spawn().unwrap();
+        wait_for(&fixture.root.path().join("pids"), &mut child);
+        let pids = fixture.pids();
+        if cancel {
+            assert_eq!(unsafe { libc::kill(child.id() as i32, libc::SIGINT) }, 0);
+        }
+        let output = finish(child);
+        let (code, status, kind) = if cancel {
+            (130, "cancelled", "cancelled")
+        } else {
+            (124, "timed_out", "timeout")
+        };
+        let result = json(&output, code, status);
+        assert_eq!(result["error"]["kind"], kind);
+        if traced && cancel {
+            assert_cancel_requested(&output.stderr);
+        }
+        assert_interrupt(fixture.root.path(), &pids);
+        assert_reaped(&pids);
+    });
 }
