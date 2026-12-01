@@ -62,6 +62,7 @@ fn child_environment_filters_session_names_and_preserves_provider_inputs() {
                 .map(|key| (key.into(), "original".into())),
             &[],
             EnvMode::Run,
+            1,
         );
         let mut removed = markers.to_vec();
         for name in keep {
@@ -70,14 +71,14 @@ fn child_environment_filters_session_names_and_preserves_provider_inputs() {
         match provider {
             Provider::Claude => {
                 removed.extend(claude_omit);
-                assert_eq!(env.changes.set.len(), 3);
+                assert_eq!(env.changes.set.len(), 4);
                 for name in claude_set {
                     assert_eq!(env.changes.set[name], "1");
                     assert_eq!(env.vars[name], "1");
                 }
             }
             Provider::Codex => {
-                assert!(env.changes.set.is_empty());
+                assert_eq!(env.changes.set[WORKER_DEPTH], "1");
                 for name in claude_omit
                     .into_iter()
                     .chain(["CLAUDE_CODE_DISABLE_AUTO_MEMORY"])
@@ -105,8 +106,12 @@ fn child_environment_drops_non_utf8_entries() {
         ],
         &["BAD_VALUE".into()],
         EnvMode::Run,
+        1,
     );
-    assert!(env.vars.is_empty());
+    assert_eq!(
+        env.vars,
+        BTreeMap::from([(WORKER_DEPTH.into(), "1".into())])
+    );
     assert_eq!(env.changes.removed, ["BAD_VALUE"]);
     assert!(env.changes.passed.is_empty() && env.changes.not_set.is_empty());
 }
@@ -211,7 +216,7 @@ fn cloud_hints_list_only_removed_credentials_for_enabled_claude_routes() {
         .map(|(name, value)| (name.into(), value.into()))
     };
     let names = ["AWS_SECRET_ACCESS_KEY".into()];
-    let env = child_env(Provider::Claude, parent(), &names, EnvMode::Run);
+    let env = child_env(Provider::Claude, parent(), &names, EnvMode::Run, 1);
     let hints = &env.changes.cloud_auth;
     assert_eq!(hints.len(), 2);
     assert_eq!(hints[0].switch, "CLAUDE_CODE_USE_BEDROCK");
@@ -227,7 +232,7 @@ fn cloud_hints_list_only_removed_credentials_for_enabled_claude_routes() {
     assert_eq!(hints[1].pass, ["GOOGLE_OAUTH_ACCESS_TOKEN"]);
     assert!(env.vars.contains_key("GOOGLE_APPLICATION_CREDENTIALS"));
     assert!(
-        child_env(Provider::Codex, parent(), &[], EnvMode::Run)
+        child_env(Provider::Codex, parent(), &[], EnvMode::Run, 1)
             .changes
             .cloud_auth
             .is_empty()
@@ -237,7 +242,7 @@ fn cloud_hints_list_only_removed_credentials_for_enabled_claude_routes() {
         ("AWS_SESSION_TOKEN".into(), "opaque".into()),
     ];
     assert!(
-        child_env(Provider::Claude, disabled, &[], EnvMode::Run)
+        child_env(Provider::Claude, disabled, &[], EnvMode::Run, 1)
             .changes
             .cloud_auth
             .is_empty()
@@ -297,6 +302,7 @@ fn recognized_values_are_filtered_and_provider_inputs_are_scoped() {
             parent.map(|(name, value)| (name.into(), value.into())),
             &[],
             EnvMode::Run,
+            1,
         );
         for name in kept.iter().copied().chain(["FORMAT", "SSH_AUTH_SOCK"]) {
             assert!(env.vars.contains_key(name), "{name}");
@@ -304,6 +310,17 @@ fn recognized_values_are_filtered_and_provider_inputs_are_scoped() {
         let mut removed = [excluded, &["OTHER_SETTING"]].concat();
         removed.sort_unstable();
         assert_eq!(env.changes.removed, removed);
+    }
+}
+
+#[test]
+fn pilot_sets_child_depth_in_its_filtered_environment() {
+    for provider in [Provider::Claude, Provider::Codex] {
+        let parent = [(WORKER_DEPTH.into(), "2".into())];
+        let (vars, changes) = interactive_env_with(provider, parent, &[]).unwrap();
+        assert_eq!(vars[WORKER_DEPTH], "3");
+        assert_eq!(changes.set[WORKER_DEPTH], "3");
+        assert!(validate_env_names(&[WORKER_DEPTH.into()]).is_err());
     }
 }
 
@@ -337,6 +354,7 @@ fn explicit_names_are_reported_and_never_restore_calling_session_markers() {
         parent(),
         &["CLAUDE_CODE_OTHER_SOCKET".into()],
         EnvMode::Run,
+        1,
     );
     assert!(!env.vars.contains_key("CLAUDE_CODE_OTHER_SOCKET"));
     assert!(env.changes.passed.is_empty());
@@ -491,7 +509,7 @@ fn claude_plans_scope_tools_and_filesystem_for_fresh_and_resumed_turns() {
             options.cwd = Some(cwd.clone());
             options.native_args = vec!["--max-turns=3".into()];
             let invocation = plan(&options);
-            assert_eq!(invocation.env.unwrap().set.len(), 3);
+            assert_eq!(invocation.env.unwrap().set.len(), 4);
             let mut args = invocation.args;
             let i = args.iter().position(|arg| arg == "--settings").unwrap() + 1;
             let settings: Value = serde_json::from_str(&args[i]).unwrap();
@@ -749,7 +767,7 @@ fn codex_plans_policy_for_exec_and_resume() {
                 options.native_args.push("--skip-git-repo-check".into());
             }
             let invocation = plan(&options);
-            assert!(invocation.env.unwrap().set.is_empty());
+            assert_eq!(invocation.env.unwrap().set[WORKER_DEPTH], "1");
             let mut args = invocation.args;
             normalize_output_path(&mut args);
             let mut expected = vec!["exec"];
@@ -802,17 +820,15 @@ fn codex_plans_policy_for_exec_and_resume() {
 }
 
 #[test]
-fn unset_access_preserves_native_plans_and_omits_environment() {
+fn unset_access_preserves_native_plans_and_sets_worker_depth() {
     let schema = tempfile::NamedTempFile::new().unwrap();
     let json_schema = r#"{"type":"object"}"#;
     std::fs::write(schema.path(), json_schema).unwrap();
-    let args_without_env = |run: &RunOptions| {
+    let native_args = |run: &RunOptions| {
         let invocation = plan(run);
-        assert!(
-            serde_json::to_value(&invocation)
-                .unwrap()
-                .get("env")
-                .is_none()
+        assert_eq!(
+            serde_json::to_value(invocation.env.unwrap()).unwrap(),
+            json!({"set":{"DUE_WORKER_DEPTH":"1"}, "removed":[]})
         );
         invocation.args
     };
@@ -820,7 +836,7 @@ fn unset_access_preserves_native_plans_and_omits_environment() {
         let mut bare = RunOptions::new(provider);
         bare.dry_run = true;
         bare.binary = Some("/bin/echo".into());
-        let mut args = args_without_env(&bare);
+        let mut args = native_args(&bare);
         match provider {
             Provider::Claude => {
                 assert_eq!(args, ["--print", "--output-format", "json", "--verbose"])
@@ -837,7 +853,7 @@ fn unset_access_preserves_native_plans_and_omits_environment() {
         let mut run = options(provider, None, true);
         run.schema = Some(schema.path().to_owned());
         run.native_args = vec!["--custom".into(), "literal value".into()];
-        let mut args = args_without_env(&run);
+        let mut args = native_args(&run);
         match provider {
             Provider::Claude => assert_eq!(
                 args,

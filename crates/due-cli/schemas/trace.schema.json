@@ -213,6 +213,7 @@
         "configuration",
         "session_not_found",
         "session_busy",
+        "worker_depth_limit",
         "unsupported",
         "provider",
         "protocol",

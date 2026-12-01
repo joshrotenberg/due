@@ -1,11 +1,9 @@
 #![cfg(unix)]
 
+mod support;
+
 use serde_json::Value;
-use std::{
-    fs,
-    os::unix::fs::PermissionsExt,
-    process::{Command, Stdio},
-};
+use std::{fs, os::unix::fs::PermissionsExt, process::Stdio};
 use tempfile::tempdir;
 
 fn run(mode: &str, trace: bool) -> (Value, Vec<Value>, i32) {
@@ -13,7 +11,7 @@ fn run(mode: &str, trace: bool) -> (Value, Vec<Value>, i32) {
     let binary = dir.path().join("fake claude");
     fs::write(&binary, include_bytes!("fixtures/claude-continuation.sh")).unwrap();
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_due"));
+    let mut command = support::due_command();
     command
         .args([
             "run",

@@ -676,3 +676,195 @@ async fn an_invalid_offset_is_refused_by_both_doors_with_a_readable_error() {
         assert!(r.is_error, "{bad}");
     }
 }
+
+#[cfg(feature = "mcp-stdio")]
+#[tokio::test]
+async fn transcript_pages_count_skipped_records_and_keep_their_indexes() {
+    let f = Fixture::new();
+    let attachment = json!({"type":"attachment","attachment":{"type":"total_tokens_reminder"}});
+    f.claude("-w", ID_A, &[
+        attachment.clone(),
+        attachment.clone(),
+        claude_user("/w", "start"),
+        json!({"type":"attachment","attachment":{"type":"output_style","style":"default"}}),
+        json!({"type":"data-flow-record","data":"bookkeeping"}),
+        json!({"type":"attachment","attachment":{"type":"file","filename":"data-flow-record","content":{"file":{"content":"keep me"}}}}),
+        attachment,
+    ], 10);
+    for (offset, all_records, skipped, indexes, next) in [
+        (None, false, 3, vec![1], Some(4)),
+        (Some(0), false, 0, vec![0], Some(1)),
+        (Some(4), false, 1, vec![4], None),
+        (Some(5), false, 0, vec![5], None),
+        (Some(6), false, 0, vec![], None),
+        (None, true, 0, vec![0, 1, 2, 3, 4, 5], None),
+    ] {
+        let limit = if all_records { "10" } else { "1" };
+        let mut args = vec!["transcript", ID_A, "--limit", limit];
+        let mut input = json!({"action":"transcript","session_id":ID_A,"limit":limit.parse::<usize>().unwrap()});
+        let offset_arg;
+        if let Some(offset) = offset {
+            offset_arg = offset.to_string();
+            args.extend(["--offset", &offset_arg]);
+            input["offset"] = json!(offset);
+        }
+        if all_records {
+            args.push("--all-records");
+            input["include_noise"] = json!(true);
+        }
+        let page = cli(&f, &args);
+        assert_eq!(mcp(&f, input).await, page);
+        assert_eq!(page["skipped_noise"], skipped);
+        assert_eq!(page["next_offset"], json!(next));
+        assert_eq!(page["has_more"], next.is_some());
+        assert_eq!(
+            page["records"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r["index"].as_i64().unwrap())
+                .collect::<Vec<_>>(),
+            indexes
+        );
+        for record in page["records"].as_array().unwrap() {
+            let is_noise = matches!(record["index"].as_i64().unwrap(), 0 | 2 | 3 | 5);
+            assert_eq!(
+                record.get("noise").and_then(Value::as_bool),
+                is_noise.then_some(true)
+            );
+        }
+        if next.is_none() {
+            assert_eq!(page["total"], 6);
+        }
+        if all_records {
+            assert_eq!(page["records"][0]["count"], 2);
+        }
+    }
+
+    let mut client = TestClient::from_router(due_recall::mcp::router(f.ctx()));
+    client.initialize().await;
+    let resource = client
+        .read_resource(&format!("session://claude/{ID_A}/transcript"))
+        .await;
+    let page: Value = serde_json::from_str(resource.first_text().unwrap()).unwrap();
+    assert_eq!(page, cli(&f, &["transcript", ID_A]));
+
+    for command in ["search", "find"] {
+        let result = mcp_tool(&f, command, json!({"query":"default"})).await;
+        let index = result["hits"][0]["matches"][0]["index"].as_u64().unwrap();
+        assert_eq!(index, 2);
+        let page = cli(&f, &["transcript", ID_A, "--offset", &index.to_string()]);
+        assert_eq!(
+            page,
+            mcp(
+                &f,
+                json!({"action":"transcript","session_id":ID_A,"offset":index})
+            )
+            .await
+        );
+        assert_eq!(page["records"][0]["index"], index);
+        assert_eq!(page["records"][0]["noise"], true);
+        assert_eq!(page["records"][0]["name"], "attachment:output_style");
+        assert_eq!(page["records"][1]["index"], 4);
+        assert_eq!(page["skipped_noise"], 2);
+    }
+}
+
+#[cfg(feature = "mcp-stdio")]
+#[tokio::test]
+async fn compact_and_detailed_hits_and_match_offsets_agree_through_both_doors() {
+    let f = Fixture::new();
+    let text = "🐈 [café] déjà  vu. Retired retirement. café";
+    f.claude(
+        "-w",
+        ID_A,
+        &[
+            claude_user("/w", text),
+            json!({"type":"pr-link","prUrl":"https://example.test/pull/1"}),
+        ],
+        10,
+    );
+    sessions::reindex(&f.ctx(), false).unwrap();
+    let show = cli(&f, &["show", ID_A]);
+    assert_eq!(
+        mcp(&f, json!({"action":"show","session_id":ID_A})).await,
+        show
+    );
+    for command in ["search", "find"] {
+        for (query, mode, needles) in [
+            ("cafe", None, vec!["café", "café"]),
+            ("\"déjà vu\"", None, vec!["déjà  vu"]),
+            (
+                "text:retir* OR \"deja vu\"",
+                Some("fts"),
+                vec!["déjà  vu", "Retired", "retirement"],
+            ),
+            (
+                r"\[café\]|retir\w+",
+                Some("regex"),
+                vec!["[café]", "Retired", "retirement"],
+            ),
+        ] {
+            for detail in [false, true] {
+                let mut args = vec![command, query];
+                let mut input = json!({"query":query});
+                if let Some(mode) = mode {
+                    args.push(if mode == "fts" { "--fts" } else { "--regex" });
+                    input[mode] = json!(true);
+                }
+                if detail {
+                    args.push("--detail");
+                    input["detail"] = json!(true);
+                }
+                let result = without_timing(cli(&f, &args));
+                assert_eq!(without_timing(mcp_tool(&f, command, input).await), result);
+                let hit = &result["hits"][0];
+                for field in ["open_with", "pull_requests", "resource"] {
+                    assert!(show.get(field).is_some());
+                    assert_eq!(hit.get(field), detail.then(|| &show[field]));
+                }
+                let m = &hit["matches"][0];
+                assert_eq!(m["excerpt"], text);
+                let matched: Vec<_> = m["match_offsets"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|r| {
+                        &text[r["start"].as_u64().unwrap() as usize
+                            ..r["end"].as_u64().unwrap() as usize]
+                    })
+                    .collect();
+                assert_eq!(matched, needles);
+            }
+        }
+        let out = cli_output(&f, &[command, "cafe", "--output", "text"]);
+        assert!(out.status.success());
+        let plain = String::from_utf8(out.stdout).unwrap();
+        assert!(plain.contains(text));
+        assert!(!plain.contains('\x1b'));
+    }
+}
+
+#[test]
+fn empty_text_results_report_incomplete_coverage_and_hidden_counts() {
+    let f = fixture();
+    assert!(cli_output(&f, &["index"]).status.success());
+    std::fs::rename(&f.paths.claude_archive, f.dir.path().join("unmounted")).unwrap();
+    for command in ["search", "find"] {
+        let output = cli_output(
+            &f,
+            &[
+                command,
+                "question",
+                "--exclude-session",
+                ID_B,
+                "--output",
+                "text",
+            ],
+        );
+        assert!(output.status.success());
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.lines().any(|line| line == "Coverage: exhaustive=false. Hidden: active=0, automated=0, subagents=0, excluded=1, unavailable=1, unrecognized=0"), "{text}");
+        assert!(!text.contains("  #"), "{text}");
+    }
+}

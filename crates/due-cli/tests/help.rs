@@ -168,8 +168,13 @@ mod help_layout {
             assert!(appendix.ends_with(
                 "  https://joshrotenberg.com/due/\n  https://github.com/joshrotenberg/due"
             ));
+            let width = if path.first() == Some(&"recall") {
+                78
+            } else {
+                80
+            };
             for line in short.lines().chain(long.lines()) {
-                assert!(line.trim_end().chars().count() <= 80, "{path:?}: {line}");
+                assert!(line.trim_end().chars().count() <= width, "{path:?}: {line}");
                 assert!(!line.contains('\u{2014}'), "{path:?}: {line}");
             }
             let mut via_help = vec!["help"];

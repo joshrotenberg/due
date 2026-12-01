@@ -433,6 +433,8 @@ impl Invocation {
 pub enum ErrorKind {
     /// The supplied input or options were invalid.
     InvalidInput,
+    /// Starting a worker would exceed DUE_MAX_WORKER_DEPTH.
+    WorkerDepthLimit,
     /// The provider could not authenticate.
     Authentication,
     /// The provider's turn limit was reached.

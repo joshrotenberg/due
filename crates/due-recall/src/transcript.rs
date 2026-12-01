@@ -64,6 +64,9 @@ pub struct Record {
     /// How many consecutive source records an `omitted` record stands for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub count: Option<usize>,
+    /// Harness noise normally skipped in transcript pages.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub noise: bool,
 }
 
 /// A record before it has a position.
@@ -1867,6 +1870,18 @@ impl Projection {
         (
             Record {
                 index,
+                noise: matches!(
+                    (d.kind, d.name.as_deref()),
+                    (RecordKind::Omitted, Some("attachment"))
+                        | (
+                            RecordKind::Omitted | RecordKind::Unrecognized,
+                            Some(
+                                "attachment:output_style"
+                                    | "data-flow-record"
+                                    | "data-flow-records"
+                            )
+                        )
+                ),
                 kind: d.kind,
                 text: d.text,
                 name: d.name,
@@ -1920,6 +1935,8 @@ impl Iterator for Projection {
 pub struct TranscriptPage {
     pub offset: usize,
     pub records: Vec<Record>,
+    /// Projected harness noise records passed over on this page.
+    pub skipped_noise: usize,
     /// More records exist after this page.
     pub has_more: bool,
     /// The next offset to ask for, when `has_more`.
@@ -1940,6 +1957,19 @@ pub fn page(
     limit: Option<usize>,
     limits: &Limits,
 ) -> std::io::Result<TranscriptPage> {
+    page_with_noise(e, Some(offset), limit, limits, false)
+}
+
+/// Read a page with explicit control over harness noise.
+pub fn page_with_noise(
+    e: &ArchiveEntry,
+    explicit_offset: Option<usize>,
+    limit: Option<usize>,
+    limits: &Limits,
+    include_noise: bool,
+) -> std::io::Result<TranscriptPage> {
+    let offset = explicit_offset.unwrap_or(0);
+    let mut skipped_noise = 0;
     let limit = limit.unwrap_or(limits.page_size).clamp(1, limits.page_size);
     let mut records = Vec::new();
     let mut chars = 0usize;
@@ -1948,6 +1978,10 @@ pub fn page(
     for r in projection.by_ref() {
         seen += 1;
         if r.index < offset {
+            continue;
+        }
+        if r.noise && !include_noise && explicit_offset != Some(r.index) {
+            skipped_noise += 1;
             continue;
         }
         // Measured as the JSON the caller receives: a page of 200 short records once came
@@ -1959,6 +1993,7 @@ pub fn page(
             return Ok(TranscriptPage {
                 offset,
                 records,
+                skipped_noise,
                 has_more: true,
                 next_offset: Some(r.index),
                 total: None,
@@ -1979,6 +2014,7 @@ pub fn page(
     Ok(TranscriptPage {
         offset,
         records,
+        skipped_noise,
         has_more: false,
         next_offset: None,
         total: Some(seen),

@@ -54,6 +54,8 @@ pub use types::{Access, Effort, Provider};
 
 #[cfg(any(feature = "oneshot", feature = "resident"))]
 mod environment;
+#[cfg(any(feature = "oneshot", feature = "resident"))]
+pub use environment::worker_depth;
 #[cfg(feature = "oneshot")]
 pub mod oneshot;
 #[cfg(any(feature = "oneshot", feature = "resident"))]

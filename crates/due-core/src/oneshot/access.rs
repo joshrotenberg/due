@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use crate::{
     Access, Provider,
-    environment::{CLAUDE_EFFORT, calling_session, platform_name},
+    environment::{CLAUDE_EFFORT, WORKER_DEPTH, WorkerDepth, calling_session, platform_name},
     result::{CloudAuthHint, InvocationEnv, RunError},
 };
 
@@ -150,7 +150,7 @@ pub fn validate_env_names(names: &[String]) -> Result<(), RunError> {
                 "{name:?} is a calling-session marker"
             )));
         }
-        if CLAUDE_ENV_SET.iter().any(|(key, _)| *key == name) {
+        if name == WORKER_DEPTH || CLAUDE_ENV_SET.iter().any(|(key, _)| *key == name) {
             return Err(RunError::invalid(format!(
                 "{name:?} is managed by Due for the child"
             )));
@@ -183,9 +183,13 @@ pub(super) fn child_env(
     parent: impl IntoIterator<Item = (OsString, OsString)>,
     names: &[String],
     mode: EnvMode,
+    child_depth: u64,
 ) -> ChildEnv {
     let interactive = mode == EnvMode::Pilot;
     let mut changes = InvocationEnv::default();
+    changes
+        .set
+        .insert(WORKER_DEPTH.into(), child_depth.to_string());
     if provider == Provider::Claude {
         changes.set.extend(
             CLAUDE_ENV_SET
@@ -670,7 +674,17 @@ pub fn interactive_env(
     provider: Provider,
     parent: impl IntoIterator<Item = (OsString, OsString)>,
 ) -> BTreeMap<String, String> {
-    child_env(provider, parent, &[], EnvMode::Pilot).vars
+    pilot_env(provider, parent, &[]).vars
+}
+
+fn pilot_env(
+    provider: Provider,
+    parent: impl IntoIterator<Item = (OsString, OsString)>,
+    names: &[String],
+) -> ChildEnv {
+    let parent: Vec<_> = parent.into_iter().collect();
+    let depth = WorkerDepth::from_parent(&parent);
+    child_env(provider, parent, names, EnvMode::Pilot, depth.child())
 }
 
 /// Environment and names-only policy report for a new TUI with explicit pass-through names.
@@ -688,7 +702,7 @@ pub fn interactive_env_with(
             "{name:?} identifies the caller's tmux session"
         )));
     }
-    let ChildEnv { vars, changes } = child_env(provider, parent, names, EnvMode::Pilot);
+    let ChildEnv { vars, changes } = pilot_env(provider, parent, names);
     Ok((vars, changes))
 }
 

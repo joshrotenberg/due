@@ -116,13 +116,21 @@ calling-session markers and secret-looking names and values from the server
 environment. The selected provider's sign-in and endpoint variables skip value
 checks and can be exposed to commands. The tool rejects `env` and has no `net`
 input. Clients cannot enable command networking under `read` or `edit`.
+Each new worker gets `DUE_WORKER_DEPTH` equal to the server's depth plus one.
+An absent or invalid depth counts as zero. By default, `run` and `spawn`
+allow workers at depths 1 and 2. Both return a `worker_depth_limit` tool
+error if a new worker would exceed the limit. Set `DUE_MAX_WORKER_DEPTH=3`
+in the server's environment to allow depth 3. A live `follow_up` reuses its
+worker at the same depth. Due's SessionStart hook is silent inside workers.
+
 Every worker removes calling-session markers and host integration variables,
 including session IDs, messaging channels and SDK switches. The full list and
 matching rules are in `crates/due-core/src/environment.rs`. MCP `run` with
-`inherit` and resident workers started by `spawn` inherit all other server
-variables. The same rule applies to `due run` without `--access`. The `spawn`
-result has no `env` field to report the removed names. Resident workers use
-native settings for memory, background tasks, MCP servers and plugins.
+`inherit` and resident workers started by `spawn` inherit the remaining server
+variables with the incremented depth. The same rule applies to `due run`
+without `--access`. The `spawn` result has no `env` field to report the
+removed names. Resident workers use native settings for memory, background
+tasks, MCP servers and plugins.
 
 When upgrading, account for tokens that earlier MCP `run` calls inherited.
 The default `read` access now filters secret-looking names and values.

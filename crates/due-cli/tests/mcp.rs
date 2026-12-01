@@ -82,6 +82,8 @@ impl Peer {
             .env("TMPDIR", root);
         session_roots(&mut command, root);
         command
+            .env_remove("DUE_WORKER_DEPTH")
+            .env_remove("DUE_MAX_WORKER_DEPTH")
             .args(["mcp", "--cwd"])
             .arg(&cwd)
             .current_dir(root)
@@ -268,6 +270,7 @@ fn fake_provider(directory: &Path) -> std::path::PathBuf {
         r#"#!/bin/sh
 export DUE_SESSION_FIXTURE_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)"
 if [ -f "$DUE_SESSION_FIXTURE_DIR/capture-names" ]; then
+    printf '%s' "$DUE_WORKER_DEPTH" > "$DUE_SESSION_FIXTURE_DIR/depth"
     /bin/bash -c 'compgen -e' > "$DUE_SESSION_FIXTURE_DIR/variable-names"
 fi
 exec /bin/bash "$DUE_SESSION_FIXTURE_DIR/native" "$@"
@@ -511,6 +514,8 @@ async fn resident_workers_inherit_only_non_marker_variables() {
             .env("TMPDIR", root)
             .env("DUE_MCP_CLAUDE_BINARY", root.join("claude/provider"))
             .env("DUE_MCP_CODEX_BINARY", root.join("codex/provider"))
+            .env("DUE_WORKER_DEPTH", "2")
+            .env("DUE_MAX_WORKER_DEPTH", "3")
             .env("RAW_SETTING", OsStr::from_bytes(b"\xff"))
             .env("CLAUDE_CODE_CUSTOM_BRIDGE_URL", "fixture-marker")
             .env("CLAUDE_CODE_TERMINAL_MCP_TOOLS", "fixture-switch")
@@ -529,6 +534,10 @@ async fn resident_workers_inherit_only_non_marker_variables() {
             .tool("wait", json!({"runs":[started["run"]],"timeout_ms":10000}))
             .await;
         assert_eq!(done["runs"][0]["result"]["text"], "turn 1", "{done}");
+        assert_eq!(
+            fs::read_to_string(root.join(provider).join("depth")).unwrap(),
+            "3"
+        );
         let names = fs::read_to_string(root.join(provider).join("variable-names")).unwrap();
         for absent in [
             "CLAUDE_CODE_CUSTOM_BRIDGE_URL",
@@ -547,6 +556,41 @@ async fn resident_workers_inherit_only_non_marker_variables() {
         }
         peer.tool("release_session", json!({"session":started["session"]}))
             .await;
+    }
+}
+
+#[tokio::test]
+async fn worker_depth_refuses_run_and_spawn_before_launch() {
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    let fixture = root.join("refusal-fixture");
+    let binary = fake_provider(&fixture);
+    let mut peer = Peer::start_with(root, None, |command| {
+        command
+            .env_clear()
+            .env("HOME", root)
+            .env("PATH", "/usr/bin:/bin")
+            .env("DUE_MCP_CODEX_BINARY", binary)
+            .env("DUE_WORKER_DEPTH", "3")
+            .env("DUE_MAX_WORKER_DEPTH", "3");
+    });
+    peer.initialize().await;
+    for name in ["run", "spawn"] {
+        let response = peer
+            .call(
+                "tools/call",
+                json!({
+                    "name":name, "arguments":{"provider":"codex","prompt":"start"}
+                }),
+            )
+            .await;
+        assert_eq!(response["isError"], true);
+        let error = &response["structuredContent"]["error"];
+        assert_eq!(error["kind"], "worker_depth_limit");
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains("DUE_WORKER_DEPTH=3"));
+        assert!(message.contains("DUE_MAX_WORKER_DEPTH=3"));
+        assert!(!fixture.join("argv").exists());
     }
 }
 
@@ -615,7 +659,7 @@ async fn run_reports_removed_names_for_read_and_inherit_access() {
     assert_eq!(result["status"], "succeeded");
     assert_eq!(
         result["env"],
-        json!({"set":{}, "removed":["CODEX_SESSION_ID"]})
+        json!({"set":{"DUE_WORKER_DEPTH":"1"}, "removed":["CODEX_SESSION_ID"]})
     );
     let names = fs::read_to_string(root.join("variable-names")).unwrap();
     assert!(!names.lines().any(|name| name == "CODEX_SESSION_ID"));

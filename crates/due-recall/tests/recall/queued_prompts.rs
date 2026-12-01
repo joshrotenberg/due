@@ -156,9 +156,20 @@ fn a_task_notification_in_the_same_attachment_stays_omitted() {
     assert_eq!(users(&f), [plain_user("run the tests")]);
     assert!(matched(&f, "zqnotificationneedle").is_empty());
     assert!(
-        records(&f)
-            .iter()
-            .any(|r| r.kind == RecordKind::Omitted && r.name.as_deref() == Some("attachment"))
+        sessions::transcript_page(
+            &f.ctx(),
+            ID_A,
+            None,
+            sessions::TranscriptOptions {
+                include_noise: true,
+                ..Default::default()
+            }
+        )
+        .unwrap()
+        .page
+        .records
+        .iter()
+        .any(|r| r.kind == RecordKind::Omitted && r.name.as_deref() == Some("attachment"))
     );
 }
 

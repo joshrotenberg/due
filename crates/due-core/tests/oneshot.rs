@@ -6,7 +6,7 @@ use std::{fs, future::pending, io, os::unix::fs::PermissionsExt, sync::Arc, time
 
 use due_core::{
     Provider,
-    oneshot::{RunOptions, execute},
+    oneshot::{RunOptions, execute_with_parent_env},
     result::{ErrorKind, Status},
 };
 use tempfile::TempDir;
@@ -100,7 +100,8 @@ async fn assert_reaped(pid: i32) {
 async fn library_run_returns_answer_and_sends_prompt_on_stdin() {
     for provider in PROVIDERS {
         let fixture = Fixture::new(provider, "success");
-        let result = execute(&fixture.options, PROMPT, Arc::new(()), pending()).await;
+        let result =
+            execute_with_parent_env(&fixture.options, PROMPT, Arc::new(()), pending(), || []).await;
         assert!(matches!(result.status, Status::Succeeded), "{result:?}");
         assert!(result.error.is_none(), "{result:?}");
         assert_eq!(result.text, "fixture answer", "{provider}");
@@ -121,7 +122,8 @@ async fn library_run_returns_answer_and_sends_prompt_on_stdin() {
 async fn library_run_reports_typed_provider_failure() {
     for provider in PROVIDERS {
         let fixture = Fixture::new(provider, "fail");
-        let result = execute(&fixture.options, PROMPT, Arc::new(()), pending()).await;
+        let result =
+            execute_with_parent_env(&fixture.options, PROMPT, Arc::new(()), pending(), || []).await;
         assert!(matches!(result.status, Status::Failed), "{result:?}");
         let error = result.error.unwrap();
         assert_eq!(error.kind, ErrorKind::Provider, "{provider}: {error:?}");
@@ -133,7 +135,8 @@ async fn library_run_reports_typed_provider_failure() {
 async fn a_run_cancelled_before_it_starts_never_launches_the_provider() {
     for provider in PROVIDERS {
         let fixture = Fixture::new(provider, "block");
-        let result = execute(&fixture.options, PROMPT, Arc::new(()), async {}).await;
+        let result =
+            execute_with_parent_env(&fixture.options, PROMPT, Arc::new(()), async {}, || []).await;
         assert!(matches!(result.status, Status::Cancelled), "{result:?}");
         assert_eq!(
             result.error.unwrap().kind,
@@ -154,9 +157,15 @@ async fn cancelling_a_library_run_stops_the_process_group_promptly() {
         let fixture = Fixture::new(provider, "block");
         let result = tokio::time::timeout(
             Duration::from_secs(10),
-            execute(&fixture.options, PROMPT, Arc::new(()), async {
-                fixture.launched_pids().await;
-            }),
+            execute_with_parent_env(
+                &fixture.options,
+                PROMPT,
+                Arc::new(()),
+                async {
+                    fixture.launched_pids().await;
+                },
+                || [],
+            ),
         )
         .await
         .unwrap_or_else(|_| panic!("{provider} did not return promptly after cancellation"));
@@ -176,7 +185,8 @@ async fn dropping_a_library_run_stops_the_process_group() {
     for provider in PROVIDERS {
         let fixture = Fixture::new(provider, "block");
         let [provider_pid, grandchild_pid] = {
-            let run = execute(&fixture.options, PROMPT, Arc::new(()), pending());
+            let run =
+                execute_with_parent_env(&fixture.options, PROMPT, Arc::new(()), pending(), || []);
             tokio::select! {
                 pids = fixture.launched_pids() => pids,
                 result = run => panic!("run returned before it could be dropped: {result:?}"),

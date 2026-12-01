@@ -165,7 +165,7 @@ fn wait_child(child: &mut OwnedRpcChild, timeout: Duration) -> std::process::Exi
 #[test]
 fn aggregate_response_byte_overflow_fails_with_both_pipes_open() {
     let mut child = OwnedRpcChild(spawn_rpc(
-        Command::new(env!("CARGO_BIN_EXE_due"))
+        support::due_command()
             .arg("rpc")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -214,7 +214,7 @@ fn unix_socket_stdio_round_trip_and_signal_shutdown_with_input_open() {
         .unwrap();
     let mut output = BufReader::new(output);
     let mut child = OwnedRpcChild(spawn_rpc(
-        Command::new(env!("CARGO_BIN_EXE_due"))
+        support::due_command()
             .arg("rpc")
             .stdin(Stdio::from(OwnedFd::from(child_input)))
             .stdout(Stdio::from(OwnedFd::from(child_output)))

@@ -66,10 +66,14 @@ machine-readable `reason`.
 across the page after the index query. If it runs out, remaining matches
 have `reason: budget` and the result includes a note.
 
-Use a hit's `matches[].index` to open a small transcript page, starting a few
-records before the match. Run `due recall transcript ID --offset N --limit 20`
-or call `recall_sessions` with `action=transcript`, `session_id`, `offset`,
-and `limit`. Follow `next_offset` as far as needed. A search excerpt can
+Use the hit's `matches[].index` as the offset to open the exact record.
+Run `due recall transcript ID --offset N --limit 20` or call `recall_sessions`
+with `action=transcript`, `session_id`, `offset`, and `limit`. An explicit
+offset preserves a noise hit and marks it `noise: true`. Use `--all-records`
+or MCP `include_noise: true` to read surrounding noise. Use `--detail` or MCP
+`detail: true` on search or find for the resume command, resource URI, and
+recorded pull requests.
+Follow `next_offset` as far as needed. A search excerpt can
 contain a match deep in tool output whose transcript record ends in
 `...[truncated]`. Cite the excerpt when it holds the relevant text.
 An `omitted` record has no projected text. An `unrecognized` record has the
