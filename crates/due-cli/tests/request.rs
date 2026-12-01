@@ -121,7 +121,12 @@ fn result(output: &Output, exit: i32, status: &str) -> Value {
 }
 
 fn stable_result(mut result: Value) -> Value {
-    result.as_object_mut().unwrap().remove("duration_ms");
+    let object = result.as_object_mut().unwrap();
+    object.remove("duration_ms");
+    // How many short-lived fixture processes a sample catches depends on timing.
+    if let Some(cleanup) = object.get_mut("cleanup").and_then(Value::as_object_mut) {
+        cleanup.remove("tracked");
+    }
     result
 }
 
