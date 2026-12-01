@@ -267,7 +267,7 @@ fn filtered(provider: Provider, name: &str, value: &str) -> bool {
     secret_name(name) || url_has_password(value) || redact_str(value) != value
 }
 
-fn claude_directory_pattern(path: &str) -> Result<String, RunError> {
+pub(super) fn claude_directory_pattern(path: &str) -> Result<String, RunError> {
     if path.contains(['*', '?', '[', ']', '{', '}', '\\', '(', ')']) {
         return Err(RunError::invalid(format!(
             "--access cannot protect {path} because it contains Claude pattern or rule characters"
@@ -321,10 +321,17 @@ fn user_temp_dir() -> Option<String> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Settings {
+struct Settings<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    permissions: Option<Permissions<'a>>,
     disable_all_hooks: bool,
     cross_session_inbound: &'static str,
     sandbox: Sandbox,
+}
+
+#[derive(Serialize)]
+struct Permissions<'a> {
+    deny: &'a [String],
 }
 
 #[derive(Serialize)]
@@ -360,13 +367,13 @@ struct Filesystem {
 }
 
 #[cfg(unix)]
-fn user_id() -> Result<u32, RunError> {
+pub(super) fn user_id() -> Result<u32, RunError> {
     // SAFETY: getuid takes no arguments and cannot fail.
     Ok(unsafe { libc::getuid() })
 }
 
 #[cfg(not(unix))]
-fn user_id() -> Result<u32, RunError> {
+pub(super) fn user_id() -> Result<u32, RunError> {
     Err(RunError::new(
         crate::result::ErrorKind::Unsupported,
         "Claude --access requires a Unix user ID",
@@ -382,8 +389,13 @@ const GIT_DIRS: &[&str] = &[
     "--git-common-dir",
 ];
 
-pub(super) fn claude_args(mode: Access, cwd: &Path, net: bool) -> Result<Vec<String>, RunError> {
-    claude_policy(mode, cwd, "dontAsk", true, net, &git_output)
+pub(super) fn claude_args(
+    mode: Access,
+    cwd: &Path,
+    net: bool,
+    deny: &[String],
+) -> Result<Vec<String>, RunError> {
+    claude_policy(mode, cwd, "dontAsk", true, net, &git_output, deny)
 }
 
 fn git_output(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
@@ -404,9 +416,45 @@ pub fn interactive_claude_args(
     net: bool,
     git: GitProbe<'_>,
 ) -> Result<Vec<String>, RunError> {
-    let permission = if manual { "manual" } else { "dontAsk" };
-    claude_policy(mode, cwd, permission, false, net, git)
+    #[cfg(unix)]
+    let config = super::deny::config_dir(&std::env::vars_os().collect::<Vec<_>>())?;
+    #[cfg(not(unix))]
+    let config = cwd;
+    interactive_claude_args_with_settings(
+        mode,
+        cwd,
+        manual,
+        net,
+        git,
+        config.as_ref(),
+        super::managed_settings_path().as_deref(),
+    )
+    .map(|(args, _)| args)
 }
+
+/// Build interactive policy with host-selected settings locations and return its source report.
+pub fn interactive_claude_args_with_settings(
+    mode: Access,
+    cwd: &Path,
+    manual: bool,
+    net: bool,
+    git: GitProbe<'_>,
+    config: &Path,
+    managed: Option<&Path>,
+) -> Result<(Vec<String>, Vec<crate::result::DenyFile>), RunError> {
+    #[cfg(unix)]
+    let denies = super::deny::DenyRules::load(cwd, config, managed, user_id()?)?;
+    #[cfg(not(unix))]
+    let denies = {
+        let _ = (config, managed);
+        super::deny::DenyRules::default()
+    };
+    let permission = if manual { "manual" } else { "dontAsk" };
+    let args = claude_policy(mode, cwd, permission, false, net, git, &denies.rules)?;
+    Ok((args, denies.files))
+}
+
+pub(super) const MAX_SETTINGS_BYTES: usize = 128 * 1024 - 1;
 
 fn claude_policy(
     mode: Access,
@@ -415,6 +463,7 @@ fn claude_policy(
     headless: bool,
     net: bool,
     git: GitProbe<'_>,
+    deny: &[String],
 ) -> Result<Vec<String>, RunError> {
     let uid = user_id()?;
     let scope = claude_directory_pattern(&cwd.to_string_lossy())?;
@@ -438,6 +487,7 @@ fn claude_policy(
         }
     };
     let settings = Settings {
+        permissions: (!deny.is_empty()).then_some(Permissions { deny }),
         disable_all_hooks: true,
         cross_session_inbound: "refuse",
         sandbox: Sandbox {
@@ -467,6 +517,13 @@ fn claude_policy(
         },
     };
     let settings = serde_json::to_string(&settings).expect("settings contain only JSON values");
+    // Keep the serialized argument, including its NUL, within the Linux
+    // per-argument limit on a system with 4 KiB pages.
+    if settings.len() > MAX_SETTINGS_BYTES {
+        return Err(RunError::invalid(
+            "generated Claude --settings exceed the 128 KiB argument limit",
+        ));
+    }
     let name = format!(
         "due-child:{}",
         cwd.file_name().unwrap_or_default().to_string_lossy()

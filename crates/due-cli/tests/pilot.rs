@@ -66,6 +66,10 @@ impl Cli {
             .args(args)
             .current_dir(root)
             .env_clear()
+            .env(
+                "DUE_TEST_MANAGED_SETTINGS",
+                root.join("managed-settings.json"),
+            )
             .env("PATH", root.join("bin"))
             .env("PILOT_STATE_DIR", root.join("pilots"))
             .env("TMUX_TMPDIR", root)
@@ -371,5 +375,65 @@ fn a_hung_tmux_client_times_out() {
         String::from_utf8(output.stderr)
             .unwrap()
             .contains("tmux timed out")
+    );
+}
+
+#[test]
+fn claude_pilot_carries_user_and_managed_rules_and_reports_files_before_launch() {
+    let cli = Cli::new();
+    cli.executable("tmux", TMUX);
+    cli.executable("claude", "#!/bin/sh\nexit 99\n");
+    let root = cli.temp.path().canonicalize().unwrap();
+    let managed = root.join("managed-settings.json");
+    fs::write(
+        &managed,
+        r#"{"permissions":{"deny":["Bash(private-fixture)"]}}"#,
+    )
+    .unwrap();
+    fs::set_permissions(&managed, fs::Permissions::from_mode(0o644)).unwrap();
+    let config = root.join("claude");
+    fs::create_dir(&config).unwrap();
+    let user = config.join("settings.json");
+    fs::write(
+        &user,
+        r#"{"permissions":{"deny":["Read(/private-fixture)"]}}"#,
+    )
+    .unwrap();
+    let project = root.join(".claude");
+    fs::create_dir(&project).unwrap();
+    let local = project.join("settings.local.json");
+    std::os::unix::fs::symlink(&managed, &local).unwrap();
+    let output = cli
+        .command(&["start", "claude", "--edit", "--output", "json"])
+        .env("DUE_TEST_MANAGED_SETTINGS", &managed)
+        .env("CLAUDE_CONFIG_DIR", &config)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr.clone()).unwrap();
+    assert_eq!(
+        stderr.lines().collect::<Vec<_>>(),
+        [
+            format!("due: deny rules from {user:?}: 1"),
+            format!("due: warning: skipped deny rules from {local:?}: symlink"),
+            format!("due: deny rules from {managed:?}: 1")
+        ]
+    );
+    let result = document(output, 0);
+    assert!(!result.to_string().contains("private-fixture"));
+    let state = fs::read_dir(root.join("pilots"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|p| p.is_dir())
+        .unwrap();
+    let script = fs::read_to_string(state.join("launch.sh")).unwrap();
+    let args = shlex::split(&script).unwrap();
+    let settings = args.windows(2).find(|p| p[0] == "--settings").unwrap();
+    let settings: Value = serde_json::from_str(&settings[1]).unwrap();
+    assert_eq!(
+        settings["permissions"]["deny"],
+        serde_json::json!([
+            format!("Read(/{}/private-fixture)", config.display()),
+            "Bash(private-fixture)"
+        ])
     );
 }

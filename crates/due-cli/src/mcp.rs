@@ -49,6 +49,7 @@ async fn run(args: McpArgs) -> Result<(), Box<dyn std::error::Error + Send + Syn
         None => env::current_dir()?,
     };
     let mut config = due_mcp::Config::new(cwd);
+    config.managed_settings = crate::managed_settings_path();
     config.claude_binary = env::var_os("DUE_MCP_CLAUDE_BINARY").map(Into::into);
     config.codex_binary = env::var_os("DUE_MCP_CODEX_BINARY").map(Into::into);
     config.profiles = args.profiles.as_deref().map(read_profiles).transpose()?;

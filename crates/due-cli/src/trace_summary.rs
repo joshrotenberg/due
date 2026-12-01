@@ -370,7 +370,7 @@ fn validate(value: &Value) -> Result<(), String> {
             }
         }
         "prompt_ready" => unsigned(value, "prompt_bytes")?,
-        "network_enabled" | "env_warning" if !value["message"].is_string() => {
+        "network_enabled" | "env_warning" | "settings_warning" if !value["message"].is_string() => {
             return Err("trace warning needs a message".into());
         }
         "process_started" => unsigned(value, "pid")?,

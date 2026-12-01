@@ -4,8 +4,10 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use due_core::Access;
-use due_core::oneshot::{interactive_claude_args, interactive_codex_args, interactive_env_with};
-use due_core::result::InvocationEnv;
+use due_core::oneshot::{
+    interactive_claude_args_with_settings, interactive_codex_args, interactive_env_with,
+};
+use due_core::result::{DenyFile, InvocationEnv};
 use due_session::{find_active, status_of_checked};
 
 use crate::host::SessionHost;
@@ -104,6 +106,15 @@ impl Driver<'_> {
         &self,
         settings: &Start,
         report: impl FnOnce(&InvocationEnv),
+    ) -> Result<(Pilot, InvocationEnv), Error> {
+        self.start_with_policy_observer(settings, |env, _| report(env))
+    }
+
+    /// Report the environment and deny sources together immediately before starting tmux.
+    pub fn start_with_policy_observer(
+        &self,
+        settings: &Start,
+        report: impl FnOnce(&InvocationEnv, &[DenyFile]),
     ) -> Result<(Pilot, InvocationEnv), Error> {
         settings.validate()?;
         let core_provider = match settings.provider {
@@ -215,7 +226,7 @@ impl Driver<'_> {
             .host
             .executable(settings.provider.name())
             .ok_or(Error::NotFound(settings.provider.name()))?;
-        let args = self.launch_args(settings, id.as_deref())?;
+        let (args, deny_files) = self.launch_args(settings, id.as_deref())?;
         let script = format!(
             "exec {} {}\n",
             quote(checked_path(&binary)?),
@@ -298,7 +309,7 @@ impl Driver<'_> {
                 }
             })?;
         }
-        report(&changes);
+        report(&changes, &deny_files);
         let pane = self.start_server(&env, &token)?;
         slot.write("pane", &pane)?;
         let began = Instant::now();
@@ -344,22 +355,36 @@ impl Driver<'_> {
         }
     }
 
-    fn launch_args(&self, settings: &Start, id: Option<&str>) -> Result<Vec<String>, Error> {
+    fn launch_args(
+        &self,
+        settings: &Start,
+        id: Option<&str>,
+    ) -> Result<(Vec<String>, Vec<DenyFile>), Error> {
         let access = if settings.edit {
             Access::Edit
         } else {
             Access::Read
         };
         let effort = settings.effort.as_deref().unwrap_or("medium");
-        let mut args = match settings.provider {
+        let (mut args, deny_files) = match settings.provider {
             Provider::Claude => {
                 let git = |cwd: &std::path::Path, args: &[&str]| {
                     let output = self.host.run("git", args, Mode::InDirectory(cwd)).ok()?;
                     output.success.then_some(output.stdout)
                 };
-                let mut args =
-                    interactive_claude_args(access, &self.cwd, settings.manual, settings.net, &git)
-                        .map_err(|error| Error::Usage(error.message))?;
+                let (mut args, files) = interactive_claude_args_with_settings(
+                    access,
+                    &self.cwd,
+                    settings.manual,
+                    settings.net,
+                    &git,
+                    self.roots
+                        .claude_projects
+                        .parent()
+                        .ok_or_else(|| Error::Usage("invalid Claude config directory".into()))?,
+                    self.managed_settings.as_deref(),
+                )
+                .map_err(|error| Error::Usage(error.message))?;
                 args.extend(
                     [
                         "--effort",
@@ -373,7 +398,7 @@ impl Driver<'_> {
                     ]
                     .map(str::to_owned),
                 );
-                args
+                (args, files)
             }
             Provider::Codex => {
                 let mut args = interactive_codex_args(access, settings.net);
@@ -385,7 +410,7 @@ impl Driver<'_> {
                     ["-c", "check_for_update_on_startup=false", "--no-alt-screen"]
                         .map(str::to_owned),
                 );
-                args
+                (args, Vec::new())
             }
         };
         if let Some(model) = &settings.model {
@@ -396,7 +421,7 @@ impl Driver<'_> {
             };
             args.extend([flag.into(), model.clone()]);
         }
-        Ok(args)
+        Ok((args, deny_files))
     }
 
     fn start_server(&self, env: &BTreeMap<String, String>, token: &str) -> Result<String, Error> {

@@ -1,4 +1,4 @@
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -156,7 +156,8 @@ pub fn execute(args: &PilotArgs) -> ExitCode {
 }
 
 fn run(args: &PilotArgs) -> Result<u8, Error> {
-    let driver = Driver::new(Roots::from_env(), &Machine, &std::env::current_dir()?)?;
+    let mut driver = Driver::new(Roots::from_env(), &Machine, &std::env::current_dir()?)?;
+    driver.managed_settings = crate::managed_settings_path();
     let json = args.output == Output::Json;
     if json
         && matches!(
@@ -187,7 +188,7 @@ fn run(args: &PilotArgs) -> Result<u8, Error> {
                     "--manual is only supported for Claude.".into(),
                 ));
             }
-            let (pilot, env) = driver.start_with_env_observer(
+            let (pilot, env) = driver.start_with_policy_observer(
                 &Start {
                     provider: *provider,
                     resume: resume.clone(),
@@ -198,7 +199,14 @@ fn run(args: &PilotArgs) -> Result<u8, Error> {
                     effort: effort.clone(),
                     env: env.clone(),
                 },
-                |env| {
+                |env, files| {
+                    for file in files {
+                        if matches!(file, due_core::result::DenyFile::Skipped { .. }) {
+                            let _ = writeln!(std::io::stderr().lock(), "due: warning: {file}");
+                        } else {
+                            let _ = writeln!(std::io::stderr().lock(), "due: {file}");
+                        }
+                    }
                     if !json {
                         crate::telemetry::write_env_warnings(env, true);
                     }

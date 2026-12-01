@@ -167,6 +167,9 @@ async fn execute(
         AccessMode::Edit => Some(Access::Edit),
         AccessMode::Inherit => None,
     };
+    options
+        .managed_settings
+        .clone_from(&app.config.managed_settings);
     options.model = input.model;
     options.effort = input.effort;
     options.cwd = Some(cwd);

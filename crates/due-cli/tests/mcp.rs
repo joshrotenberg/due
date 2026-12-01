@@ -64,9 +64,23 @@ impl Peer {
         catalog: Option<&Path>,
         configure: impl FnOnce(&mut Command),
     ) -> Self {
+        Self::start_binary(due_binary(), root, catalog, configure)
+    }
+
+    fn start_binary(
+        binary: PathBuf,
+        root: &Path,
+        catalog: Option<&Path>,
+        configure: impl FnOnce(&mut Command),
+    ) -> Self {
         let cwd = root.join("worker-cwd");
         fs::create_dir(&cwd).unwrap();
-        let mut command = due_command(root);
+        let mut command = Command::new(binary);
+        command
+            .env_clear()
+            .env("PATH", env::var_os("PATH").unwrap_or_default())
+            .env("TMPDIR", root);
+        session_roots(&mut command, root);
         command
             .env_remove("DUE_WORKER_DEPTH")
             .env_remove("DUE_MAX_WORKER_DEPTH")
@@ -82,6 +96,10 @@ impl Peer {
             command.arg("--profiles").arg(path);
         }
         configure(&mut command);
+        command.env(
+            "DUE_TEST_MANAGED_SETTINGS",
+            root.join("managed-settings.json"),
+        );
         let mut child = command.spawn().unwrap();
         Self {
             input: child.stdin.take().unwrap(),
@@ -292,7 +310,12 @@ exec /bin/sh "$DUE_MCP_FIXTURE_DIR/native" "$@"
     )
     .unwrap();
     fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
-    Peer::start_with(root, None, |command| {
+    let binary = if provider == "claude" {
+        env!("CARGO_BIN_EXE_due").into()
+    } else {
+        due_binary()
+    };
+    Peer::start_binary(binary, root, None, |command| {
         command
             .env(
                 format!("DUE_MCP_{}_BINARY", provider.to_uppercase()),
@@ -636,11 +659,10 @@ async fn run_reports_removed_names_for_read_and_inherit_access() {
     let binary = root.join("fixture-provider");
     fs::write(&binary, include_bytes!("fixtures/fake-agent.sh")).unwrap();
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut peer = Peer::start_with(root, None, |command| {
+    let mut peer = Peer::start_binary(env!("CARGO_BIN_EXE_due").into(), root, None, |command| {
         command
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
-            .env("HOME", root)
             .env("TMPDIR", root)
             .env("HOME", root)
             .env("CODEX_SESSION_ID", "fixture-session")

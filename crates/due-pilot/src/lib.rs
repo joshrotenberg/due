@@ -196,6 +196,8 @@ pub struct Stopped {
 pub struct Driver<'a> {
     roots: Roots,
     host: &'a dyn Host,
+    /// Host-selected managed Claude settings file.
+    pub managed_settings: Option<PathBuf>,
     cwd: PathBuf,
     slot: Slot,
 }
@@ -211,6 +213,7 @@ impl<'a> Driver<'a> {
         let slot = Slot::here(&roots, checked_path(&cwd)?);
         Ok(Self {
             roots,
+            managed_settings: due_core::oneshot::managed_settings_path(),
             host,
             cwd,
             slot,

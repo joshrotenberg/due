@@ -128,6 +128,10 @@ Linux, or WSL2.
 | Read the caller's environment through a command | Variables the provider exposes to commands from its filtered launch environment | Same as `read` |
 | Read Due's own environment through `/proc/PID/environ` on Linux | A command running as the same user may be able to read it if the sandbox exposes it | Same as `read` |
 
+Claude carries over deny rules from user, project, local and managed settings.
+Matching denies take precedence over the grants in the table. See the
+[source paths and result fields](native.md#unattended-claude-permissions).
+
 Claude can write its own temporary files under `/tmp/claude-UID` in read mode.
 In edit mode Codex grants writes to the caller's `TMPDIR`, including `/tmp` if
 it points there. Claude uses the macOS per-user temp directory for its edit

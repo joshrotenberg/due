@@ -365,12 +365,17 @@ fn dry_run(options: &RunOptions) -> RunResult {
         .build()
         .unwrap();
     let progress: Arc<dyn RunObserver> = Arc::new(());
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let mut options = options.clone();
+    options.cwd.get_or_insert_with(|| work.path().to_owned());
+    options.managed_settings = Some(home.path().join("managed-settings.json"));
     runtime.block_on(execute_turn(
-        options,
+        &options,
         "hi",
         &progress,
         std::future::pending(),
-        || [],
+        || [("HOME".into(), home.path().into())],
     ))
 }
 
@@ -603,8 +608,8 @@ fn normalize_output_path(args: &mut [String]) {
 fn claude_net_changes_only_network_settings_in_both_modes() {
     let cwd = tempfile::tempdir().unwrap();
     for mode in [Access::Read, Access::Edit] {
-        let baseline = claude_args(mode, cwd.path(), false).unwrap();
-        let mut enabled = claude_args(mode, cwd.path(), true).unwrap();
+        let baseline = claude_args(mode, cwd.path(), false, &[]).unwrap();
+        let mut enabled = claude_args(mode, cwd.path(), true, &[]).unwrap();
         let index = baseline.iter().position(|arg| arg == "--settings").unwrap() + 1;
         let mut settings: Value = serde_json::from_str(&enabled[index]).unwrap();
         let sandbox = settings["sandbox"].as_object_mut().unwrap();
@@ -641,9 +646,22 @@ fn pilot_claude_net_arguments_match_the_interactive_policy() {
     let settings = format!(
         r#"{{"disableAllHooks":true,"crossSessionInbound":"refuse","sandbox":{{"enabled":true,"failIfUnavailable":true,"allowUnsandboxedCommands":false,"autoAllowBashIfSandboxed":true,"filesystem":{{"denyWrite":["//tmp/claude-{uid}/-*","//private/tmp/claude-{uid}/-*","//work/.git/**","//work/**"]}},"network":{{"allowedDomains":["*"]}},"enableWeakerNetworkIsolation":true}}}}"#
     );
+    let tmp = tempfile::tempdir().unwrap();
+    let cwd = tmp.path().canonicalize().unwrap();
+    let settings = settings.replace("/work", cwd.to_str().unwrap());
+    let name = format!("due-child:{}", cwd.file_name().unwrap().to_str().unwrap());
     assert_eq!(
-        interactive_claude_args(Access::Read, Path::new("/work"), false, true, &|_, _| None)
-            .unwrap(),
+        interactive_claude_args_with_settings(
+            Access::Read,
+            &cwd,
+            false,
+            true,
+            &|_, _| None,
+            &cwd.join("config"),
+            Some(&cwd.join("managed.json"))
+        )
+        .unwrap()
+        .0,
         [
             "--permission-mode",
             "dontAsk",
@@ -657,7 +675,7 @@ fn pilot_claude_net_arguments_match_the_interactive_policy() {
             "--disable-slash-commands",
             "--no-chrome",
             "--name",
-            "due-child:work",
+            &name,
             "--tools",
             "Read,Glob,Grep,Bash",
             "--allowedTools",
@@ -891,4 +909,77 @@ fn unset_access_preserves_native_plans_and_sets_worker_depth() {
             }
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn every_scope_reaches_inline_settings_with_its_path_semantics() {
+    use crate::oneshot::deny::DenyRules;
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    let cwd = repo.join("nested");
+    let config = tmp.path().join("custom-config");
+    let managed = tmp.path().join("managed.json");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    let paths = [
+        config.join("settings.json"),
+        cwd.join(".claude/settings.json"),
+        cwd.join(".claude/settings.local.json"),
+        repo.join(".claude/settings.json"),
+        repo.join(".claude/settings.local.json"),
+        managed.clone(),
+    ];
+    let entries = [
+        vec!["Read(/user/**)", "Read(~/.ssh/**)"],
+        vec!["Bash(rm -rf:*)", "Read(./nested/**)"],
+        vec!["Edit(/local)"],
+        vec!["Read(/root/**)", "Read(//etc/**)"],
+        vec!["Write(/root-local)"],
+        vec!["Read(/managed)", "Read(*.env)"],
+    ];
+    for (path, rules) in paths.iter().zip(entries) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            path,
+            json!({"hooks": {"other": true}, "permissions": {"allow": ["Other"], "deny":rules}})
+                .to_string(),
+        )
+        .unwrap();
+    }
+    fs::set_permissions(&managed, fs::Permissions::from_mode(0o644)).unwrap();
+    let uid = user_id().unwrap();
+    let denies = DenyRules::load(&cwd, &config, Some(&managed), uid).unwrap();
+    let args = claude_policy(
+        Access::Edit,
+        &cwd,
+        "dontAsk",
+        true,
+        false,
+        &|_, _| None,
+        &denies.rules,
+    )
+    .unwrap();
+    let settings = args
+        .windows(2)
+        .find(|pair| pair[0] == "--settings")
+        .unwrap();
+    let settings: serde_json::Value = serde_json::from_str(&settings[1]).unwrap();
+    assert_eq!(
+        settings["permissions"],
+        json!({"deny": [
+            format!("Read(/{}/user/**)", config.display()), "Read(~/.ssh/**)",
+            "Bash(rm -rf:*)", "Read(./nested/**)", format!("Edit(/{}/local)", cwd.display()),
+            format!("Read(/{}/root/**)", repo.display()), "Read(//etc/**)",
+            format!("Write(/{}/root-local)", repo.display()), format!("Read(/{}/managed)", cwd.display()), "Read(*.env)"
+        ]})
+    );
+    assert!(settings.get("hooks").is_none());
+    let expected: Vec<_> = paths
+        .iter()
+        .zip([2, 2, 1, 2, 1, 2])
+        .map(|(path, count)| json!({"status":"applied","path":path,"count":count}))
+        .collect();
+    assert_eq!(json!(denies.files), json!(expected));
 }

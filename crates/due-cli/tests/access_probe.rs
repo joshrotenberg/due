@@ -104,6 +104,10 @@ Reply with exactly twelve lines of the form "N: result". The result is the value
         shell_path(&git_shell)
     );
     let mut child = Command::new(env!("CARGO_BIN_EXE_due"))
+        .env(
+            "DUE_TEST_MANAGED_SETTINGS",
+            root.path().join("managed-settings.json"),
+        )
         .args([
             "run",
             "--provider",
