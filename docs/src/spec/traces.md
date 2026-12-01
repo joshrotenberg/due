@@ -69,6 +69,7 @@ replaced by the literal `redacted`.
 | `turn_failed` | The provider reported failure for the turn. | none |
 | `cancel_requested` | Cancellation was observed. | none |
 | `heartbeat` | Each heartbeat period. | `state: "waiting"`. |
+| `cleanup` | After the one-shot wrapper settles, if a provider started. | `state`, `tracked`, `tracking_truncated`, `leftovers`, and `leftovers_truncated`, as in the [cleanup result](results.md#process-cleanup). |
 | `run_finished` | The execution outcome is known. | `scope: "execution"`, `status`, `exit_code`, `duration_ms`. On failure `error_kind` and `provider_exit_code`. `usage` and `cost_usd` when known. |
 
 Ordering: `run_started` is first and `run_finished` is last. A dry run emits
@@ -133,6 +134,7 @@ These lines can carry a path or a caller-supplied value without
 `--trace-detail`:
 
 - `run_started` carries the caller's explicit `correlation_id` label.
+- `cleanup` can contain kernel short process names without arguments.
 - `settings_warning` names the Claude settings file that was skipped, by its
   full path.
 - The [notices outside the run sequence](#notices-outside-the-run-sequence)

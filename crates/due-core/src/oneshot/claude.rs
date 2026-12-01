@@ -13,7 +13,7 @@ use claude_wrapper::{
 };
 use serde_json::Value;
 
-use super::{ActivityKind, ActivityStatus, Context, Progress, RunOptions, access, output};
+use super::{ActivityKind, ActivityStatus, Context, Progress, RunOptions, access, cleanup, output};
 use crate::{
     result::{
         ConfiguredSettings, ErrorKind, PermissionDenial, PermissionDenials, ReportedSettings,
@@ -97,9 +97,6 @@ where
             builder = builder.env_remove(name);
         }
     }
-    if let Some(timeout) = run.timeout {
-        builder = builder.timeout(timeout);
-    }
     let report = progress.enabled();
     let mut cancel = std::pin::pin!(cancel);
     let Some(start) = crate::start::Start::begin_unless(cancel.as_mut()).await else {
@@ -110,9 +107,12 @@ where
             failure(Error::Cancelled)
         };
     };
+    let monitor = Arc::new(cleanup::Monitor::default());
     builder = builder.on_spawn(Arc::new({
         let observer = progress.clone();
+        let monitor = monitor.clone();
         move |info| {
+            monitor.started(info.pid, info.pgid);
             start.done();
             if report {
                 observer.spawned(info.pid, info.pgid);
@@ -123,21 +123,33 @@ where
         Ok(client) => client,
         Err(error) => return failure(error),
     };
-    if progress.enabled() {
+    let mut timed_out = None;
+    let stop = monitor.stop(cancel, run.timeout, &mut timed_out);
+    let mut result = if report {
         let mut state = StreamState::default();
-        let outcome = stream_query_cancellable(&client, &command, cancel, |event| {
+        let outcome = stream_query_cancellable(&client, &command, stop, |event| {
             state.observe(event, progress);
         })
         .await;
-        return state.finish(outcome);
-    }
-    match command.execute_cancellable(&client, cancel).await {
-        Ok(output) => {
-            let mut result = parse(&output.stdout);
-            result.diagnostics = merge_diagnostics(&result.diagnostics, &output.stderr);
-            result
+        state.finish(outcome.map_err(|error| restore_timeout(error, timed_out)))
+    } else {
+        match command.execute_cancellable(&client, stop).await {
+            Ok(output) => {
+                let mut result = parse(&output.stdout);
+                result.diagnostics = merge_diagnostics(&result.diagnostics, &output.stderr);
+                result
+            }
+            Err(error) => failure(restore_timeout(error, timed_out)),
         }
-        Err(error) => failure(error),
+    };
+    monitor.finish(&mut result, progress).await;
+    result
+}
+
+fn restore_timeout(error: Error, timed_out: Option<u64>) -> Error {
+    match (error, timed_out) {
+        (Error::Cancelled, Some(timeout_seconds)) => Error::Timeout { timeout_seconds },
+        (error, _) => error,
     }
 }
 

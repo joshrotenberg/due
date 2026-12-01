@@ -155,6 +155,14 @@ validate constraints, convert incompatible schemas, repair answers, or retry.
 - `usage` holds nullable native counters; cache accounting differs by provider.
   Do not infer missing totals. `cost_usd` is available Claude cost, otherwise null.
 - `duration_ms` includes Due input, setup, execution, and cleanup time.
+- `cleanup` appears after a one-shot provider starts. Its state is `clean`
+  when no tracked survivor was seen, `leftovers` when one was seen, or
+  `unavailable` when listing failed or is unsupported. `tracked` counts up to
+  4096 process identities and `tracking_truncated` flags a tracking or listing
+  limit. `leftovers` contains up to 32 entries with `pid`, `pgid`, and kernel
+  short `name` without arguments. `leftovers_truncated` flags additional
+  tracked survivors. Processes can detach between samples and escape
+  observation. The report leaves status and exit code unchanged.
 - `resume_check` describes a resumed run's local session check, including on
   dry runs. Its `outcome` is `clear`, `refused`, `not_found`, `unavailable`,
   or `skipped`. Refusals add `reason`, `state`, and `holder` when known.

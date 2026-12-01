@@ -52,6 +52,32 @@
         }
       }
     },
+    "cleanup": {
+      "type": "object",
+      "description": "Process observations after a one-shot provider settles. Clean means no survivor was observed.",
+      "additionalProperties": false,
+      "required": ["state", "tracked", "tracking_truncated", "leftovers", "leftovers_truncated"],
+      "properties": {
+        "state": { "enum": ["clean", "leftovers", "unavailable"] },
+        "tracked": { "type": "integer", "minimum": 0, "maximum": 4096 },
+        "tracking_truncated": { "type": "boolean" },
+        "leftovers": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["pid", "pgid", "name"],
+            "properties": {
+              "pid": { "type": "integer", "minimum": 1 },
+              "pgid": { "type": "integer", "minimum": 1 },
+              "name": { "type": "string", "description": "Kernel short process name, without arguments." }
+            }
+          }
+        },
+        "leftovers_truncated": { "type": "boolean" }
+      }
+    },
     "deny_files": {
       "type": "array",
       "description": "Claude access-mode settings files inspected for deny rules.",

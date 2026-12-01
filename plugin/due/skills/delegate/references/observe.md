@@ -97,6 +97,9 @@ cancellation path. The provider receives SIGINT to
 stop its tool sessions; output drains during a two-second grace, followed by a
 forced kill of the remaining owned group and direct-child reaping. Detached tool
 cleanup depends on the provider's cooperation; group kill alone cannot reach it.
+After the wrapper settles, the `cleanup` record mirrors the result's report. It
+can include surviving process IDs, group IDs, and kernel short process names
+without arguments, even without `--trace-detail`.
 Cleanup can extend beyond the deadline. Handled signals exit 130; timeouts exit 124.
 SIGKILL cannot be handled and may leave provider/tool processes running; prefer
 SIGINT/SIGTERM/SIGHUP or `--timeout` to an external hard kill. Cancellation is not rollback.

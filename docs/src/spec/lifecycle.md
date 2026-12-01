@@ -87,7 +87,7 @@ when reading provider output fails.
 | 2 | Wait a bounded grace period. Keep reading and discarding both output pipes. Do not reap the provider yet, so its group ID cannot be reused. |
 | 3 | Send SIGKILL to the provider's process group. |
 | 4 | Kill the provider process if it is still running, then reap it. |
-| 5 | Return the result. Due MUST NOT report the final status before step 4 completes. |
+| 5 | Take the final process listing and return the result. Due MUST NOT report the final status before step 4 completes. |
 
 SIGINT is used so the provider can stop tool processes it placed in other
 process groups. Changes already made to files remain.
@@ -122,9 +122,29 @@ Limits the implementation MUST NOT hide:
   every platform.
 - On platforms without a parent-death signal, a hard kill of Due leaves the
   provider running.
-- A traced run records `pid` and `pgid` so a caller can inspect leftovers.
+- A traced run records the provider's `pid` and `pgid` and reports observed
+  leftovers after settlement.
 - Temporary files created for the run are removed on normal return. A hard
   kill of Due can leave them behind.
+
+On Linux and macOS, one-shot runs sample the process table from provider spawn
+through settlement. A sample tracks processes whose parent chain reaches the
+provider or that share its process group or its own session. The session
+inherited from Due is shared with unrelated processes, so it provides no
+evidence of ownership. Tracking uses both PID and kernel start time.
+
+The sampler requests a listing every 500 ms, when cancellation or the deadline
+fires, and when it observes provider exit. It requests the stop sample before
+the wrapper sends SIGINT. Listing runs independently of provider I/O and
+signaling. After the wrapper returns, a final listing checks which tracked
+identities are still alive, excluding zombies. A quick exit and settlement can
+share one listing. A process that starts and detaches between samples can
+escape observation. Listing failures yield `unavailable` and leave the run
+outcome unchanged.
+
+Due MUST NOT signal processes based on these observations. See
+[result fields](results.md#process-cleanup) for the reporting limits. Resident
+workers and MCP `release` are outside this reporting scope.
 
 ## Captured output limits
 

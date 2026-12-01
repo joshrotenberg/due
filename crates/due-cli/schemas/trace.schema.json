@@ -118,6 +118,7 @@
         "activity_detail",
         "message_completed",
         "heartbeat",
+        "cleanup",
         "run_finished",
         "run_error"
       ]
@@ -206,8 +207,25 @@
       "description": "Opt-in content excerpt, capped at 240 UTF-8 bytes after terminal-control escaping. Absent by default. Excerpts may contain sensitive provider content."
     },
     "state": {
-      "const": "waiting"
+      "enum": ["waiting", "clean", "leftovers", "unavailable"]
     },
+    "tracked": { "type": "integer", "minimum": 0, "maximum": 4096 },
+    "tracking_truncated": { "type": "boolean" },
+    "leftovers": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["pid", "pgid", "name"],
+        "properties": {
+          "pid": { "type": "integer", "minimum": 1 },
+          "pgid": { "type": "integer", "minimum": 1 },
+          "name": { "type": "string", "description": "Kernel short process name, without arguments." }
+        }
+      }
+    },
+    "leftovers_truncated": { "type": "boolean" },
     "scope": {
       "const": "execution"
     },
@@ -412,6 +430,20 @@
           "seq",
           "session_id",
           "timestamp_ms"
+        ]
+      }
+    },
+    {
+      "required": ["pid", "state", "tracked", "tracking_truncated", "leftovers", "leftovers_truncated"],
+      "properties": {
+        "event": { "const": "cleanup" },
+        "state": { "enum": ["clean", "leftovers", "unavailable"] }
+      },
+      "propertyNames": {
+        "enum": [
+          "schema_version", "event", "provider", "run_id", "seq", "timestamp_ms", "elapsed_ms", "idle_ms",
+          "activities_started", "activities_completed", "activities_failed", "messages", "dropped_records",
+          "pid", "pgid", "session_id", "state", "tracked", "tracking_truncated", "leftovers", "leftovers_truncated"
         ]
       }
     },
@@ -794,7 +826,8 @@
       "properties": {
         "event": {
           "const": "heartbeat"
-        }
+        },
+        "state": { "const": "waiting" }
       },
       "propertyNames": {
         "enum": [

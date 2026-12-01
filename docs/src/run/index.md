@@ -368,8 +368,11 @@ period. They then force-stop the remaining owned process group and reap the dire
 child before Due returns. Shutdown may extend beyond the execution deadline.
 Native interruption lets the CLI clean up tool processes in separate groups;
 forced group termination alone cannot reach those processes. Cleanup of escaped
-processes still depends on native cooperation. Other platforms use the wrappers'
-available process cleanup. Due performs no automatic retries.
+processes still depends on native cooperation. On Linux and macOS, the
+[cleanup report](results.md#process-cleanup) lists surviving processes that Due
+observed. Due sends no signals based on this report. `clean` means no tracked
+survivor was seen. A process that starts and detaches between samples can escape
+observation. Due performs no automatic retries.
 
 Handled signals during the provider turn produce a cancelled result and exit
 130 after cleanup. Timeouts exit 124.

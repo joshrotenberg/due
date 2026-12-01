@@ -64,6 +64,7 @@ SHOULD ignore unknown fields. New optional fields MAY be added within
 | `run_id` | string | When tracing was initialized | The UUID shared with the trace records. |
 | `correlation_id` | string | When the CLI was given a valid label | The caller's `--correlation-id`, also included in `run_started` when traced. |
 | `trace` | object | When tracing was initialized | [Trace delivery summary](traces.md#loss-accounting). |
+| `cleanup` | object | When a one-shot run started a provider | [Process cleanup report](#process-cleanup). |
 | `permission_denials` | object | When any were reported | See [permission denials](#permission-denials). |
 | `provider` | `"claude"`, `"codex"` or null | Always | Null only for an [intake rejection](run.md#validation). |
 | `provenance` | object | Always | See [provenance](#provenance). |
@@ -93,6 +94,21 @@ replacement character when serialized.
 
 Current behavior (non-normative): an intake rejection reports `access:
 "inherit"` and no `env`, because nothing was resolved.
+
+## Process cleanup
+
+| Field | Meaning |
+| --- | --- |
+| `state` | `clean` if no tracked survivor was seen, `leftovers` if any were seen, or `unavailable` if process listing failed or is unsupported. |
+| `tracked` | Count of distinct process identities tracked so far, capped at 4096. |
+| `tracking_truncated` | True when the tracking or process listing limit was reached. Each listing visits at most 16,384 entries. |
+| `leftovers` | Up to 32 tracked survivors from the final listing. Each has `pid`, `pgid`, and the kernel's short process `name` without arguments. |
+| `leftovers_truncated` | True when more than 32 tracked survivors were seen. |
+
+`clean` means no tracked survivor was seen. A process that starts and detaches
+between samples can be missed. Due reports empty `leftovers` when observation
+is unavailable. Cleanup reporting leaves the status and exit code unchanged.
+See [cleanup guarantees](lifecycle.md#cleanup-guarantees).
 
 ## Status
 
