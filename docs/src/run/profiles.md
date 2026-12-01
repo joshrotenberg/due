@@ -47,7 +47,12 @@ are examples. There is no profile search path, inheritance chain, or config stor
 | `native_args` | Ordered array of strings, default empty. |
 
 Unknown or duplicate keys, unsupported versions, malformed JSON, and wrong JSON
-types fail before merging, even if a flag would replace the field. Semantic
+types fail before merging, even if a flag would replace the field. The names in
+a request's `env` list are also checked before merging: an empty name, a name
+containing `=` or NUL, a calling-session marker, a Claude model or effort
+override, or a variable Due sets fails even when `--env` replaces the list. The
+`--net` exclusions for `TMUX`, `TMUX_PANE` and `SSH_AUTH_SOCK` apply to the
+merged list only. Other semantic
 checks apply after merging: for example, `--timeout 2m` can replace a profile's
 invalid duration string. The request schema therefore documents structure;
 `--dry-run` also validates the resolved task. Duration parsing is not approximated
