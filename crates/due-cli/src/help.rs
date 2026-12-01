@@ -272,6 +272,9 @@ EXAMPLES:
     due run --request worker.json -p Review --trace --trace-file new-run.jsonl
     due trace summarize new-run.jsonl --output json
 
+  Save a result for recovery
+    due run --request worker.json -p Review --result-file result.json
+
   Preview native options
     due run --provider claude -p Review --dry-run -- --max-turns 3
 
@@ -313,8 +316,8 @@ PROFILES AND RESUME:
   exit 3. --resume-check skip and --no-resume-check bypass the check.
   Either flag overrides profile resume_check and requires a resume ID.
 
-  A retry after a refusal needs a new --trace-file path if tracing to a file.
-  The refused run already created the trace file. Due never overwrites it.
+  When retrying after a refusal, choose new paths for --trace-file and
+  --result-file if you use them.
   The check and provider start are not atomic. Another process can take the
   session between them.
 
@@ -431,6 +434,12 @@ FILES:
   as cwd and schema, resolve from the caller's working directory even when
   the profile file lives elsewhere.
   --trace-file PATH creates a new JSONL log.
+  --result-file PATH reserves a new file. At settlement it atomically
+  replaces the empty file with the JSON result, regardless of stdout format.
+  After Due stops, an absent file means the provider never started if
+  nothing else removed or replaced the file. If the file is empty, consult
+  the trace and native session before retrying. A hard kill during
+  publication can leave a .due-result-* temporary file.
   --editor creates due-prompt.md in a temporary directory.
   Resume checks read the local roots described by `due session --help`.
   With --access, Codex still reads ~/.codex/AGENTS.md.
@@ -444,6 +453,8 @@ OUTPUT AND EXIT CODES:
   3  The resume check blocked the run before the provider started.
      Inspect error.kind and resume_check for the reason.
   After parsing, JSON mode returns an envelope on failure too.
+  A result-file reservation failure is an intake rejection and exits 2.
+  A final file write failure is reported before stdout. Due exits 1.
   CLI syntax errors use stderr and exit 2.
 
 LEARN MORE:

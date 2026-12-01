@@ -1,6 +1,9 @@
 //! Outcomes and metadata for native provider turns.
 
-use std::{fmt, io, path::PathBuf};
+use std::{
+    fmt, io,
+    path::{Path, PathBuf},
+};
 
 use serde::{Serialize, Serializer, ser::SerializeStruct};
 
@@ -33,6 +36,8 @@ pub struct RunResult {
     /// use the Due turn ID, independently of tracing.
     /// The `oneshot::execute` library path leaves this unset.
     pub run_id: Option<String>,
+    /// Caller-supplied label set by the `due run` CLI.
+    pub correlation_id: Option<String>,
     /// Trace delivery summary, when tracing was enabled.
     pub trace: Option<TraceSummary>,
     /// Tool permission denials reported by the provider.
@@ -245,6 +250,7 @@ impl Serialize for RunResult {
         let count = 14
             + usize::from(has_denials)
             + usize::from(self.run_id.is_some())
+            + usize::from(self.correlation_id.is_some())
             + usize::from(self.trace.is_some())
             + usize::from(self.resume_check.is_some())
             + usize::from(self.invocation.is_some())
@@ -256,6 +262,9 @@ impl Serialize for RunResult {
         fields.serialize_field("schema_version", &self.schema_version)?;
         if let Some(run_id) = &self.run_id {
             fields.serialize_field("run_id", run_id)?;
+        }
+        if let Some(correlation_id) = &self.correlation_id {
+            fields.serialize_field("correlation_id", correlation_id)?;
         }
         if let Some(trace) = &self.trace {
             fields.serialize_field("trace", trace)?;
@@ -377,6 +386,7 @@ pub enum DenyFile {
     /// A checked settings file contributed this many deny entries.
     Applied {
         /// Source of the rules.
+        #[serde(serialize_with = "serialize_path_lossy")]
         path: PathBuf,
         /// Number of deny entries in the file.
         count: usize,
@@ -384,6 +394,7 @@ pub enum DenyFile {
     /// Due skipped the file before reading it.
     Skipped {
         /// Settings file that was skipped.
+        #[serde(serialize_with = "serialize_path_lossy")]
         path: PathBuf,
         /// Reason the guard rejected the file.
         reason: DenySkipReason,
@@ -461,8 +472,10 @@ pub struct CloudAuthHint {
 #[non_exhaustive]
 pub struct Invocation {
     /// Executable to launch.
+    #[serde(serialize_with = "serialize_path_lossy")]
     pub binary: PathBuf,
     /// Resolved working directory.
+    #[serde(serialize_with = "serialize_path_lossy")]
     pub cwd: PathBuf,
     /// Arguments passed after the executable name.
     pub args: Vec<String>,
@@ -471,6 +484,10 @@ pub struct Invocation {
     /// Changes relative to the inherited environment, if recorded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub env: Option<InvocationEnv>,
+}
+
+fn serialize_path_lossy<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&path.to_string_lossy())
 }
 
 impl Invocation {
@@ -608,6 +625,7 @@ impl RunResult {
         Self {
             schema_version: 1,
             run_id: None,
+            correlation_id: None,
             trace: None,
             permission_denials: PermissionDenials::default(),
             provider,
@@ -683,6 +701,34 @@ impl RunResult {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_result_paths_serialize_lossily() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+        let path = PathBuf::from(OsStr::from_bytes(b"/test/\xff"));
+        let mut result = RunResult::new(Provider::Claude);
+        result.invocation = Some(Invocation::new(path.clone(), path.clone(), vec![], 0));
+        result.deny_files = vec![
+            DenyFile::Applied {
+                path: path.clone(),
+                count: 1,
+            },
+            DenyFile::Skipped {
+                path,
+                reason: DenySkipReason::Symlink,
+            },
+        ];
+        let bytes = serde_json::to_vec(&result).unwrap();
+        let encoded: Value = serde_json::from_slice(&bytes).unwrap();
+        for key in ["binary", "cwd"] {
+            assert_eq!(encoded["invocation"][key], "/test/\u{fffd}");
+        }
+        for file in encoded["deny_files"].as_array().unwrap() {
+            assert_eq!(file["path"], "/test/\u{fffd}");
+        }
+    }
 
     #[test]
     fn output_presence_is_computed_without_losing_explicit_null() {

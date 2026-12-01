@@ -18,6 +18,31 @@ set `DUE_MAX_WORKER_DEPTH=3` in the caller's environment. Zero blocks even
 a first run. An invalid maximum uses the default. Dry runs can still preview
 the invocation at the limit.
 
+## Recovering a result
+
+Use `--result-file PATH` with a fresh path in an existing directory. Due reserves
+the path before resolving the request and publishes one complete JSON result
+when the run settles, regardless of stdout format. If you lose stdout, check
+the path before retrying. A reservation failure is an intake error and follows
+the selected stdout and trace formats.
+
+These rules apply after Due has stopped and when nothing else removes or
+replaces the file.
+
+- **No file.** Due stopped before reserving the path, so no provider started.
+- **Empty file.** Due reserved it and has yet to publish a result. The provider
+  may still be running or may have already acted. Check the trace and
+  `due session` before retrying. A failed final write can also leave it empty.
+- **Nonempty file.** This is the authoritative result. Use its status, error
+  and session ID to decide what to do next.
+
+If a cleanup job could have removed the file during a run, use the trace and
+`due session` to check whether the provider started. A hard kill during
+publication can leave a `.due-result-*` temporary file in the directory.
+
+Choose a fresh path for each attempt. Use `--correlation-id TEXT` to match a
+result and the start of a trace to your caller's records.
+
 ## Shared options
 
 | Option | Behavior |
@@ -38,6 +63,8 @@ the invocation at the limit.
 | `-C, --cwd DIR` | Child working directory, resolved from the caller's cwd. |
 | `--timeout 30s` | Absolute execution limit; supports durations such as `5m`. No default. See [deadlines and monitoring](#deadlines-and-monitoring). |
 | `--output text\|json` | Final answer text by default, or one versioned JSON result. |
+| `--result-file PATH` | Reserve a new path and publish the final JSON result there. |
+| `--correlation-id TEXT` | Caller label in the result and trace start. Use 1 to 256 UTF-8 bytes without control characters. |
 | `--schema FILE` | Request a structured answer using a JSON Schema; preserve it as a JSON value in the result. |
 | `--resume ID` | Continue a native session/thread with the supplied prompt. |
 | `--resume-check <enforce\|require\|skip>` | Override the profile's session check policy. Defaults to `enforce`. Requires a resume ID from the CLI or profile. |
@@ -424,7 +451,6 @@ dry-run plan is blocked. Set `resume_check` in a [profile](profiles.md) to
 reuse the policy. Use `--resume-check skip` or `--no-resume-check` to bypass
 the check.
 
-When retrying after a refusal, use a new `--trace-file` path if you trace to a
-file. The refused run already created the trace file and Due never overwrites
-it. The check and provider start are not atomic. Another process can take the
-session between them.
+When retrying after a refusal, choose new paths for any `--trace-file` and
+`--result-file` options. The check and provider start are not atomic. Another
+process can take the session between them.

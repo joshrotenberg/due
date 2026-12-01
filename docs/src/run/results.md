@@ -84,6 +84,18 @@ JSON mode prints one document for a successful run or any error after argument
 parsing. Clap syntax/help/version output follows ordinary CLI conventions;
 argument syntax errors go to stderr with exit code 2.
 
+With `--result-file PATH`, Due writes the exact JSON document that JSON stdout
+would carry, including the final newline. This also applies to dry runs and
+errors after reservation. A reservation failure is an `invalid_input` intake
+rejection and exits 2 using the selected output format. If the final file
+cannot be published, Due reports the failure on stderr before writing stdout
+and exits 1. The result keeps the run's own status and error. See
+[recovering a result](index.md#recovering-a-result).
+
+If you supply a valid `--correlation-id TEXT`, the JSON result includes
+`correlation_id`, even on intake rejection. Due also includes the label in the
+trace start when tracing is initialized. The label stays with Due.
+
 ```json
 {
   "schema_version": 1,
@@ -206,8 +218,8 @@ for ordinary runs. With `--editor`, measurement starts after prompt editing.
 | Exit code | Meaning |
 | --- | --- |
 | `0` | Successful turn or dry run |
-| `1` | Provider, protocol, or I/O failure |
-| `2` | Invalid invocation, input, or conflicting options. Includes a missing editor terminal, an editor failure, or empty edited text. |
+| `1` | Provider, protocol, or I/O failure, including failure to write stdout or the final result file. |
+| `2` | Invalid invocation, input, or conflicting options. Includes a result-file reservation failure, a missing editor terminal, an editor failure, or empty edited text. |
 | `3` | The resume check blocked the run with `session_busy` or `resume_unverified`. |
 | `124` | Execution timeout |
 | `127` | Provider executable not found |

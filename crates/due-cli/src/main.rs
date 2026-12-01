@@ -14,6 +14,7 @@ mod recall;
 mod repl;
 mod request;
 use due::result;
+mod result_file;
 #[cfg(feature = "rpc")]
 mod rpc;
 mod session;
@@ -61,12 +62,46 @@ async fn main() -> ExitCode {
     }
 }
 
-async fn run_command(input: RunCommand) -> ExitCode {
+async fn run_command(mut input: RunCommand) -> ExitCode {
     let mut start = Instant::now();
-    let output = input.output;
+    let reservation = input
+        .result_file
+        .take()
+        .as_deref()
+        .map(|path| {
+            result_file::Reservation::new(path).map_err(|error| {
+                RunError::invalid(format!("create result file {}: {error}", path.display()))
+            })
+        })
+        .transpose();
+    let correlation_id = input.correlation_id.take();
+    let invalid_correlation = correlation_id
+        .as_deref()
+        .is_some_and(|id| !(1..=256).contains(&id.len()) || id.chars().any(char::is_control));
     let explicit_schema = input.schema.is_some();
     let trace_json = input.trace == Some(TraceFormat::Json);
     let editor_json = input.editor && trace_json;
+    let mut output = RunOutput {
+        format: input.output,
+        reservation: None,
+        correlation_id: correlation_id.filter(|_| !invalid_correlation),
+        trace_json,
+    };
+    let reject = |error| {
+        let mut result = RunResult::rejected(error);
+        if explicit_schema {
+            result = result.with_schema_requested(true);
+        }
+        result.duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        result
+    };
+    output.reservation = match reservation {
+        Ok(reservation) => reservation,
+        Err(error) => {
+            let mut result = reject(error);
+            return finish_intake(&output, &mut result, editor_json, input.provider);
+        }
+    };
     let mut intake_provider = input.provider;
     let env_source = if input.env.is_empty() {
         "request field env"
@@ -78,7 +113,14 @@ async fn run_command(input: RunCommand) -> ExitCode {
     } else {
         "request field net"
     };
-    let (run, options) = match request::resolve(input, &mut intake_provider).and_then(|run| {
+    let resolved = if invalid_correlation {
+        Err(RunError::invalid(
+            "--correlation-id must contain 1 to 256 UTF-8 bytes without control characters",
+        ))
+    } else {
+        request::resolve(input, &mut intake_provider)
+    };
+    let (run, options) = match resolved.and_then(|run| {
         let mut options = run.execution_options();
         options.managed_settings = managed_settings_path();
         options
@@ -91,12 +133,8 @@ async fn run_command(input: RunCommand) -> ExitCode {
     }) {
         Ok(resolved) => resolved,
         Err(error) => {
-            let mut result = RunResult::rejected(error);
-            if explicit_schema {
-                result = result.with_schema_requested(true);
-            }
-            result.duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-            return finish_intake(output, &result, trace_json, editor_json, intake_provider);
+            let mut result = reject(error);
+            return finish_intake(&output, &mut result, editor_json, intake_provider);
         }
     };
     let (progress, guard) = match telemetry::start(&run) {
@@ -107,13 +145,7 @@ async fn run_command(input: RunCommand) -> ExitCode {
                 .with_schema_requested(run.schema.is_some())
                 .fail(error);
             result.duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-            return finish_intake(
-                run.output,
-                &result,
-                trace_json,
-                editor_json,
-                Some(run.provider),
-            );
+            return finish_intake(&output, &mut result, editor_json, Some(run.provider));
         }
     };
     let mut edited: Option<editor::PromptFile> = None;
@@ -138,7 +170,7 @@ async fn run_command(input: RunCommand) -> ExitCode {
     } else {
         None
     };
-    progress.started(&run);
+    progress.started(&run, output.correlation_id.as_deref());
     let editor_failed = editor_prompt.as_ref().is_some_and(Result::is_err);
     let mut result = match editor_prompt.unwrap_or_else(|| {
         prepare_prompt(&run, &options)
@@ -214,17 +246,11 @@ async fn run_command(input: RunCommand) -> ExitCode {
         result.trace = Some(guard.finish());
     }
     let exit = if editor_failed {
-        finish_intake(
-            run.output,
-            &result,
-            trace_json,
-            editor_json,
-            Some(run.provider),
-        )
+        finish_intake(&output, &mut result, editor_json, Some(run.provider))
     } else {
         finish_output(
-            run.output,
-            &result,
+            &output,
+            &mut result,
             run.trace.is_none() || !progress.enabled(),
         )
     };
@@ -266,8 +292,57 @@ fn shutdown_signal() -> io::Result<impl std::future::Future<Output = ()>> {
     })
 }
 
-fn finish_output(output: Output, result: &RunResult, diagnostics: bool) -> ExitCode {
-    if let Err(error) = render(output, result, diagnostics) {
+struct RunOutput {
+    format: Output,
+    reservation: Option<result_file::Reservation>,
+    correlation_id: Option<String>,
+    trace_json: bool,
+}
+
+fn finish_output(output: &RunOutput, result: &mut RunResult, diagnostics: bool) -> ExitCode {
+    result.correlation_id.clone_from(&output.correlation_id);
+    let json = if output.format == Output::Json || output.reservation.is_some() {
+        serde_json::to_vec(result).map(|mut bytes| {
+            bytes.push(b'\n');
+            bytes
+        })
+    } else {
+        Ok(Vec::new())
+    };
+    // Publish the file before writing stdout, which may be closed or stalled.
+    let file_error = output.reservation.as_ref().and_then(|reservation| {
+        json.as_deref()
+            .map_err(ToString::to_string)
+            .and_then(|bytes| {
+                reservation
+                    .publish(bytes)
+                    .map_err(|error| error.to_string())
+            })
+            .err()
+            .map(|error| {
+                format!(
+                    "failed to write result file {}: {error}",
+                    reservation.path().display()
+                )
+            })
+    });
+    if let Some(message) = &file_error {
+        let notice = if output.trace_json {
+            serde_json::json!({
+                "event": "result_file_error",
+                "message": message,
+            })
+            .to_string()
+        } else {
+            format!("due: {message}")
+        };
+        editor::write_stderr_notice(notice);
+    }
+    let stdout = render(output.format, result, json, diagnostics);
+    if file_error.is_some() {
+        return ExitCode::from(1);
+    }
+    if let Err(error) = stdout {
         if error.kind() != io::ErrorKind::BrokenPipe && diagnostics {
             let _ = writeln!(io::stderr().lock(), "due: failed to write output: {error}");
         }
@@ -277,14 +352,15 @@ fn finish_output(output: Output, result: &RunResult, diagnostics: bool) -> ExitC
 }
 
 fn finish_intake(
-    output: Output,
-    result: &RunResult,
-    trace_json: bool,
+    output: &RunOutput,
+    result: &mut RunResult,
     editor_json: bool,
     provider: Option<Provider>,
 ) -> ExitCode {
-    let exit = finish_output(output, result, !trace_json);
-    if trace_json && let Some(error) = &result.error {
+    let exit = finish_output(output, result, !output.trace_json);
+    if output.trace_json
+        && let Some(error) = &result.error
+    {
         let notice = if editor_json {
             serde_json::json!({"event": "editor_run_error", "message": error.message})
         } else {
@@ -322,13 +398,15 @@ fn prepare_prompt(run: &RunArgs, options: &RunOptions) -> Result<String, RunErro
     Ok(prompt)
 }
 
-fn render(output: Output, result: &RunResult, diagnostics: bool) -> io::Result<()> {
+fn render(
+    output: Output,
+    result: &RunResult,
+    json: Result<Vec<u8>, serde_json::Error>,
+    diagnostics: bool,
+) -> io::Result<()> {
     let mut stdout = io::stdout().lock();
     match output {
-        Output::Json => {
-            serde_json::to_writer(&mut stdout, result)?;
-            writeln!(stdout)?;
-        }
+        Output::Json => stdout.write_all(&json?)?,
         Output::Text => {
             if let Some(invocation) = &result.invocation {
                 writeln!(stdout, "cwd: {}", invocation.cwd.display())?;

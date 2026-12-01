@@ -36,9 +36,11 @@ increasing `seq`, Unix `timestamp_ms`, `elapsed_ms`, `provider`, and `event`.
 Available fields include native `session_id`, child `pid`/Unix `pgid`,
 `activity_id`, tool names, `activity_duration_ms`, activity counters, message
 byte counts, and `idle_ms`.
+`run_started` carries `correlation_id` when you supply `--correlation-id TEXT`.
+The result carries the same caller label.
 `run_finished` includes status, exit code, error kind, usage, and available cost.
 Its `scope: "execution"` describes the normalized execution outcome before final
-stdout delivery; a later stdout write failure can independently make Due exit 1.
+result delivery. A later stdout or result-file write failure makes Due exit 1.
 The same progress records go to both sinks when file and JSON stderr tracing
 are enabled. `network_enabled` carries the `--net` warning in its `message`.
 `env_warning` carries one missing-name or cloud sign-in warning by name only.
@@ -48,6 +50,8 @@ with `timestamp_ms`, `elapsed_ms`, `error_kind`, `exit_code`, `message`, and
 `idle_ms`, activity or delivery counters, or child identifiers. `due trace
 summarize` counts these lines without creating a run entry. `--editor` retains
 its standalone `editor_run_error` and `prompt_saved` notices.
+A result-file write failure emits a standalone `result_file_error` notice
+with a `message` on JSON stderr.
 The final JSON result includes the matching `run_id` and a `trace` summary.
 
 ### Content limits
