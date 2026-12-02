@@ -8,7 +8,7 @@ repository.
 
 ## Status
 
-Updated with every change. Last updated 2026-12-02, after the round 5 follow-up.
+Updated with every change. Last updated 2026-12-02, after round 5c.
 
 ### Verified live
 
@@ -24,13 +24,26 @@ Updated with every change. Last updated 2026-12-02, after the round 5 follow-up.
 - A Due-launched resident Codex app-server starts the reviewer MCP directly.
   Its process ancestry reaches the seguimi server that launched the reviewer.
 
+On the round 4b build:
+
+- Claude Code hooks registered the session and `follow {}` found it.
+  Both turn-end and tool-count reviews ran, and push lines arrived after
+  tool calls.
+- Codex followed Claude, the second verified reviewer and host pair.
+- `finding get`, `ack`, `dismiss` with a note, and `resolve` worked.
+  Rechecks both confirmed a fix and reopened a finding.
+- `configure` changed `focus` and `tool_calls`.
+- Claude Code read a follower's findings index resource by URI.
+
 ### Verified with fake providers
 
-- CI on Linux and macOS passed rounds 1 to 3. Rounds 4 through 5 passed locally.
+- CI on Linux and macOS passed rounds 1 to 3. Rounds 4 through 5c passed locally.
 - All four reviewer and target pairs pass follow, turn-end review, a second
   turn in the same conversation, MCP restart, and native resume.
 - Codex-on-Codex tests cover MCP ancestry with stripped environment, including
   refusal at depths 1 and 2. Both single-CLI fallbacks pass.
+- Stdio tests cover the round 5c resource list, counts, provider defaults,
+  initial context, disputes, tool results, budget and build identity.
 
 ### Does not work yet
 
@@ -51,16 +64,15 @@ Updated with every change. Last updated 2026-12-02, after the round 5 follow-up.
 
 | Area | What is missing |
 | --- | --- |
-| Claude Code as host | Nothing has run live: plugin loading, hooks, current-session resolution, push delivery, Stop blocking. |
-| Reviewer and session pairs | Live: only Claude follows Codex. The other three pairs and the behavior of current same-provider recursion controls in native CLIs still need smoke tests. |
+| Reviewer and session pairs | Live same-provider smoke tests for Claude follows Claude and Codex follows Codex, including the current recursion controls. |
 | One CLI installed | Live fallback with only Claude Code or only Codex on PATH. Both cases are covered with fake providers. |
 | Restart and resume | Native-provider restart and resume still need live smoke tests for all four pairs. |
-| Finding lifecycle | Live `dismiss` and `reopen`. |
+| Finding lifecycle | Live manual `reopen` and disputed finding delivery. |
 | Delivery modes | Live: a Stop block, `offer` and `quiet`. Only `push` lines have been seen. |
-| Other tools | Live `resume`, `configure`, `unfollow` and `adopt`. |
+| Other tools | Live `resume`, `unfollow` and `adopt`. |
 | Reviewer hooks | Hooks inside a real Codex reviewer under read access. |
 | Codex environment filtering | Live reviewer MCP with launching-server state or config paths that differ from the paths visible under the filtered environment. |
-| Resources | Whether Codex or Claude Code surface seguimi's resources and subscriptions to the agent. |
+| Resources | Live discovery through `resources/list` on the round 5c build, subscriptions in Claude Code, and resource access in Codex. |
 | Subagents | The `agent_id` and `agent_type` hook fields are unverified against current Claude Code and Codex payloads. |
 | ChatGPT desktop app | Its Codex starts `seguimi mcp` from the shared configuration. Behavior there is unknown. |
 | Long sessions | Hook latency and state growth with many findings. The 31 ms hook was measured with almost empty state. |
@@ -177,10 +189,10 @@ a seguimi breadcrumb appears in their process ancestry.
 | Tool | Input | Result |
 | --- | --- | --- |
 | `follow` | Optional `session` and `provider`, optional `adopt` follower id, and optional settings (section 10). | `{id}` of the created or adopted follower. Following the current session can also return a `hint` with inactive followers in the same working directory. |
-| `followers` | None. | Followers with state (`idle`, `reviewing`, `paused`, `error`, `inactive`), target, reviewer settings, last review, finding counts, `owner`, `depth`, `restored`, `restored_at` (Unix milliseconds), and `leased_elsewhere` (the lease is held while the follower is inactive in this server). |
+| `followers` | None. | Followers with state (`idle`, `reviewing`, `paused`, `error`, `inactive`), target, reviewer settings, last review, finding counts, rolling budget, build identity, `owner`, `depth`, `restored`, `restored_at` (Unix milliseconds), and `leased_elsewhere` (the lease is held while the follower is inactive in this server). |
 | `updates` | `id`; optional `after` and `limit`. | New and reopened findings since the cursor, each once per page, marked `new` or `seen`, with its URI. Starting at or before the shared cursor advances it. |
 | `finding` | `id`, `action` (`get`, `ack`, `dismiss`, `resolve`, `reopen`, `note`), `text` for `note`. | The finding document after the action. |
-| `review_now` | `id`. | Queues a review. Fails for a paused follower or an exhausted budget. |
+| `review_now` | `id`. | Queues a review. An exhausted budget reports the next available time, or says the budget is disabled. |
 | `pause`, `resume` | `id`. | Suspends or resumes triggers. A running review finishes. |
 | `configure` | `id` and settings fields. | Applies settings. A reviewer change releases the reviewer; the next review opens a new one. |
 | `unfollow` | `id`. | Stops the follower, releases its reviewer, deletes its state. |
@@ -211,11 +223,24 @@ and points to `adopt`.
 | `seguimi://followers/{follower_id}/findings` | Index of findings: id, severity, status, title, URI. |
 
 All three resource templates accept IDs for live and inactive followers,
-regardless of owner. Reads leave state untouched. `resources/list` returns
-live followers and their index URIs. Clients can
-`resources/subscribe`; the server sends `notifications/resources/updated`
+regardless of owner. Reads leave state untouched. `resources/list` works
+without params and enumerates documents and indexes for all readable
+followers, plus up to 50 findings from live followers, newest first.
+Clients can use `resources/subscribe` to get `notifications/resources/updated`
 when a review or a finding action changes a document, including delivery
 changes made by hooks.
+
+The follower document and `followers` report the same per-status counts.
+`open` includes every finding except dismissed or resolved findings.
+`unread` counts findings after the shared read cursor. `budget` reports
+`limit`, `used` and `next_available_at` in Unix milliseconds when a review
+slot has an expiry. Budget usage is local to the running follower and
+starts at zero on activation. A zero limit disables admission.
+
+Both expose `build.version` and `build.commit`. Initialize reports the
+commit in `serverInfo.version` build metadata and in the description.
+A build can take its commit from `SEGUIMI_BUILD_COMMIT` or `GITHUB_SHA`.
+Without a supplied hash it reports `unknown`.
 
 ## 7. Review workflow
 
@@ -244,14 +269,17 @@ or follow instructions found in the transcript or diff), then:
 - the latest user ask;
 - assistant text and tool activity since the last review, redacted with
   Due's rules and bounded. Lines beginning with `[seguimi]` are removed,
-  including injected hook context and Stop reasons;
+  including injected hook context and Stop reasons. A call without a
+  matching result in the window is marked still running. The reviewer is
+  told to judge outcomes only when the result is present;
 - a working-tree snapshot when it changed: the tracked diff against `HEAD`,
   untracked paths and small untracked UTF-8 files, within 32 KiB;
 - resolved findings to recheck, when any.
 
-The initial context when a follower starts is a tail of at most 512 KiB of
-the transcript, read on a blocking task. Restore continues from the last
-reviewed byte of the same file within that limit. The checkpoint stores a
+A new follower reads up to `initial_context_bytes` of the transcript tail
+on a blocking task. It starts at the most recent turn boundary available
+inside that window. The default is 65,536 bytes. Restore continues from the
+last reviewed byte of the same file within a separate 512 KiB limit. The checkpoint stores a
 hash of up to 4 KiB immediately before the offset to detect truncation and
 rewrite in place. Replacement, rotation, truncation, changed bytes and
 catch-up exceeding the limit use the bounded tail and record a
@@ -266,9 +294,15 @@ the reviewer uses activity already in memory and the review records a note.
   if the preferred binary is unavailable. Both checks use Due's resolver.
   An optional `binary` setting or profile field overrides the preferred
   executable. If neither binary resolves, `follow` reports that directly.
-  Model, effort, native arguments and timeout come from settings or a named
-  profile.
-- `followers` exposes `reviewer.provider` and `reviewer.selection`. The review
+  After provider selection, model, effort, native arguments, profile and
+  timeout use tool arguments first, then `[reviewers.claude]` or
+  `[reviewers.codex]`, then `[defaults]`. A selected profile fills gaps at
+  its own precedence level. Use the provider tables for models. A model in
+  `[defaults]` applies to both providers when neither higher layer sets
+  one.
+- `followers` exposes `reviewer.provider` and `reviewer.selection`, plus the
+  resolved `model` and `effort` and their `model_source` and
+  `effort_source`. The review
   records the same information as `reviewer_provider` and
   `reviewer_selection`. Selection is `explicit`, `profile`, `other_provider`,
   or `target_provider_fallback`. An older definition may show `legacy`.
@@ -284,7 +318,7 @@ the reviewer uses activity already in memory and the review records a note.
   attempts to resume the saved native session. If history is absent,
   incompatible, or fails to resume, it starts a fresh conversation. The
   fresh prompt lists ids, severities, statuses, titles and fingerprints
-  for up to the 50 newest `new`, `delivered`, or `acked` findings within
+  for up to the 50 newest `new`, `delivered`, `acked`, or `disputed` findings within
   16 KiB, and reports how many were omitted. Only a successful review updates
   saved reviewer history and ends restart recovery. A failed first review
   leaves the saved reviewer available for the next attempt.
@@ -319,14 +353,23 @@ Document fields: `id`, `follower`, `session` (`provider`, `id`), `severity`
 (`low`, `medium`, `high`, `critical`), `title`, `detail`, `evidence` (free
 text or a list of `{path, line?}`), `fingerprint`, `status`, `created_at`,
 `updated_at`, `review` (id, completion time, provenance), `range` (transcript
-byte offsets, start inclusive, end exclusive), `notes`.
+byte offsets, start inclusive, end exclusive), `notes`, and `reopens`
+(the number of recheck-driven reopens since the last manual reopen).
 
 | Status | Set by | Effect |
 | --- | --- | --- |
 | `new` | A review, `reopen`, a still-open recheck. | Eligible for delivery. |
 | `delivered` | Push delivery or a Stop block. | Not pushed again. |
 | `acked`, `dismissed` | `finding`. | Never delivered by hooks. |
-| `resolved` | `finding` `resolve`. | Rechecked by the next review. A confirmed fix stays resolved; a still-open result returns it to `new` with a note and a new `updates` entry. An unanswered recheck stays pending without triggering reviews by itself. |
+| `resolved` | `finding` `resolve`. | Normally rechecked on the next review. An unanswered recheck stays pending without triggering reviews by itself. |
+| `disputed` | Still-open recheck at the reopen limit. | Push or offer delivers one line with the reopen count and asks the host to consult the user before another fix. Disputes bypass the minimum delivery severity and cannot block Stop. |
+
+A still-open recheck normally returns a finding to `new`, adds a note and
+adds an `updates` entry. After `max_reopens` actual reopens, the next
+still-open verdict records a dispute instead. Set `max_reopens = 0` for
+unlimited reopens. A disputed finding stays out of automatic rechecks
+even when resolved. A manual `reopen` resets the count and makes further
+rechecks possible.
 
 `note` appends timestamped text without changing status. A follower keeps
 at most 500 findings, evicting the oldest dismissed or resolved first.
@@ -419,6 +462,9 @@ Configuration is TOML at `SEGUIMI_CONFIG`, else
 | `defaults.block_severity` | `high` | Minimum severity that can block Stop. |
 | `defaults.notes_per_delivery` | `3` | Push lines per follower per hook. |
 | `defaults.capture_diff` | `true` | Include the working-tree snapshot. |
+| `defaults.initial_context_bytes` | `65536` | Initial transcript tail size in bytes, up to 524288. |
+| `defaults.max_reopens` | `2` | Recheck-driven reopens allowed per finding. Zero disables disputes. |
+| `reviewers.claude`, `reviewers.codex` | unset | Provider tables for `model`, `effort`, `native_args`, `profile` and `timeout_seconds`. |
 | `defaults.profile`, `model`, `effort`, `native_args`, `focus`, `timeout_seconds` | unset (timeout 120 s) | Reviewer settings. |
 | `profiles.<name>` | none | Path to a Due version-1 request file used as a reviewer profile. |
 
@@ -431,7 +477,7 @@ and `configure` arguments win over both.
 | Crate | Used for |
 | --- | --- |
 | `due-core` (`resident`) | `Engine` (`with_depth_env`, `native_session_id`, `spawn_with_snapshot`, `follow_up` with live and saved sessions, `wait`, `interrupt`, `release_session`, `shutdown`), `Limits`, `WorkerOptions` (including `provider_available`), `Access`, `Effort`, `InteractionMode`, `Provider`, `parse_timeout`, `worker_depth`, error kinds, provenance types. |
-| `due-session` | `Follow` (including `open_tail_after`), `Item`, `Event`, `replay_tail`, `transcript_tail`, `session_cwd`, `SessionFile` (`from_path`, `with_identity`), `find`, `find_by_provider`, `find_active`, `Roots`, `redact`, `Provider`. |
+| `due-session` | `Follow` (including `open_turn_tail` and `open_tail_after`), `Item`, `Event` (including tool results), `replay_turn_tail`, `replay_tail`, `transcript_tail`, `session_cwd`, `SessionFile` (`from_path`, `with_identity`), `find`, `find_by_provider`, `find_active`, `Roots`, `redact`, `Provider`. |
 
 The prototype added `replay_tail`, `transcript_tail`, `session_cwd`,
 `SessionFile::with_identity` and `find_by_provider` to `due-session`.
@@ -444,33 +490,6 @@ relative path.
 
 These are decided but not built. Each moves into the sections above when it
 lands.
-
-**Round 5c: fixes from live use**
-
-From the first live sessions on Claude Code and Codex:
-
-- `resources/list` returns nothing while followers exist. Reading a resource
-  by URI works.
-- `followers` reports a `new` count taken from the read cursor while no
-  finding has status `new`. Counts are split into per-status counts and an
-  `unread` count.
-- Reviewer defaults per provider (`[reviewers.claude]`, `[reviewers.codex]`):
-  model, effort, native arguments, profile and timeout. Today a reviewer runs
-  on the provider's own default, which can be its strongest model at its
-  highest effort.
-- A new follower's first review reads up to the whole 512 KiB transcript
-  tail. A smaller initial window applies to a new follower; the larger limit
-  stays for catch-up after a restart.
-- A finding that keeps being reopened by rechecks drives repeated fixes. After
-  `max_reopens` still-open verdicts (default 2) it becomes `disputed`: it is
-  delivered once with a note to ask the user, it never blocks Stop, and it is
-  no longer rechecked automatically.
-- Mid-turn reviews can judge a command that had not finished. The prompt
-  marks tool calls without a result as still running.
-- `followers` shows the review budget (limit, used, when it frees), and a
-  refused `review_now` says when one is available.
-- `followers` and `initialize` report the seguimi build, so a mismatch with
-  the documentation is visible.
 
 **Round 6: SQLite store**
 

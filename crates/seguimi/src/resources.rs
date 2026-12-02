@@ -1,4 +1,5 @@
 use std::{
+    cmp::Reverse,
     collections::{HashMap, hash_map::DefaultHasher},
     convert::Infallible,
     hash::{Hash, Hasher},
@@ -22,6 +23,7 @@ use crate::{Result, findings::Id, state::Definition};
 
 const MIME: &str = "application/json";
 const MAX_SUBSCRIPTIONS: usize = 256;
+const MAX_LISTED_FINDINGS: usize = 50;
 
 #[derive(Clone, Copy)]
 pub(super) enum Uri {
@@ -154,34 +156,34 @@ impl App {
             .and_then(|definition| uri.document(self, &definition)))
     }
 
-    fn listed_resources(&self) -> Vec<ResourceDefinition> {
+    fn listed_resources(&self) -> Result<Vec<ResourceDefinition>> {
         let live = self.live.lock().unwrap();
-        let mut ids: Vec<_> = live
-            .followers
-            .iter()
-            .filter(|(_, worker)| worker.active())
-            .map(|(id, _)| *id)
-            .collect();
-        ids.sort_unstable();
-        ids.into_iter()
-            .flat_map(|id| {
-                [
-                    (Uri::Follower(id), "Follower"),
-                    (Uri::Index(id), "Findings index"),
-                ]
-                .map(|(uri, name)| ResourceDefinition {
-                    uri: uri.uri(),
-                    name: format!("{name} {id}"),
-                    title: None,
-                    description: None,
-                    mime_type: Some(MIME.into()),
-                    icons: None,
-                    size: None,
-                    annotations: None,
-                    meta: None,
-                })
-            })
-            .collect()
+        let mut resources = Vec::new();
+        let mut findings = Vec::new();
+        for id in self.store.ids()? {
+            let Some(definition) = self.store.get_readable(id) else {
+                continue;
+            };
+            resources.push(resource(Uri::Follower(id), format!("Follower {id}")));
+            resources.push(resource(Uri::Index(id), format!("Findings index {id}")));
+            if live.followers.get(&id).is_some_and(super::Live::active) {
+                findings.extend(definition.findings.iter().map(|(&index, record)| {
+                    (
+                        record.created_at(),
+                        definition.finding_id(index),
+                        record.finding.title.clone(),
+                    )
+                }));
+            }
+        }
+        findings.sort_unstable_by_key(|(at, id, _)| Reverse((*at, id.index, id.follower)));
+        resources.extend(
+            findings
+                .into_iter()
+                .take(MAX_LISTED_FINDINGS)
+                .map(|(_, id, title)| resource(Uri::Finding(id), title)),
+        );
+        Ok(resources)
     }
 
     fn change_subscription(
@@ -259,6 +261,20 @@ impl App {
     }
 }
 
+fn resource(uri: Uri, name: String) -> ResourceDefinition {
+    ResourceDefinition {
+        uri: uri.uri(),
+        name,
+        title: None,
+        description: None,
+        mime_type: Some(MIME.into()),
+        icons: None,
+        size: None,
+        annotations: None,
+        meta: None,
+    }
+}
+
 fn internal(error: &crate::Error) -> JsonRpcError {
     JsonRpcError::internal_error(crate::findings::bounded_redaction(&error.to_string(), 1024))
 }
@@ -307,10 +323,11 @@ impl TowerService<RouterRequest> for Service {
             let mut response = response.await?;
             match operation {
                 Request::List => {
-                    // The router validates the request and produces the empty
-                    // page. At most two resources per live follower fit on it.
                     if let Ok(McpResponse::ListResources(page)) = &mut response.inner {
-                        page.resources = app.listed_resources();
+                        match app.listed_resources() {
+                            Ok(resources) => page.resources = resources,
+                            Err(error) => response.inner = Err(internal(&error)),
+                        }
                     }
                 }
                 Request::Subscribe(ref uri) | Request::Unsubscribe(ref uri) => {

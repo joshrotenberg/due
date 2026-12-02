@@ -126,12 +126,43 @@ pub fn transcript_tail(file: &SessionFile, limit: usize) -> io::Result<(Vec<u8>,
 
 /// Decode a bounded suffix and report the starting and ending byte offsets.
 pub fn replay_tail(file: &SessionFile, limit: usize) -> io::Result<(Vec<Event>, u64, u64)> {
-    let (bytes, start) = transcript_tail(file, limit)?;
+    decode_tail(file, limit, false)
+}
+
+/// Replay no more than `limit` bytes, starting at the latest turn boundary in the suffix.
+pub fn replay_turn_tail(file: &SessionFile, limit: usize) -> io::Result<(Vec<Event>, u64, u64)> {
+    decode_tail(file, limit, true)
+}
+
+fn decode_tail(
+    file: &SessionFile,
+    limit: usize,
+    at_turn: bool,
+) -> io::Result<(Vec<Event>, u64, u64)> {
+    let (bytes, start) = tail(file, limit, at_turn)?;
     let mut steps = Steps::new(file.provider);
     let mut events = Vec::new();
     feed(&mut steps, &bytes, &mut events);
     steps.flush(&mut events);
     Ok((events, start, start + bytes.len() as u64))
+}
+
+fn tail(file: &SessionFile, limit: usize, at_turn: bool) -> io::Result<(Vec<u8>, u64)> {
+    let (mut bytes, start) = transcript_tail(file, limit)?;
+    if !at_turn {
+        return Ok((bytes, start));
+    }
+    let mut steps = Steps::for_turn_starts(file.provider);
+    let mut events = Vec::new();
+    let mut position = start;
+    for line in bytes.split_inclusive(|byte| *byte == b'\n') {
+        steps.line_at(&String::from_utf8_lossy(line), position, &mut events);
+        events.clear();
+        position += line.len() as u64;
+    }
+    let from = steps.context_offset().unwrap_or(start);
+    bytes.drain(..(from - start) as usize);
+    Ok((bytes, from))
 }
 
 /// Everything a file holds, as events, and its counts. A turn whose end was
@@ -286,7 +317,12 @@ impl Follow {
     /// Follow new records after recovering context from a bounded suffix.
     /// Returns the replayed events and the byte offset where the suffix began.
     pub fn open_tail(file: &SessionFile, limit: usize) -> io::Result<(Self, Vec<Event>, u64)> {
-        Self::open_suffix(file, limit, None)
+        Self::open_suffix(file, limit, None, false)
+    }
+
+    /// Follow after replaying the latest turn from a bounded transcript suffix.
+    pub fn open_turn_tail(file: &SessionFile, limit: usize) -> io::Result<(Self, Vec<Event>, u64)> {
+        Self::open_suffix(file, limit, None, true)
     }
 
     /// Recover new events from a bounded suffix after a reviewed byte position.
@@ -297,13 +333,14 @@ impl Follow {
         limit: usize,
         position: u64,
     ) -> io::Result<(Self, Vec<Event>, u64)> {
-        Self::open_suffix(file, limit, Some(position))
+        Self::open_suffix(file, limit, Some(position), false)
     }
 
     fn open_suffix(
         file: &SessionFile,
         limit: usize,
         position: Option<u64>,
+        at_turn: bool,
     ) -> io::Result<(Self, Vec<Event>, u64)> {
         if file.compressed {
             return Err(io::Error::new(
@@ -311,7 +348,7 @@ impl Follow {
                 "cannot follow a compressed session",
             ));
         }
-        let (bytes, start) = transcript_tail(file, limit)?;
+        let (bytes, start) = tail(file, limit, at_turn)?;
         let mut steps = Steps::new(file.provider);
         let mut events = Vec::new();
         let offset = start + bytes.len() as u64;

@@ -228,10 +228,18 @@ impl App {
                 .await;
         }
         let target = self
-            .target(&registrations, input.session.as_deref(), provider)
+            .target(
+                &registrations,
+                input.session.as_deref(),
+                provider,
+                input
+                    .patch
+                    .initial_context_bytes
+                    .unwrap_or(self.config.defaults.initial_context_bytes),
+            )
             .await?;
         let owner = self.owner_for(&registrations, &target);
-        let settings = self.config.defaults.clone().patched(input.patch)?;
+        let settings = self.config.defaults.clone().tool_patched(input.patch)?;
         let hint = if input.session.is_none() {
             self.adoption_hint(&target)?
         } else {
@@ -277,6 +285,7 @@ impl App {
         registrations: &[Registration],
         session: Option<&str>,
         provider: Option<due_session::Provider>,
+        initial_limit: usize,
     ) -> Result<Target> {
         let matches_provider = |target: &Target| {
             provider.is_none_or(|provider| provider.name() == target.key.provider.as_str())
@@ -300,7 +309,10 @@ impl App {
             }
             _ => {
                 let id = id.to_owned();
-                tokio::task::spawn_blocking(move || explicit_target(&id, provider)).await?
+                tokio::task::spawn_blocking(move || {
+                    explicit_target(&id, provider, initial_limit.min(HISTORY_LIMIT))
+                })
+                .await?
             }
         }
     }
@@ -337,7 +349,9 @@ impl App {
         let depth = self.target_depth(&target.key, 0)?;
         let control = self.control(&target, settings, false)?;
         let file = target.file();
-        let history = tokio::task::spawn_blocking(move || History::open(file)).await??;
+        let initial_limit = control.settings.initial_context_bytes;
+        let history =
+            tokio::task::spawn_blocking(move || History::open(file, initial_limit)).await??;
         let _startup_lock = if automatic {
             let lock = self.store.lock_auto_follow()?;
             if self.store.reviewer_depth(&target.key)?.is_some()
@@ -411,7 +425,13 @@ impl App {
         let lease = self.lease(id)?;
         let definition = self.store.get(id)?.ok_or("unknown follower ID")?;
         let target = if session.is_some() {
-            self.target(registrations, session, provider).await?
+            self.target(
+                registrations,
+                session,
+                provider,
+                definition.settings.initial_context_bytes,
+            )
+            .await?
         } else {
             Self::current(registrations)?.ok_or_else(missing_registration)?;
             if provider
@@ -545,7 +565,7 @@ impl App {
         patch: Patch,
     ) -> Result<Control> {
         let changes_reviewer = patch.changes_reviewer();
-        let settings = definition.settings.clone().patched(patch)?;
+        let settings = definition.settings.clone().tool_patched(patch)?;
         if changes_reviewer
             || matches!(settings.reviewer, Reviewer::Auto)
                 && definition.target.key.provider != target.key.provider
@@ -595,7 +615,7 @@ impl App {
             document["leased_elsewhere"] = json!(leased_elsewhere);
             followers.push(document);
         }
-        Ok(json!({"followers": followers}))
+        Ok(json!({"followers": followers, "build": build_info()}))
     }
 
     fn owns(&self, current: Option<&SessionKey>, definition: &Definition) -> bool {
@@ -714,7 +734,7 @@ impl App {
                 FindingAction::Ack => record.set_status(Status::Acked, at),
                 FindingAction::Dismiss => record.set_status(Status::Dismissed, at),
                 FindingAction::Resolve => record.set_status(Status::Resolved, at),
-                FindingAction::Reopen => record.set_status(Status::New, at),
+                FindingAction::Reopen => record.reopen(at),
                 FindingAction::Note => {
                     let text = input
                         .text
@@ -991,15 +1011,57 @@ fn follower_document(definition: &Definition, worker: Option<&Live>) -> Value {
         "reviewer": definition.reviewer,
         "settings": definition.settings,
         "findings": finding_counts(definition),
+        "budget": worker.filter(|worker| worker.active()).map_or_else(
+            || crate::follower::Budget::empty(definition.settings.reviews_per_hour),
+            Live::budget,
+        ),
+        "build": build_info(),
     })
 }
 
 fn finding_counts(definition: &Definition) -> Value {
+    let mut counts = [0; 6];
+    for record in definition.findings.values() {
+        counts[match record.status() {
+            Status::New => 0,
+            Status::Delivered => 1,
+            Status::Acked => 2,
+            Status::Dismissed => 3,
+            Status::Resolved => 4,
+            Status::Disputed => 5,
+        }] += 1;
+    }
     json!({
         "total": definition.findings.len(),
-        "new": definition.unread_count(),
-        "open": definition.findings.values().filter(|record| record.open()).count(),
+        "new": counts[0], "delivered": counts[1], "acked": counts[2],
+        "dismissed": counts[3], "resolved": counts[4], "disputed": counts[5],
+        "open": definition.findings.len() - counts[3] - counts[4],
+        "unread": definition.unread_count(),
     })
+}
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn build_commit() -> &'static str {
+    option_env!("SEGUIMI_BUILD_COMMIT")
+        .or(option_env!("GITHUB_SHA"))
+        .filter(|commit| {
+            (7..=64).contains(&commit.len()) && commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+        .unwrap_or("unknown")
+}
+
+fn build_info() -> Value {
+    json!({"version": VERSION, "commit": build_commit()})
+}
+
+fn server_router() -> McpRouter {
+    McpRouter::new()
+        .server_info("seguimi", format!("{VERSION}+{}", build_commit()))
+        .server_description(format!(
+            "Resident session reviews. Build commit {}",
+            build_commit()
+        ))
 }
 
 fn missing_registration() -> crate::Error {
@@ -1031,7 +1093,11 @@ fn recovery_file(target: &Target) -> due_session::SessionFile {
         .unwrap_or(file)
 }
 
-fn explicit_target(id: &str, provider: Option<due_session::Provider>) -> Result<Target> {
+fn explicit_target(
+    id: &str,
+    provider: Option<due_session::Provider>,
+    initial_limit: usize,
+) -> Result<Target> {
     let roots = due_session::Roots::from_env();
     let file = match provider {
         Some(provider) => due_session::find_by_provider(&roots, provider, id)?,
@@ -1043,7 +1109,7 @@ fn explicit_target(id: &str, provider: Option<due_session::Provider>) -> Result<
     let cwd = match file.provider {
         due_session::Provider::Codex => due_session::session_cwd(&file)?.map(PathBuf::from),
         due_session::Provider::Claude => {
-            let (tail, _) = due_session::transcript_tail(&file, HISTORY_LIMIT)?;
+            let (tail, _) = due_session::transcript_tail(&file, initial_limit)?;
             tail.rsplit(|byte| *byte == b'\n').find_map(|line| {
                 let record: Value = serde_json::from_slice(line).ok()?;
                 Some(PathBuf::from(record.get("cwd")?.as_str()?))
@@ -1079,8 +1145,7 @@ fn response<T: Serialize>(result: Result<T>) -> tower_mcp::Result<CallToolResult
 }
 
 fn router(app: Arc<App>) -> McpRouter {
-    resources::templates(McpRouter::new(), &app)
-        .server_info("seguimi", env!("CARGO_PKG_VERSION"))
+    resources::templates(server_router(), &app)
         .resources_list_changed(false)
         .tools_list_changed(false)
         .mcp_logging(false)
@@ -1159,7 +1224,7 @@ pub async fn serve() -> Result<()> {
         eprintln!(
             "seguimi: server depth {depth} exceeds max_depth {max_depth}; serving an empty MCP session"
         );
-        let router = McpRouter::new().server_info("seguimi", env!("CARGO_PKG_VERSION"));
+        let router = server_router();
         let mut transport = StdioTransport::new(router)
             .protocol_support(ProtocolSupport::stable())
             .pipes(StdioPipes::Shared);

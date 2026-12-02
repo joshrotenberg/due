@@ -53,6 +53,10 @@ pub struct Settings {
     pub ephemeral: Option<bool>,
     pub idle_seconds: u32,
     pub capture_diff: bool,
+    pub initial_context_bytes: usize,
+    pub max_reopens: u32,
+    #[serde(skip_serializing_if = "ReviewerDefaults::is_empty")]
+    pub tool_reviewer: ReviewerDefaults,
 }
 
 #[derive(Debug, Deserialize)]
@@ -65,6 +69,7 @@ pub struct Config {
     #[serde(deserialize_with = "strict_settings")]
     pub defaults: Settings,
     profiles: BTreeMap<String, PathBuf>,
+    reviewers: ProviderDefaults,
 }
 
 impl Default for Config {
@@ -76,6 +81,7 @@ impl Default for Config {
             hooks: Hooks::default(),
             defaults: Settings::default(),
             profiles: BTreeMap::new(),
+            reviewers: ProviderDefaults::default(),
         }
     }
 }
@@ -92,6 +98,41 @@ impl Default for Hooks {
     }
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ProviderDefaults {
+    claude: ReviewerDefaults,
+    codex: ReviewerDefaults,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(default)]
+pub struct ReviewerDefaults {
+    model: Option<String>,
+    effort: Option<Effort>,
+    native_args: Option<Vec<String>>,
+    profile: Option<String>,
+    timeout_seconds: Option<u32>,
+}
+
+impl ReviewerDefaults {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewerSource {
+    #[default]
+    Legacy,
+    Arguments,
+    ProviderConfig,
+    Defaults,
+    Profile,
+    ProviderDefault,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Profile {
@@ -100,8 +141,7 @@ struct Profile {
     binary: Option<PathBuf>,
     model: Option<String>,
     effort: Option<Effort>,
-    #[serde(default)]
-    native_args: Vec<String>,
+    native_args: Option<Vec<String>>,
     ephemeral: Option<bool>,
     timeout: Option<String>,
 }
@@ -115,6 +155,10 @@ pub struct ReviewerPlan {
     pub binary: Option<PathBuf>,
     pub model: Option<String>,
     pub effort: Option<Effort>,
+    #[serde(default)]
+    pub model_source: ReviewerSource,
+    #[serde(default)]
+    pub effort_source: ReviewerSource,
     pub native_args: Vec<String>,
     pub ephemeral: bool,
 }
@@ -200,6 +244,8 @@ pub struct Patch {
     pub ephemeral: Option<Option<bool>>,
     pub idle_seconds: Option<u32>,
     pub capture_diff: Option<bool>,
+    pub initial_context_bytes: Option<usize>,
+    pub max_reopens: Option<u32>,
 }
 
 impl Patch {
@@ -246,6 +292,9 @@ impl Default for Settings {
             ephemeral: None,
             idle_seconds: 300,
             capture_diff: true,
+            initial_context_bytes: 65_536,
+            max_reopens: 2,
+            tool_reviewer: ReviewerDefaults::default(),
         }
     }
 }
@@ -279,16 +328,32 @@ impl Settings {
             ephemeral,
             idle_seconds,
             capture_diff,
+            initial_context_bytes,
+            max_reopens,
         );
         self.validate()?;
         Ok(self)
     }
 
+    pub fn tool_patched(mut self, mut patch: Patch) -> Result<Self> {
+        macro_rules! apply {
+            ($($field:ident),+) => {$(if let Some(value) = patch.$field.take() {
+                self.tool_reviewer.$field = value;
+            })+};
+        }
+        apply!(model, effort, native_args, profile, timeout_seconds);
+        self.patched(patch)
+    }
+
     fn validate(&self) -> Result<()> {
+        if self.initial_context_bytes > crate::follower::HISTORY_LIMIT {
+            return Err("initial_context_bytes must be at most 524288".into());
+        }
         if !(1..=20).contains(&self.notes_per_delivery)
-            || self
-                .timeout_seconds
-                .is_some_and(|seconds| !(1..=3600).contains(&seconds))
+            || [self.timeout_seconds, self.tool_reviewer.timeout_seconds]
+                .into_iter()
+                .flatten()
+                .any(|seconds| !(1..=3600).contains(&seconds))
             || self.idle_seconds == 0
             || self.reviews_per_hour > 3600
             || self.focus.len() > 4096
@@ -327,6 +392,9 @@ impl Config {
             unreachable!("settings serialize as an object");
         };
         for (key, value) in &mut settings {
+            if key == "tool_reviewer" {
+                continue;
+            }
             let variable = if key == "reviewer" {
                 "SEGUIMI_REVIEWER_PROVIDER".to_owned()
             } else {
@@ -354,79 +422,149 @@ impl Config {
         settings: &Settings,
         target: Provider,
     ) -> Result<(ReviewerPlan, Duration)> {
-        let profile = settings
-            .profile
-            .as_deref()
-            .map(|name| self.profile(name))
-            .transpose()?;
+        let arguments = &settings.tool_reviewer;
+        let explicit = match settings.reviewer {
+            Reviewer::Claude => Some(Provider::Claude),
+            Reviewer::Codex => Some(Provider::Codex),
+            Reviewer::Auto => None,
+        };
+        let profile_provider = if explicit.is_none() {
+            arguments
+                .profile
+                .as_ref()
+                .or(settings.profile.as_ref())
+                .map(|name| self.profile(name))
+                .transpose()?
+                .and_then(|profile| profile.provider)
+        } else {
+            None
+        };
+        if let Some(provider) = explicit.or(profile_provider) {
+            let selection = if explicit.is_some() {
+                ReviewerSelection::Explicit
+            } else {
+                ReviewerSelection::Profile
+            };
+            let plan = self.reviewer_plan(settings, provider, selection)?;
+            if explicit.is_none()
+                && !WorkerOptions::provider_available(provider, plan.0.binary.as_deref())
+            {
+                return Err(format!(
+                    "Reviewer executable for {provider} from the profile was not found."
+                )
+                .into());
+            }
+            return Ok(plan);
+        }
         let other = match target {
             Provider::Claude => Provider::Codex,
             Provider::Codex => Provider::Claude,
         };
-        let mut binary = settings
-            .binary
-            .clone()
-            .or_else(|| profile.as_ref()?.binary.clone());
-        let (provider, selection) = match (
-            settings.reviewer,
-            profile.as_ref().and_then(|profile| profile.provider),
-        ) {
-            (Reviewer::Claude, _) => (Provider::Claude, ReviewerSelection::Explicit),
-            (Reviewer::Codex, _) => (Provider::Codex, ReviewerSelection::Explicit),
-            (Reviewer::Auto, Some(provider)) => {
-                if !WorkerOptions::provider_available(provider, binary.as_deref()) {
-                    return Err(format!(
-                        "Reviewer executable for {provider} from the profile was not found."
-                    )
-                    .into());
-                }
-                (provider, ReviewerSelection::Profile)
+        for (provider, selection) in [
+            (other, ReviewerSelection::OtherProvider),
+            (target, ReviewerSelection::TargetProviderFallback),
+        ] {
+            let plan = self.reviewer_plan(settings, provider, selection)?;
+            if WorkerOptions::provider_available(provider, plan.0.binary.as_deref()) {
+                return Ok(plan);
             }
-            (Reviewer::Auto, None)
-                if WorkerOptions::provider_available(other, binary.as_deref()) =>
-            {
-                (other, ReviewerSelection::OtherProvider)
-            }
-            (Reviewer::Auto, None) if WorkerOptions::provider_available(target, None) => {
-                binary = None;
-                (target, ReviewerSelection::TargetProviderFallback)
-            }
-            (Reviewer::Auto, None) => {
-                return Err("No reviewer executable found for either claude or codex.".into());
-            }
-        };
-        let plan = ReviewerPlan {
-            provider,
-            selection,
-            binary,
-            profile: settings.profile.clone(),
-            model: settings
-                .model
-                .clone()
-                .or_else(|| profile.as_ref()?.model.clone()),
-            effort: settings.effort.or_else(|| profile.as_ref()?.effort),
-            native_args: settings
-                .native_args
-                .clone()
-                .or_else(|| profile.as_ref().map(|profile| profile.native_args.clone()))
-                .unwrap_or_default(),
-            ephemeral: settings
-                .ephemeral
-                .or_else(|| profile.as_ref()?.ephemeral)
-                .unwrap_or(false),
-        };
-        let timeout = match settings.timeout_seconds {
-            Some(seconds) => Duration::from_secs(u64::from(seconds)),
-            None => profile
-                .and_then(|profile| profile.timeout)
-                .map(|timeout| parse_timeout(&timeout))
-                .transpose()?
-                .unwrap_or(Duration::from_secs(120)),
-        };
-        if timeout > Duration::from_secs(3600) {
-            return Err("review timeout exceeds one hour".into());
         }
-        Ok((plan, timeout))
+        Err("No reviewer executable found for either claude or codex.".into())
+    }
+
+    fn reviewer_plan(
+        &self,
+        settings: &Settings,
+        provider: Provider,
+        selection: ReviewerSelection,
+    ) -> Result<(ReviewerPlan, Duration)> {
+        use ReviewerSource::{Defaults, ProviderConfig};
+        let arguments = &settings.tool_reviewer;
+        let table = match provider {
+            Provider::Claude => &self.reviewers.claude,
+            Provider::Codex => &self.reviewers.codex,
+        };
+        let (profile_name, profile_layer) = reviewer_value(
+            [
+                arguments.profile.clone(),
+                table.profile.clone(),
+                settings.profile.clone(),
+            ],
+            None,
+            Defaults,
+        );
+        let profile = profile_name
+            .as_deref()
+            .map(|name| self.profile(name))
+            .transpose()?;
+        let (model, model_source) = reviewer_value(
+            [
+                arguments.model.clone(),
+                table.model.clone(),
+                settings.model.clone(),
+            ],
+            profile.as_ref().and_then(|profile| profile.model.clone()),
+            profile_layer,
+        );
+        let (effort, effort_source) = reviewer_value(
+            [arguments.effort, table.effort, settings.effort],
+            profile.as_ref().and_then(|profile| profile.effort),
+            profile_layer,
+        );
+        let (native_args, _) = reviewer_value(
+            [
+                arguments.native_args.clone(),
+                table.native_args.clone(),
+                settings.native_args.clone(),
+            ],
+            profile
+                .as_ref()
+                .and_then(|profile| profile.native_args.clone()),
+            profile_layer,
+        );
+        let timeout_from_profile = profile
+            .as_ref()
+            .and_then(|profile| profile.timeout.as_deref())
+            .map(parse_timeout)
+            .transpose()?;
+        let (timeout, _) = reviewer_value(
+            [
+                arguments.timeout_seconds,
+                table.timeout_seconds,
+                settings.timeout_seconds,
+            ]
+            .map(|seconds| seconds.map(|seconds| Duration::from_secs(u64::from(seconds)))),
+            timeout_from_profile,
+            profile_layer,
+        );
+        let timeout = timeout.unwrap_or(Duration::from_secs(120));
+        if timeout.is_zero() || timeout > Duration::from_secs(3600) {
+            return Err("review timeout must be positive and at most one hour".into());
+        }
+        let profile_binary = profile.as_ref().and_then(|profile| profile.binary.clone());
+        let binary = if selection == ReviewerSelection::TargetProviderFallback {
+            profile_binary.filter(|_| profile_layer == ProviderConfig)
+        } else {
+            settings.binary.clone().or(profile_binary)
+        };
+        Ok((
+            ReviewerPlan {
+                provider,
+                selection,
+                binary,
+                profile: profile_name,
+                model,
+                effort,
+                model_source,
+                effort_source,
+                native_args: native_args.unwrap_or_default(),
+                ephemeral: settings
+                    .ephemeral
+                    .or_else(|| profile.as_ref()?.ephemeral)
+                    .unwrap_or(false),
+            },
+            timeout,
+        ))
     }
 
     fn profile(&self, name: &str) -> Result<Profile> {
@@ -457,6 +595,27 @@ impl Config {
         }
         Ok(profile)
     }
+}
+
+fn reviewer_value<T>(
+    values: [Option<T>; 3],
+    profile: Option<T>,
+    profile_layer: ReviewerSource,
+) -> (Option<T>, ReviewerSource) {
+    use ReviewerSource::{Arguments, Defaults, Profile, ProviderConfig, ProviderDefault};
+    let mut profile = profile;
+    for (value, layer) in values
+        .into_iter()
+        .zip([Arguments, ProviderConfig, Defaults])
+    {
+        if value.is_some() {
+            return (value, layer);
+        }
+        if layer == profile_layer && profile.is_some() {
+            return (profile.take(), Profile);
+        }
+    }
+    (None, ProviderDefault)
 }
 
 fn read_text(path: &Path) -> io::Result<String> {

@@ -11,7 +11,8 @@ macro_rules! follow_event_samples {
                 entrypoint: None,
             },
             Started { n: 1, at: Some(1_000), trigger: None },
-            Tool { name: "Read".into(), at: None, input: None },
+            Tool { name: "Read".into(), at: None, input: None, id: Some("call-1".into()) },
+            ToolResult { id: "call-1".into(), output: Some("Read.".into()) },
             Note { at: Some(2_000), text: "Reading.".into() },
             Ended {
                 n: 1,

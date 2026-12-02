@@ -58,6 +58,7 @@ pub enum Status {
     Acked,
     Dismissed,
     Resolved,
+    Disputed,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -145,6 +146,12 @@ pub struct Record {
     #[serde(skip_serializing_if = "Option::is_none")]
     status: Option<Status>,
     pub offered: bool,
+    #[serde(default)]
+    pub reopens: u32,
+    #[serde(default)]
+    disputed_notified: bool,
+    #[serde(default)]
+    recheck_suspended: bool,
     created_at: Option<u64>,
     updated_at: Option<u64>,
     review: Option<Attribution>,
@@ -164,6 +171,9 @@ impl Record {
             disposition: None,
             delivered: None,
             offered: false,
+            reopens: 0,
+            disputed_notified: false,
+            recheck_suspended: false,
             created_at: Some(review.completed_at),
             updated_at: Some(review.completed_at),
             range: Some(range),
@@ -184,17 +194,48 @@ impl Record {
     }
 
     pub fn set_status(&mut self, status: Status, at: u64) {
-        if self.status() == status {
+        let previous = self.status();
+        if previous == status {
             return;
         }
         self.status = Some(status);
         self.disposition = None;
         self.delivered = None;
         self.updated_at = Some(at);
-        self.pending_recheck = (status == Status::Resolved).then(Uuid::new_v4);
+        self.recheck_suspended |= previous == Status::Disputed || status == Status::Disputed;
+        self.pending_recheck =
+            (status == Status::Resolved && !self.recheck_suspended).then(Uuid::new_v4);
+        if status == Status::Disputed {
+            self.disputed_notified = false;
+        }
         if status == Status::New {
             self.offered = false;
         }
+    }
+
+    pub fn reopen(&mut self, at: u64) {
+        self.reopens = 0;
+        self.set_status(Status::New, at);
+        self.recheck_suspended = false;
+        self.updated_at = Some(at);
+    }
+
+    pub fn recheck_still_open(&mut self, limit: u32, at: u64) {
+        if limit > 0 && self.reopens >= limit {
+            self.set_status(Status::Disputed, at);
+        } else {
+            self.reopens = self.reopens.saturating_add(1);
+            self.set_status(Status::New, at);
+        }
+    }
+
+    pub fn pending_dispute(&self) -> bool {
+        self.status() == Status::Disputed && !self.disputed_notified
+    }
+
+    pub fn notify_dispute(&mut self, at: u64) {
+        self.disputed_notified = true;
+        self.updated_at = Some(at);
     }
 
     pub fn add_note(&mut self, text: String, at: u64) {
@@ -205,8 +246,8 @@ impl Record {
         self.updated_at = Some(at);
     }
 
-    pub fn open(&self) -> bool {
-        matches!(self.status(), Status::New | Status::Delivered)
+    pub fn created_at(&self) -> Option<u64> {
+        self.created_at
     }
 
     pub fn preserve_origin(&mut self, session: &SessionKey) {
@@ -227,7 +268,7 @@ impl Record {
             "severity": finding.severity, "title": finding.title, "detail": finding.detail,
             "evidence": finding.evidence, "fingerprint": finding.fingerprint, "status": self.status(),
             "created_at": self.created_at, "updated_at": self.updated_at, "review": self.review,
-            "range": self.range, "notes": self.notes,
+            "range": self.range, "notes": self.notes, "reopens": self.reopens,
         })
     }
 
@@ -240,11 +281,18 @@ impl Record {
             .chars()
             .take(200)
             .collect();
-        format!(
+        let mut line = format!(
             "[seguimi] reviewer finding, verify before acting. {}: {title} ({})",
             self.finding.severity.label(),
             id.uri()
-        )
+        );
+        if self.status() == Status::Disputed {
+            line.push_str(&format!(
+                " reopened {} times, ask the user before another fix",
+                self.reopens
+            ));
+        }
+        line
     }
 }
 

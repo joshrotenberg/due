@@ -125,6 +125,7 @@ fn known_event(event: &Event) -> bool {
         Event::Prompt { .. }
             | Event::Started { .. }
             | Event::Tool { .. }
+            | Event::ToolResult { .. }
             | Event::Note { .. }
             | Event::Ended { .. }
             | Event::Interrupted { .. }
@@ -170,7 +171,7 @@ pub(crate) fn line(event: &Event, offset: i64, now: Option<SystemTime>) -> Optio
                 hms(*at, offset)
             )
         }
-        Event::Note { .. } => return None,
+        Event::Note { .. } | Event::ToolResult { .. } => return None,
         _ => UNKNOWN_EVENT_LINE.to_owned(),
     })
 }
@@ -209,7 +210,7 @@ fn object(event: &Event) -> Option<Value> {
             // An end with no answer has an empty one here.
             "text": text.as_deref().unwrap_or(""),
         }),
-        Event::Note { .. } => return None,
+        Event::Note { .. } | Event::ToolResult { .. } => return None,
         _ => unknown_event_object(),
     })
 }
@@ -425,6 +426,7 @@ mod tests {
         };
         assert_eq!(shown(&started, None), "[00:36:26 turn 3 started]");
         let tool = Event::Tool {
+            id: None,
             name: "Bash".to_owned(),
             at: None,
             input: None,
@@ -471,7 +473,7 @@ mod tests {
             assert!(known_event(&event), "{event:?}");
             let text = line(&event, 0, None);
             let json = object(&event);
-            if matches!(event, Event::Note { .. }) {
+            if matches!(event, Event::Note { .. } | Event::ToolResult { .. }) {
                 assert_eq!(text, None);
                 assert_eq!(json, None);
             } else {

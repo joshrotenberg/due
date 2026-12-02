@@ -537,6 +537,7 @@ struct Peer {
     reader: Option<JoinHandle<()>>,
     next_id: u64,
     notifications: Vec<Value>,
+    server_info: Value,
 }
 
 impl Peer {
@@ -564,6 +565,7 @@ impl Peer {
             reader: Some(reader),
             next_id: 1,
             notifications: Vec::new(),
+            server_info: Value::Null,
         };
         let result = peer.call(
             "initialize",
@@ -574,6 +576,7 @@ impl Peer {
             }),
         );
         assert_eq!(result["serverInfo"]["name"], "seguimi");
+        peer.server_info = result["serverInfo"].clone();
         if active {
             assert_eq!(result["capabilities"]["resources"]["subscribe"], true);
         } else {
@@ -592,6 +595,15 @@ impl Peer {
         self.next_id += 1;
         self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}));
         id
+    }
+
+    fn without_params(&mut self, method: &str) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(json!({"jsonrpc":"2.0","id":id,"method":method}));
+        let reply = self.receive(id);
+        assert!(reply["error"].is_null(), "{reply}");
+        reply["result"].clone()
     }
 
     fn call_raw(&mut self, method: &str, params: Value) -> Value {
@@ -1021,7 +1033,11 @@ fn reviewer_sessions_are_excluded_from_implicit_selection_for_both_providers() {
             third.call("resources/list", json!({}))["resources"]
                 .as_array()
                 .unwrap()
-                .is_empty()
+                .iter()
+                .all(|entry| entry["uri"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("seguimi://followers/"))
         );
         let implicit = third.tool_reply("follow", json!({}));
         assert_eq!(implicit["isError"], true);
@@ -2243,7 +2259,7 @@ fn stdio_follow_suggests_inactive_followers_in_the_same_workspace() {
         json!([{
             "id": ID,
             "owner": {"session":{"provider":"claude","id":ID}},
-            "findings": {"total":2,"new":2,"open":2}
+            "findings": {"total":2,"new":2,"open":2,"unread":2,"delivered":0,"acked":0,"dismissed":0,"resolved":0,"disputed":0}
         }])
     );
     fixture.assert_no_provider();
@@ -2533,7 +2549,28 @@ fn tool_and_interval_triggers_share_the_hourly_budget() {
     append(&path, &[tool]);
     let rejected = peer.tool_reply("review_now", json!({"id":id}));
     assert_eq!(rejected["isError"], true);
+    let budget = peer.follower(&id)["budget"].clone();
+    assert_eq!(budget["limit"], 2);
+    assert_eq!(budget["used"], 2);
+    let next = budget["next_available_at"].as_u64().unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    assert!((now + 3_550_000..=now + 3_600_000).contains(&next));
+    assert_eq!(
+        peer.resource(&format!("seguimi://followers/{id}"))["budget"],
+        budget
+    );
     assert!(rejected.to_string().contains("budget is exhausted"));
+    assert!(rejected.to_string().contains(&next.to_string()));
+    peer.tool("configure", json!({"id":id,"reviews_per_hour":1}));
+    assert!(
+        peer.follower(&id)["budget"]["next_available_at"]
+            .as_u64()
+            .unwrap()
+            > next
+    );
     peer.tool("configure", json!({"id":id,"reviews_per_hour":3}));
     assert_eq!(
         peer.wait_reviews(&id, 3)["last_review"]["reason"],
@@ -2575,6 +2612,321 @@ fn stdio_eof_interrupts_an_active_review_and_releases_its_worker() {
     assert!(peer.close().unwrap().success());
     assert_eq!(requests(&fixture.provider_log("codex"), "turn/start"), 1);
     fixture.assert_stopped("codex");
+}
+
+#[test]
+fn resource_list_without_params_includes_inactive_followers_and_bounded_live_findings() {
+    let fixture = Fixture::new();
+    fixture.seed_follower(ID, "quiet", 65);
+    fixture.seed_follower(OTHER, "quiet", 1);
+    fixture.edit_state(ID, |state| {
+        state["owner"] = json!({"session":{"provider":"claude","id":ID}});
+        for (index, record) in state["findings"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .enumerate()
+        {
+            record["status"] = json!(
+                ["delivered", "dismissed", "resolved", "disputed"]
+                    .get(index)
+                    .unwrap_or(&"acked")
+            );
+        }
+    });
+    assert!(fixture.hook("claude", "SessionStart").is_none());
+    let mut peer = Peer::start(&fixture, |_| {});
+    wait_until(|| peer.follower(ID)["active"] == true);
+    let resources = peer.without_params("resources/list")["resources"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let uris: Vec<_> = resources
+        .iter()
+        .map(|entry| entry["uri"].as_str().unwrap())
+        .collect();
+    assert_eq!(uris.len(), 54);
+    for id in [ID, OTHER] {
+        assert!(uris.contains(&format!("seguimi://followers/{id}").as_str()));
+        assert!(uris.contains(&format!("seguimi://followers/{id}/findings").as_str()));
+    }
+    let findings: Vec<_> = uris
+        .into_iter()
+        .filter(|uri| uri.starts_with("seguimi://findings/"))
+        .collect();
+    assert_eq!(
+        findings,
+        (16..=65)
+            .rev()
+            .map(|index| format!("seguimi://findings/{ID}-{index}"))
+            .collect::<Vec<_>>()
+    );
+
+    let expected = json!({"total":65,"new":0,"delivered":1,"acked":61,"dismissed":1,"resolved":1,"disputed":1,"open":63,"unread":65});
+    let follower = peer.follower(ID);
+    let resource = peer.resource(&format!("seguimi://followers/{ID}"));
+    assert_eq!(follower["findings"], expected);
+    assert_eq!(resource["findings"], expected);
+    peer.tool("updates", json!({"id":ID,"limit":100}));
+    assert_eq!(peer.follower(ID)["findings"]["unread"], 0);
+    assert_eq!(peer.follower(ID)["findings"]["new"], 0);
+
+    let build = peer.tool("followers", json!({}))["build"].clone();
+    let version = build["version"].as_str().unwrap();
+    let commit = build["commit"].as_str().unwrap();
+    let expected_commit = option_env!("SEGUIMI_BUILD_COMMIT")
+        .or(option_env!("GITHUB_SHA"))
+        .filter(|commit| {
+            (7..=64).contains(&commit.len()) && commit.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+        .unwrap_or("unknown");
+    assert_eq!(version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(commit, expected_commit);
+    assert_eq!(resource["build"], build);
+    assert_eq!(follower["build"], build);
+    assert_eq!(peer.server_info["version"], format!("{version}+{commit}"));
+    assert!(
+        peer.server_info["description"]
+            .as_str()
+            .unwrap()
+            .contains(commit)
+    );
+    let inactive_budget = peer.resource(&format!("seguimi://followers/{OTHER}"))["budget"].clone();
+    assert_eq!(
+        inactive_budget,
+        json!({"limit":6,"used":0,"next_available_at":null})
+    );
+    assert!(peer.close().unwrap().success());
+    fixture.assert_no_provider();
+}
+
+#[test]
+fn reviewer_defaults_resolve_for_each_provider_with_provenance_and_argument_overrides() {
+    let fixture = Fixture::new();
+    fixture.transcript("codex");
+    fixture.transcript("claude");
+    fs::write(
+        fixture.root().join("seguimi.toml"),
+        r#"
+[defaults]
+model = "common-model"
+effort = "high"
+timeout_seconds = 111
+[reviewers.claude]
+model = "claude-model"
+effort = "low"
+native_args = ["--strict-mcp-config"]
+timeout_seconds = 50
+[reviewers.codex]
+profile = "codex-review"
+[profiles]
+codex-review = "reviewer.json"
+"#,
+    )
+    .unwrap();
+    fs::write(fixture.root().join("reviewer.json"), r#"{"schema_version":1,"provider":"codex","effort":"medium","timeout":"75s","native_args":["-c","approval_policy=\"never\""]}"#).unwrap();
+    let mut peer = Peer::start(&fixture, |_| {});
+    let claude_id = peer.follow(json!({"session":ID,"provider":"codex","capture_diff":false}));
+    let claude = peer.follower(&claude_id)["reviewer"].clone();
+    assert_eq!(claude["provider"], "claude");
+    assert_eq!(claude["model"], "claude-model");
+    assert_eq!(claude["model_source"], "provider_config");
+    assert_eq!(claude["effort"], "low");
+    assert_eq!(claude["effort_source"], "provider_config");
+    assert_eq!(claude["native_args"], json!(["--strict-mcp-config"]));
+    assert_eq!(fixture.state(&claude_id)["reviewer_timeout"]["secs"], 50);
+
+    let codex_id =
+        peer.follow(json!({"session":ID,"provider":"claude","capture_diff":false,"effort":"low"}));
+    let codex = peer.follower(&codex_id)["reviewer"].clone();
+    assert_eq!(codex["provider"], "codex");
+    assert_eq!(codex["model"], "common-model");
+    assert_eq!(codex["model_source"], "defaults");
+    assert_eq!(codex["effort"], "low");
+    assert_eq!(codex["effort_source"], "arguments");
+    assert_eq!(codex["profile"], "codex-review");
+    assert_eq!(
+        codex["native_args"],
+        json!(["-c", "approval_policy=\"never\""])
+    );
+    assert_eq!(fixture.state(&codex_id)["reviewer_timeout"]["secs"], 75);
+
+    let configured = peer.tool(
+        "configure",
+        json!({"id":codex_id,"model":"custom-model","effort":null,"timeout_seconds":10}),
+    );
+    assert_eq!(configured["reviewer"]["model"], "custom-model");
+    assert_eq!(configured["reviewer"]["model_source"], "arguments");
+    assert_eq!(configured["reviewer"]["effort"], "medium");
+    assert_eq!(configured["reviewer"]["effort_source"], "profile");
+    assert_eq!(fixture.state(&codex_id)["reviewer_timeout"]["secs"], 10);
+    assert!(peer.close().unwrap().success());
+    fixture.assert_no_provider();
+}
+
+#[test]
+fn first_manual_review_uses_a_bounded_tail_starting_at_the_latest_turn() {
+    let fixture = Fixture::new();
+    let path = fixture.transcript("claude");
+    append_claude_turn(&fixture, &path, "Distant ask", &"x".repeat(75_000));
+    append_claude_turn(&fixture, &path, "Older nearby ask", "Older nearby answer");
+    let boundary = path.metadata().unwrap().len();
+    append_claude_turn(&fixture, &path, "Current ask", "Newest answer");
+    assert!(fixture.hook("claude", "SessionStart").is_none());
+    let mut peer = Peer::start(&fixture, |_| {});
+    let id = peer.follow(
+        json!({"session":ID,"provider":"claude","capture_diff":false,"initial_context_bytes":512}),
+    );
+    assert_eq!(peer.follower(&id)["settings"]["initial_context_bytes"], 512);
+    peer.tool("review_now", json!({"id":id}));
+    peer.wait_reviews(&id, 1);
+    let turn = last_native_frame(&fixture, "turn/start");
+    let prompt = turn["params"]["input"][0]["text"].as_str().unwrap();
+    assert!(prompt.contains("Current ask"));
+    assert!(prompt.contains("Newest answer"));
+    assert!(!prompt.contains("Older nearby"));
+    assert!(!prompt.contains("Distant ask"));
+    let finding = peer.tool("finding", json!({"id":format!("{id}-1"),"action":"get"}));
+    assert_eq!(finding["range"]["start_byte"], boundary);
+    assert!(path.metadata().unwrap().len() - boundary <= 512);
+    assert!(peer.close().unwrap().success());
+    fixture.assert_stopped("codex");
+
+    append_claude_turn(
+        &fixture,
+        &path,
+        "Early catch-up ask",
+        "Early catch-up marker",
+    );
+    append_claude_turn(
+        &fixture,
+        &path,
+        "Latest catch-up ask",
+        &"later activity ".repeat(80),
+    );
+    new_finding_reply(&fixture);
+    let mut restarted = Peer::start(&fixture, |_| {});
+    restarted.wait_reviews(&id, 2);
+    let turn = last_native_frame(&fixture, "turn/start");
+    let prompt = turn["params"]["input"][0]["text"].as_str().unwrap();
+    assert!(prompt.contains("Early catch-up marker"));
+    assert!(prompt.contains("Latest catch-up ask"));
+    assert!(restarted.close().unwrap().success());
+    fixture.assert_stopped("codex");
+}
+
+#[test]
+fn pending_tool_calls_are_distinguished_from_results_on_each_provider() {
+    for target in ["claude", "codex"] {
+        let fixture = Fixture::new();
+        let path = fixture.transcript(target);
+        let mut peer = Peer::start(&fixture, |_| {});
+        let id = peer.follow(json!({
+            "session":ID,"provider":target,"reviewer":"codex","capture_diff":false,
+            "turn_end":false,"tool_calls":1,"interval_seconds":0,
+        }));
+        let (call, result) = if target == "claude" {
+            (
+                json!({"type":"assistant","message":{"stop_reason":"tool_use","content":[{"type":"tool_use","name":"FixtureTest","id":"call-1","input":{"operation":"unit-test"}}]}}),
+                json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call-1","content":"tests passed"}]}}),
+            )
+        } else {
+            (
+                json!({"type":"response_item","payload":{"type":"function_call","name":"FixtureTest","call_id":"call-1","arguments":"{\"operation\":\"unit-test\"}"}}),
+                json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"call-1","output":"tests passed"}}),
+            )
+        };
+        append(&path, &[call]);
+        assert_eq!(
+            peer.wait_reviews(&id, 1)["last_review"]["reason"],
+            "tool_calls"
+        );
+        let turn = last_native_frame(&fixture, "turn/start");
+        let prompt = turn["params"]["input"][0]["text"].as_str().unwrap();
+        assert!(prompt.contains(
+            "Do not judge the outcome of a tool call whose result is not in the activity."
+        ));
+        assert!(
+            prompt
+                .lines()
+                .any(|line| line.starts_with("Tool FixtureTest:")
+                    && line.ends_with("(still running)")),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("tests passed"));
+
+        append(&path, &[result]);
+        peer.tool("review_now", json!({"id":id}));
+        peer.wait_reviews(&id, 2);
+        let turn = last_native_frame(&fixture, "turn/start");
+        let prompt = turn["params"]["input"][0]["text"].as_str().unwrap();
+        assert!(
+            prompt.contains("Tool result for FixtureTest: tests passed"),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("(still running)"));
+        assert!(peer.close().unwrap().success());
+        fixture.assert_stopped("codex");
+    }
+}
+
+#[test]
+fn repeated_rechecks_dispute_a_finding_and_send_only_one_push_or_offer() {
+    for delivery in ["push", "offer"] {
+        let fixture = Fixture::new();
+        let (mut peer, id, path) = start_reviewed_follower(&fixture, false);
+        peer.tool(
+            "configure",
+            json!({"id":id,"delivery":delivery,"min_severity":"critical"}),
+        );
+        let finding = format!("{id}-1");
+        fixture.fixture_reply(
+            &json!({"findings":[],"rechecks":[{"id":finding,"verdict":"still_open"}]}).to_string(),
+        );
+        for (cycle, expected) in [(1, "new"), (2, "new"), (3, "disputed")] {
+            peer.tool("finding", json!({"id":finding,"action":"resolve"}));
+            peer.tool("review_now", json!({"id":id}));
+            wait_until(|| {
+                peer.tool("finding", json!({"id":finding,"action":"get"}))["status"] == expected
+            });
+            assert_eq!(
+                peer.tool("finding", json!({"id":finding,"action":"get"}))["reopens"],
+                cycle.min(2)
+            );
+        }
+        assert_eq!(peer.follower(&id)["findings"]["disputed"], 1);
+        assert_eq!(
+            peer.resource(&format!("seguimi://followers/{id}/findings"))["findings"][0]["status"],
+            "disputed"
+        );
+        // Read the page before delivery so the test also exercises the offer cursor.
+        let updates = peer.tool("updates", json!({"id":id}));
+        assert_eq!(updates["updates"][0]["finding"]["status"], "disputed");
+        assert!(fixture.hook("claude", "Stop").is_none());
+        let pushed = fixture.hook("claude", "PostToolUse").unwrap();
+        assert!(
+            added_context(&pushed).contains("reopened 2 times, ask the user before another fix")
+        );
+        assert!(added_context(&pushed).contains(&format!("seguimi://findings/{finding}")));
+        assert!(fixture.hook("claude", "UserPromptSubmit").is_none());
+        assert_eq!(
+            peer.tool("finding", json!({"id":finding,"action":"resolve"}))["status"],
+            "resolved"
+        );
+        assert!(fixture.state(&id)["findings"]["0"]["pending_recheck"].is_null());
+
+        fixture.fixture_reply("[]");
+        append_claude_turn(&fixture, &path, "Unrelated turn", "Clean");
+        wait_until(|| requests(&fixture.provider_log("codex"), "turn/start") == 5);
+        let turn = last_native_frame(&fixture, "turn/start");
+        let prompt = turn["params"]["input"][0]["text"].as_str().unwrap();
+        assert!(!prompt.contains("Resolved findings to recheck"));
+        let reopened = peer.tool("finding", json!({"id":finding,"action":"reopen"}));
+        assert_eq!(reopened["status"], "new");
+        assert_eq!(reopened["reopens"], 0);
+        assert!(peer.close().unwrap().success());
+        fixture.assert_stopped("codex");
+    }
 }
 
 #[test]
@@ -2642,7 +2994,10 @@ fn stdio_resources_status_actions_and_review_recheck() {
         .map(|resource| resource["uri"].as_str().unwrap())
         .collect();
     uris.sort_unstable();
-    assert_eq!(uris, [follower_uri.as_str(), index_uri.as_str()]);
+    assert_eq!(
+        uris,
+        [uri.as_str(), follower_uri.as_str(), index_uri.as_str()]
+    );
     assert_eq!(
         peer.resource(&index_uri)["findings"],
         json!([{

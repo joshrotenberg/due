@@ -111,13 +111,24 @@ tracks live verification.
 
 ## MCP resources
 
-Use `resources/list` to discover live followers and their findings indexes.
+Use `resources/list` to discover every readable follower and its findings
+index, plus up to 50 of the newest findings from live followers.
 The three resource templates and `finding get` can read any stored
 follower, including inactive or foreign-owned followers. Mutating tools
 require a live local follower and point to `adopt` if it is unavailable.
 Tool and resource timestamps use Unix milliseconds, including
 `last_review.started_at` and `completed_at`.
 `resources/templates/list` describes the available URI patterns.
+Both `followers` and the follower resource show counts by status. `open`
+excludes dismissed and resolved items. `unread` counts findings after the
+read cursor. The `budget` object shows the hourly `limit`, reviews `used` and
+`next_available_at` in Unix milliseconds. A refused review reports when one
+becomes available.
+
+Both also report a build version and commit. MCP initialization includes
+the commit in the server version metadata and description. To stamp a
+local build, supply `SEGUIMI_BUILD_COMMIT` when running Cargo. CI can use
+`GITHUB_SHA`. An unstamped build reports `unknown`.
 
 | Resource URI | JSON document |
 | --- | --- |
@@ -153,6 +164,13 @@ still-open result returns it to `new`, appends a recheck note and adds an
 entry at the end of `updates`. A missing verdict leaves the recheck pending for the next review with fresh input.
 Use `review_now` to request the check outside the automatic schedule.
 
+After two recheck-driven reopens by default, another still-open verdict
+sets `disputed`. Push or offer delivers it once with the reopen count and
+asks the host to consult the user before another fix. A dispute bypasses
+minimum delivery severity and never blocks Stop. Resolving it schedules
+no recheck. Manually reopening it resets the count and allows rechecks
+again. Set `max_reopens = 0` to disable disputes.
+
 ## Configuration
 
 Put TOML in `$XDG_CONFIG_HOME/seguimi/config.toml` (defaulting to
@@ -178,16 +196,25 @@ min_severity = "low"
 block_severity = "high"
 notes_per_delivery = 3
 capture_diff = true
+initial_context_bytes = 65536
+max_reopens = 2
 
 # Optional reviewer settings
 # profile = "correctness"
-# model = "native-model-name"
 # binary = "reviewer-cli"
 # effort = "medium"
 # native_args = ["-c", "approval_policy=\"never\""]
 # focus = "Error handling and regressions"
 # timeout_seconds = 120
 # ephemeral = true  # Opt out of native reviewer history
+
+# [reviewers.claude]
+# model = "claude-model-name"
+# effort = "low"
+
+# [reviewers.codex]
+# model = "codex-model-name"
+# effort = "medium"
 
 # [profiles]
 # correctness = "reviewer.json"
@@ -205,6 +232,12 @@ capture_diff = true
   Due resolves the executable, and `followers` and the review record show
   the choice and its reason.
   `effort` accepts `low`, `medium` or `high`.
+- Model, effort, native arguments, profile and timeout use tool arguments
+  first, then the resolved provider's table, then `[defaults]`. A selected
+  profile fills gaps at its own level. Use `[reviewers.claude]` and
+  `[reviewers.codex]` for model names. A `[defaults]` model applies to both
+  providers as a fallback. The follower reports the resolved model and
+  effort with `model_source` and `effort_source`.
 - `profile` selects a name in `[profiles]`. Paths are relative to the
   configuration file. Use a Due version-1 JSON request file with
   `schema_version` and optional `provider`, `binary`, `model`, `effort`, `native_args`,
@@ -258,8 +291,12 @@ adoption and set `max_depth` high enough for the reported depth.
 
 ## Review input and local state
 
-Each review sends the latest user ask, bounded assistant text and tool
-arguments, the focus, and a bounded working-tree snapshot when it changes.
+Each review sends the latest user ask, bounded assistant text, tool calls
+and available results, the focus, and a bounded working-tree snapshot
+when it changes. Calls without a result in the activity are marked still
+running. A new follower starts at the latest turn boundary available in
+its `initial_context_bytes` tail, which defaults to 65,536 bytes. Restart
+catch-up uses a separate 512 KiB limit.
 Seguimi strips `[seguimi]` hook lines and Stop reasons from the activity and
 applies Due's redaction rules before sending it. The snapshot includes
 the tracked diff against HEAD, untracked paths, and the contents of small

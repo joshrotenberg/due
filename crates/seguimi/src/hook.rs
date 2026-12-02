@@ -200,6 +200,17 @@ fn deliver(store: &Store, key: &SessionKey, event: &str) -> Result<Option<Value>
     }))
 }
 
+fn append_note(notes: &mut String, note: &str, limit: usize) -> bool {
+    if notes.len() + usize::from(!notes.is_empty()) + note.len() > limit {
+        return false;
+    }
+    if !notes.is_empty() {
+        notes.push('\n');
+    }
+    notes.push_str(note);
+    true
+}
+
 fn note_for(definition: &mut Definition, key: &SessionKey, limit: usize) -> Option<String> {
     let settings = &definition.settings;
     let follower = definition.id;
@@ -211,30 +222,47 @@ fn note_for(definition: &mut Definition, key: &SessionKey, limit: usize) -> Opti
                 .findings
                 .iter_mut()
                 .filter(|(_, record)| {
-                    record.status() == Status::New
-                        && record.is_from_current_target(key)
-                        && record.finding.severity >= settings.min_severity
+                    record.is_from_current_target(key)
+                        && (record.pending_dispute()
+                            || record.status() == Status::New
+                                && record.finding.severity >= settings.min_severity)
                 })
                 .take(settings.notes_per_delivery)
             {
                 let note = record.push_line(Id { follower, index });
-                if notes.len() + usize::from(!notes.is_empty()) + note.len() > limit {
+                if !append_note(&mut notes, &note, limit) {
                     break;
                 }
-                if !notes.is_empty() {
-                    notes.push('\n');
+                if record.pending_dispute() {
+                    record.notify_dispute(at);
+                } else {
+                    record.set_status(Status::Delivered, at);
                 }
-                notes.push_str(&note);
-                record.set_status(Status::Delivered, at);
             }
             (!notes.is_empty()).then_some(notes)
         }
         Delivery::Offer if limit >= 128 => {
+            let at = crate::state::now_ms();
+            let mut notes = String::new();
+            for (&index, record) in definition
+                .findings
+                .iter_mut()
+                .filter(|(_, record)| {
+                    record.pending_dispute() && record.is_from_current_target(key)
+                })
+                .take(settings.notes_per_delivery)
+            {
+                let note = record.push_line(Id { follower, index });
+                if !append_note(&mut notes, &note, limit) {
+                    break;
+                }
+                record.notify_dispute(at);
+            }
             let unread: std::collections::HashSet<_> = definition
                 .updates_after(definition.cursor)
                 .map(|(_, index)| index)
                 .collect();
-            let count = definition
+            let candidates = definition
                 .findings
                 .iter_mut()
                 .filter(|(index, record)| {
@@ -244,11 +272,20 @@ fn note_for(definition: &mut Definition, key: &SessionKey, limit: usize) -> Opti
                         && !record.offered
                         && record.finding.severity >= settings.min_severity
                 })
-                .map(|(_, record)| record.offered = true)
-                .count();
-            (count > 0).then(|| format!(
-                "[seguimi] {count} new finding(s). Call updates with follower ID {follower} to read them."
-            ))
+                .map(|(_, record)| record)
+                .collect::<Vec<_>>();
+            if !candidates.is_empty() {
+                let count = candidates.len();
+                let note = format!(
+                    "[seguimi] {count} new finding(s). Call updates with follower ID {follower} to read them."
+                );
+                if append_note(&mut notes, &note, limit) {
+                    for record in candidates {
+                        record.offered = true;
+                    }
+                }
+            }
+            (!notes.is_empty()).then_some(notes)
         }
         _ => None,
     }

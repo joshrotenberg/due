@@ -58,6 +58,15 @@ pub enum Event {
         at: Option<i64>,
         /// Arguments recorded for the call.
         input: Option<String>,
+        /// Native call ID for pairing the call with its result.
+        id: Option<String>,
+    },
+    /// A native tool call returned a result.
+    ToolResult {
+        /// Native call ID.
+        id: String,
+        /// Result text or JSON when the transcript carries it.
+        output: Option<String>,
     },
     /// Text the model wrote between tool calls, before its answer.
     Note {
@@ -512,6 +521,16 @@ impl Steps {
         self.started_offset
     }
 
+    pub(crate) fn context_offset(&self) -> Option<u64> {
+        if self.open.is_none()
+            && let Some(pending) = &self.pending
+            && !pending.followed
+        {
+            return pending.offset;
+        }
+        self.started_offset
+    }
+
     fn claude(&mut self, record: &Value, events: &mut Vec<Event>) {
         if truthy(record.get("isSidechain")) {
             return;
@@ -568,6 +587,7 @@ impl Steps {
                             Some("tool_use") => events.push(Event::Tool {
                                 name: text(block.get("name")).unwrap_or_default().to_owned(),
                                 at,
+                                id: text(block.get("id")).map(str::to_owned),
                                 input: block
                                     .get("input")
                                     .filter(|input| !input.is_null())
@@ -607,6 +627,17 @@ impl Steps {
                 let said = match content {
                     Some(Value::String(said)) => Some(said.clone()),
                     Some(Value::Array(blocks)) => {
+                        if self.details {
+                            events.extend(blocks.iter().filter_map(|block| {
+                                if text(block.get("type")) != Some("tool_result") {
+                                    return None;
+                                }
+                                Some(Event::ToolResult {
+                                    id: text(block.get("tool_use_id"))?.to_owned(),
+                                    output: tool_value(block.get("content")),
+                                })
+                            }));
+                        }
                         let texts: Vec<&str> = blocks
                             .iter()
                             .filter(|block| text(block.get("type")) == Some("text"))
@@ -783,11 +814,32 @@ impl Steps {
                 events.push(Event::Tool {
                     name: text(field("name")).unwrap_or(call).to_owned(),
                     at,
+                    id: text(field("call_id"))
+                        .or_else(|| text(field("id")))
+                        .map(str::to_owned),
                     input,
                 });
             }
+            (Some("response_item"), Some("function_call_output" | "custom_tool_call_output"))
+                if self.details =>
+            {
+                if let Some(id) = text(field("call_id")) {
+                    events.push(Event::ToolResult {
+                        id: id.to_owned(),
+                        output: tool_value(field("output")),
+                    });
+                }
+            }
             _ => {}
         }
+    }
+}
+
+fn tool_value(value: Option<&Value>) -> Option<String> {
+    match value? {
+        Value::Null => None,
+        Value::String(text) => Some(text.clone()),
+        other => Some(other.to_string()),
     }
 }
 
@@ -842,6 +894,7 @@ mod tests {
                 },
                 Event::Started { n, .. } => format!("start {n}"),
                 Event::Tool { name, .. } => format!("tool {name}"),
+                Event::ToolResult { id, .. } => format!("tool result {id}"),
                 Event::Note { text, .. } => format!("note {text}"),
                 Event::Ended {
                     n, reason, text, ..

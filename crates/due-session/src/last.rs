@@ -364,7 +364,9 @@ impl Fold {
                 self.pending.clear();
                 self.open = Some(turn);
             }
-            Event::Tool { name, at, input } => {
+            Event::Tool {
+                name, at, input, ..
+            } => {
                 if self.details
                     && let Some(turn) = &mut self.open
                 {
@@ -372,6 +374,7 @@ impl Fold {
                     turn.item(Kind::Tool, at, input, Some(name));
                 }
             }
+            Event::ToolResult { .. } => {}
             Event::Note { at, text } => {
                 if self.details
                     && let Some(turn) = &mut self.open

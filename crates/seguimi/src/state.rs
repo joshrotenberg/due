@@ -400,6 +400,7 @@ impl Definition {
     pub fn pending_rechecks(&self) -> Vec<PendingRecheck> {
         self.findings
             .iter()
+            .filter(|(_, record)| record.status() == Status::Resolved)
             .filter_map(|(&index, record)| {
                 Some(PendingRecheck {
                     id: self.finding_id(index).to_string(),
@@ -433,7 +434,7 @@ impl Definition {
             }
             record.pending_recheck = None;
             if matches!(result.verdict, Verdict::StillOpen) {
-                record.set_status(Status::New, review.completed_at);
+                record.recheck_still_open(self.settings.max_reopens, review.completed_at);
                 let detail = result
                     .detail
                     .as_deref()
@@ -1178,6 +1179,27 @@ mod tests {
         start_byte: 0,
         end_byte: 10,
     };
+
+    #[test]
+    fn zero_reopen_limit_keeps_reopening_and_manual_reopen_reenables_rechecks() {
+        let mut record = Record::new(finding("repeat"), &attribution(), RANGE);
+        for at in 1..5 {
+            record.set_status(Status::Resolved, at);
+            record.recheck_still_open(0, at);
+            assert_eq!(record.status(), Status::New);
+        }
+        assert_eq!(record.reopens, 4);
+        record.set_status(Status::Resolved, 5);
+        record.recheck_still_open(2, 5);
+        assert_eq!(record.status(), Status::Disputed);
+        record.set_status(Status::Acked, 6);
+        record.set_status(Status::Resolved, 7);
+        assert!(record.pending_recheck.is_none());
+        record.reopen(8);
+        assert_eq!(record.reopens, 0);
+        record.set_status(Status::Resolved, 9);
+        assert!(record.pending_recheck.is_some());
+    }
 
     #[test]
     fn dedupes_current_and_previous_findings_by_fingerprint() {
