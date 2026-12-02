@@ -271,6 +271,16 @@ esac
         });
     }
 
+    fn hold_lease(&self, id: &str) -> fs::File {
+        let path = self
+            .root()
+            .join(format!("state/followers/leases/{id}.lock"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let file = fs::File::create(path).unwrap();
+        file.lock().unwrap();
+        file
+    }
+
     fn registered(&self) -> Vec<Value> {
         let Ok(entries) = fs::read_dir(self.root().join("state/hosts")) else {
             return Vec::new();
@@ -483,6 +493,7 @@ fn hook_push_offer_quiet_and_blocks_unaddressed_findings() {
     let fixture = Fixture::new();
     fixture.seed("push", 2);
     fixture.set_owner(ID, ID);
+    let _lease = fixture.hold_lease(ID);
     assert!(fixture.hook("codex", "UserPromptSubmit").is_none());
     let first = fixture.hook("claude", "UserPromptSubmit").unwrap();
     assert_eq!(
@@ -1520,22 +1531,18 @@ fn inactive_followers_are_readable_but_only_adoption_can_make_them_mutable() {
     fixture.edit_state(ID, |state| {
         state["owner"]["session"]["id"] = json!(ID);
     });
-    let lease = fs::File::open(
-        fixture
-            .root()
-            .join(format!("state/followers/leases/{ID}.lock")),
-    )
-    .unwrap();
-    lease.lock().unwrap();
+    let lease = fixture.hold_lease(ID);
     let leased = peer.tool_reply("finding", json!({"id":finding_id,"action":"dismiss"}));
     assert_eq!(leased["isError"], true);
     assert!(leased.to_string().contains("leased elsewhere"));
     assert!(leased.to_string().contains("adopt"));
     drop(lease);
 
-    let denied = peer.tool_reply("finding", json!({"id":finding_id,"action":"ack"}));
-    assert_eq!(denied["isError"], true);
-    assert!(denied.to_string().contains("restore is disabled"));
+    assert_eq!(
+        peer.tool("finding", json!({"id":finding_id,"action":"ack"}))["status"],
+        "acked"
+    );
+    assert_eq!(peer.follower(ID)["state"], "inactive");
     assert_eq!(peer.tool("resume", json!({"id":ID}))["state"], "idle");
     let noted = peer.tool(
         "finding",
@@ -3317,6 +3324,7 @@ fn stop_and_subagent_hooks_only_mark_eligible_findings() {
     fixture.seed_follower(OTHER, "push", 1);
     fixture.set_owner(ID, ID);
     fixture.set_owner(OTHER, ID);
+    let _leases = [fixture.hold_lease(ID), fixture.hold_lease(OTHER)];
     let mut other = fixture.state(OTHER);
     let long_title = "A".repeat(220);
     other["findings"][0]["title"] = json!(long_title);
@@ -3728,63 +3736,74 @@ fn transcript_sentinel_excludes_reviewers_without_ancestry_or_state_records() {
     }
 }
 
+fn seed_late_followers(fixture: &Fixture) {
+    fixture.seed("quiet", 1);
+    fixture.set_owner(ID, ID);
+    fixture.seed_follower(OTHER, "quiet", 1);
+    fixture.set_owner(OTHER, ID);
+    fixture.edit_state(OTHER, |state| {
+        state["target"]["provider"] = "codex".into();
+        state["target"]["transcript_path"] = json!(fixture.transcript("codex"));
+        state["paused"] = true.into();
+    });
+}
+
 #[test]
-fn late_registration_restores_paused_followers_by_mutation_and_timer() {
-    for use_timer in [false, true] {
-        let fixture = Fixture::new();
-        fixture.seed("quiet", 1);
-        fixture.edit_state(ID, |state| {
-            state["owner"] = json!({"session":{"provider":"claude","id":ID}});
-            state["paused"] = true.into();
-        });
-        let log = fixture.root().join("late-restore.log");
-        let mut peer = Peer::start(&fixture, |command| {
-            command
-                .env("SEGUIMI_TEST_STARTUP_MS", "25")
-                .env(
-                    "SEGUIMI_TEST_LATE_RESTORE_MS",
-                    if use_timer { "40" } else { "60000" },
-                )
-                .stderr(fs::File::create(&log).unwrap());
-        });
-        wait_until(|| {
-            fs::read_to_string(&log)
-                .unwrap()
-                .contains("no registration yet")
-        });
-        assert_eq!(peer.follower(ID)["state"], "inactive");
-        fixture.hook("claude", "SessionStart");
-        if use_timer {
-            wait_until(|| {
-                fs::read_to_string(&log)
-                    .unwrap()
-                    .contains("late restore and auto-follow complete")
-            });
-        } else {
-            assert_eq!(
-                peer.resource(&format!("seguimi://followers/{ID}"))["state"],
-                "inactive"
-            );
-            assert_eq!(
-                peer.tool("finding", json!({"id":format!("{ID}-1"),"action":"get"}))["status"],
-                "new"
-            );
-            assert_eq!(peer.follower(ID)["state"], "inactive");
-            let read = peer.tool_reply("updates", json!({"id":ID}));
-            assert_eq!(read["isError"], true);
-            assert_eq!(peer.follower(ID)["state"], "inactive");
-            assert_eq!(
-                peer.tool("finding", json!({"id":format!("{ID}-1"),"action":"ack"}))["status"],
-                "acked"
-            );
-        }
-        assert!(peer.list_changed());
-        let follower = peer.follower(ID);
-        assert_eq!(follower["state"], "paused");
-        assert_eq!(follower["restored"], true);
-        assert!(peer.close().unwrap().success());
-        fixture.assert_no_provider();
-    }
+fn finding_call_runs_the_entire_late_startup_pass() {
+    let fixture = Fixture::new();
+    seed_late_followers(&fixture);
+    let log = fixture.root().join("late-restore.log");
+    let mut peer = Peer::start(&fixture, |command| {
+        command
+            .env("SEGUIMI_TEST_STARTUP_MS", "25")
+            .env("SEGUIMI_TEST_LATE_RESTORE_MS", "60000")
+            .stderr(fs::File::create(&log).unwrap());
+    });
+    wait_until(|| {
+        fs::read_to_string(&log)
+            .unwrap()
+            .contains("initial window ended")
+    });
+    assert_eq!(peer.follower(ID)["state"], "inactive");
+    assert_eq!(peer.follower(OTHER)["state"], "inactive");
+    fixture.hook("claude", "SessionStart");
+    assert_eq!(
+        peer.tool("finding", json!({"id":format!("{ID}-1"),"action":"ack"}))["status"],
+        "acked"
+    );
+    // Inspect the store before any other MCP request can run another pass.
+    assert!(fixture.state(ID)["activated_at"].is_u64());
+    assert!(fixture.state(OTHER)["activated_at"].is_u64());
+    assert!(fixture.state(OTHER)["paused"].as_bool().unwrap());
+    assert_eq!(peer.follower(OTHER)["state"], "paused");
+    assert!(peer.close().unwrap().success());
+    fixture.assert_no_provider();
+}
+
+#[test]
+fn late_startup_timer_keeps_running_after_partial_restore() {
+    let fixture = Fixture::new();
+    seed_late_followers(&fixture);
+    let lease = fixture.hold_lease(OTHER);
+    let log = fixture.root().join("late-timer.log");
+    let mut peer = Peer::start(&fixture, |command| {
+        command
+            .env("SEGUIMI_TEST_STARTUP_MS", "25")
+            .env("SEGUIMI_TEST_LATE_RESTORE_MS", "40")
+            .stderr(fs::File::create(&log).unwrap());
+    });
+    wait_until(|| {
+        fs::read_to_string(&log)
+            .unwrap()
+            .contains("initial window ended")
+    });
+    fixture.hook("claude", "SessionStart");
+    wait_until(|| fixture.state(ID)["activated_at"].is_u64());
+    assert!(fixture.state(OTHER)["activated_at"].is_null());
+    drop(lease);
+    wait_until(|| fixture.state(OTHER)["activated_at"].is_u64());
+    assert!(peer.close().unwrap().success());
+    fixture.assert_no_provider();
 }
 
 #[test]
@@ -4076,6 +4095,7 @@ fn stop_ignores_foreign_and_paused_followers_and_the_owner_can_clear_it() {
     let fixture = Fixture::new();
     fixture.seed_follower(OTHER, "push", 1);
     fixture.set_owner(OTHER, OTHER);
+    let _foreign_lease = fixture.hold_lease(OTHER);
     assert!(fixture.hook("claude", "Stop").is_none());
     let pushed = fixture.hook("claude", "PostToolUse").unwrap();
     assert!(added_context(&pushed).contains(&format!("seguimi://findings/{OTHER}-1")));
@@ -4124,11 +4144,9 @@ fn on_demand_restore_names_the_live_duplicate_in_another_server() {
     });
     let reply = second.tool_reply("resume", json!({"id":ID}));
     assert_eq!(reply["isError"], true);
-    assert!(
-        reply
-            .to_string()
-            .contains(&format!("Follower {live} is already live"))
-    );
+    let message = reply.to_string();
+    assert!(message.contains(&format!("Follower {live} is already live")));
+    assert!(message.contains("follow with adopt") && message.contains(&format!("unfollow {live}")));
     assert_eq!(second.follower(ID)["state"], "inactive");
     assert!(second.close().unwrap().success());
     assert!(first.close().unwrap().success());
@@ -4242,4 +4260,136 @@ fn finding_history_limits_resource_defaults_and_query_subscriptions() {
     peer.call("resources/unsubscribe", json!({"uri":query}));
     assert!(peer.close().unwrap().success());
     fixture.assert_no_provider();
+}
+
+#[test]
+fn inactive_duplicate_never_blocks_and_can_be_edited_without_restoring() {
+    let fixture = Fixture::new();
+    let transcript = fixture.transcript("claude");
+    fixture.hook("claude", "SessionStart");
+    let mut peer = Peer::start(&fixture, |_| {});
+    let active = peer.follow(json!({"capture_diff":false}));
+    // This duplicate appears after startup. The live follower has no findings yet.
+    fixture.seed("push", 1);
+    fixture.set_owner(ID, ID);
+    let inactive_finding = format!("{ID}-1");
+    assert!(fixture.hook("claude", "Stop").is_none());
+    for (input, status) in [
+        (json!({"action":"ack"}), "acked"),
+        (json!({"action":"dismiss"}), "dismissed"),
+        (json!({"action":"reopen"}), "new"),
+        (
+            json!({"action":"note","text":"saved while inactive"}),
+            "new",
+        ),
+        (json!({"action":"resolve"}), "resolved"),
+    ] {
+        let mut input = input;
+        input["id"] = json!(inactive_finding);
+        assert_eq!(peer.tool("finding", input)["status"], status);
+        assert_eq!(peer.follower(ID)["state"], "inactive");
+    }
+    let stored = peer.tool("finding", json!({"id":inactive_finding,"action":"get"}));
+    assert_eq!(stored["notes"][0]["text"], "saved while inactive");
+    assert_eq!(stored["rechecks"][0]["verdict"], "pending");
+    assert!(fixture.hook("claude", "Stop").is_none());
+
+    append_provider_turn(&fixture, &transcript, "claude", "Trigger a live review");
+    peer.wait_reviews(&active, 1);
+    let active_finding = format!("{active}-1");
+    let stop = fixture.hook("claude", "Stop").unwrap();
+    let reason = stop["reason"].as_str().unwrap();
+    assert!(reason.contains(&active_finding));
+    assert!(!reason.contains(&inactive_finding) && !reason.contains("resume"));
+    assert_eq!(
+        peer.tool("finding", json!({"id":active_finding,"action":"ack"}))["status"],
+        "acked"
+    );
+    assert!(fixture.hook("claude", "Stop").is_none());
+
+    assert_eq!(
+        peer.tool("unfollow", json!({"id":active}))["state"],
+        "removed"
+    );
+    fixture.fixture_reply(
+        &json!({"findings":[],"rechecks":[{"id":inactive_finding,"verdict":"confirmed"}]})
+            .to_string(),
+    );
+    assert_eq!(peer.tool("resume", json!({"id":ID}))["state"], "idle");
+    peer.tool("review_now", json!({"id":ID}));
+    wait_until(|| {
+        peer.tool("finding", json!({"id":inactive_finding,"action":"get"}))["rechecks"][0]["verdict"]
+            == "confirmed"
+    });
+    assert!(peer.close().unwrap().success());
+    fixture.assert_stopped("codex");
+}
+
+#[test]
+fn a_matching_registration_claims_the_follower_created_before_startup_settled() {
+    let fixture = Fixture::new();
+    let transcript = fixture.transcript("claude");
+    let mut peer = Peer::start(&fixture, |command| {
+        command
+            .env("SEGUIMI_RESTORE", "false")
+            .env("SEGUIMI_AUTO_FOLLOW", "true")
+            .env("SEGUIMI_TEST_LATE_RESTORE_MS", "60000");
+    });
+    let id = peer.follow(json!({"session":ID,"provider":"claude","capture_diff":false}));
+    assert!(fixture.state(&id)["owner"]["process"].is_object());
+    fixture.hook("claude", "SessionStart");
+    let page = peer.tool("followers", json!({}));
+    assert_eq!(page["followers"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        fixture.state(&id)["owner"],
+        json!({"session":{"provider":"claude","id":ID}})
+    );
+
+    append_provider_turn(
+        &fixture,
+        &transcript,
+        "claude",
+        "Review the claimed session",
+    );
+    peer.wait_reviews(&id, 1);
+    let stop = fixture.hook("claude", "Stop").unwrap();
+    assert!(stop["reason"].as_str().unwrap().contains(&id));
+    assert!(peer.close().unwrap().success());
+    fixture.assert_stopped("codex");
+}
+
+#[test]
+fn the_installed_server_record_reader_still_sees_a_bare_depth() {
+    let fixture = Fixture::new();
+    let servers = fixture.root().join("state/servers");
+    fs::create_dir_all(&servers).unwrap();
+    let stale = servers.join(format!("{}-0.limit", std::process::id()));
+    fs::write(&stale, "9").unwrap();
+    let mut peer = Peer::start(&fixture, |command| {
+        command.env("SEGUIMI_MAX_DEPTH", "3");
+    });
+    let name = format!("{}-", peer.child.0.id());
+    let record = fs::read_dir(servers)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(&name)
+                && path.extension().is_some_and(|ext| ext == "json")
+        })
+        .unwrap();
+    let limit = record.with_extension("limit");
+    assert_eq!(
+        serde_json::from_slice::<u64>(&fs::read(&record).unwrap()).unwrap(),
+        0
+    );
+    assert_eq!(
+        serde_json::from_slice::<u64>(&fs::read(&limit).unwrap()).unwrap(),
+        3
+    );
+    assert!(!stale.exists());
+    assert!(peer.close().unwrap().success());
+    assert!(!record.exists() && !limit.exists());
 }

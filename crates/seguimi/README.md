@@ -111,6 +111,9 @@ tracks live verification.
 
 State-changing calls return the id, resulting status or state, and
 `updated_at`. An implicit `follow` can also suggest adoption candidates.
+Finding actions can edit an owned inactive follower's stored findings
+without starting it, provided no other server holds its lease. Resolving a
+finding this way leaves a pending recheck for the restored follower.
 
 ## MCP resources
 
@@ -282,9 +285,10 @@ max_reopens = 2
   severity, a title of up to 200 characters, and the finding URI.
   `notes_per_delivery` caps push lines per follower per prompt or post-tool
   hook. Stop can block once per event on up to five new or delivered findings
-  at or above `block_severity` from unpaused followers owned by the target
-  session. The block names `finding` and the `ack`, `dismiss` and `resolve`
-  actions that clear it. Foreign-owned followers can still push findings.
+  at or above `block_severity` when a server holds the lease for an unpaused
+  follower owned by the target session. The block names `finding` and the
+  `ack`, `dismiss` and `resolve` actions that clear it. Inactive and
+  foreign-owned followers can still push findings.
   Continuations marked `stop_hook_active` and subagent hooks do not block.
 - `offer` announces new findings once and points to `updates`. `quiet`
   leaves delivery to `updates`. Severities are `low`, `medium`, `high`, and
@@ -302,9 +306,9 @@ max_reopens = 2
 an owner-checked breadcrumb in
 `<password-home>/.local/state/seguimi-runtime/` (directory 0700, files
 0600). If validation fails, seguimi logs the reason and still checks the
-legacy default state registry. It uses the launcher's recorded depth limit
-when present. The home
-comes from the password database. A provider running with the user's
+legacy default state registry. The installed reader sees the numeric depth
+in the `.json` record. Current readers also read the launcher's depth limit
+from a sibling `.limit` file. The home comes from the password database. A provider running with the user's
 home as its writable working directory can still write these files.
 
 The nested server shares the launcher's state, config and depth limit.
@@ -333,13 +337,14 @@ Seguimi strips `[seguimi]` hook lines and Stop reasons from the activity and
 applies Due's redaction rules before sending it. The snapshot includes
 the tracked diff against HEAD, untracked paths, and the contents of small
 untracked UTF-8 text files. A missing working directory or unavailable diff
-leaves transcript review available. Seguimi prefers the last JSON answer,
-with fenced blocks taking precedence. A missing severity defaults to low,
-irregular evidence is retained, and missing fingerprints are derived from
-titles. The parser prefers the last findings-shaped candidate, so
-unrelated JSON and a stray empty array do not override findings. Fingerprints
-match earlier persisted cleanup forms. Skipped items name the rejected
-field in review warnings.
+leaves transcript review available. Seguimi reads bare JSON and blocks
+fenced with an empty or `json` info string. The last fenced candidate with
+a readable finding or recheck verdict wins, or the last bare candidate
+with one if none is fenced. Empty arrays cannot erase findings. A missing
+severity defaults to low, `description` or `details` can supply missing
+`detail`, irregular evidence is retained, and missing fingerprints
+come from titles. Fingerprints match earlier persisted cleanup forms.
+Skipped items name the rejected field in review warnings.
 
 Host registrations and follower state live under `SEGUIMI_STATE_DIR` or
 `$XDG_STATE_HOME/seguimi` (default `$HOME/.local/state/seguimi`). Atomic
@@ -355,15 +360,18 @@ secret shapes. Review prompts can still contain private project content.
 A new server restores the most recently active follower for each target
 owned by the same registered session. Older duplicates stay inactive.
 The original follower id, settings, findings, read cursor and pause state
-carry over. If SessionStart arrives after the initial 30-second retry
-window, a timer checks every five seconds for up to ten minutes. Reads
-never activate a follower. With restore enabled, `resume`, `review_now`,
-`configure`, `pause` and finding mutations can reactivate an owned inactive
-follower. If another follower is live for the same owner and target, the
-error names it. Each live follower holds an exclusive lease in the state
-directory, including during worker cleanup. Another server cannot restore,
-adopt or run it until the lease is free. Shutdown allows five seconds for
-worker cleanup.
+carry over. Every tool or resource request attempts the full startup pass
+while it is pending. After the first 30 seconds, a five-second timer also
+retries until the pass completes. A follower created before SessionStart
+becomes session-owned when the server learns that its target registered.
+
+With restore enabled, `resume`, `review_now`, `configure` and `pause`
+can reactivate an owned inactive follower. If another follower is live for
+the same owner and target, the error names it and points to `follow` with
+`adopt` or to `unfollow`. Each live follower holds an exclusive lease,
+including during worker cleanup. Another server waits for the lease to
+become free before it can run or take over that follower. Shutdown allows
+five seconds for worker cleanup.
 
 Followers owned by another session remain inactive in this server. If the
 lease is free, use `followers` to find the owner and `follow` with `adopt` to

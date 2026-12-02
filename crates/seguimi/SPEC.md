@@ -8,7 +8,7 @@ repository.
 
 ## Status
 
-Updated with every change. Last updated 2026-12-02, after the post-5d fixes.
+Updated with every change. Last updated 2026-12-02, after round 5f.
 
 ### Verified live
 
@@ -51,6 +51,9 @@ On the round 4b build:
 - Post-5d regression tests cover Stop ownership and pause handling, clearing
   blocks through MCP, explicit and late restore, empty and mixed reviewer
   replies, ancestor fallback, history limits and projected subscriptions.
+- Round 5f regressions cover parser candidate selection, Stop and offline
+  finding edits with inactive duplicates, complete late startup, ownership
+  after registration, and compatibility with the installed depth reader.
 
 ### Does not work yet
 
@@ -74,11 +77,12 @@ On the round 4b build:
 | --- | --- |
 | Reviewer and session pairs | Live same-provider smoke tests for Claude follows Claude and Codex follows Codex, including the current recursion controls. |
 | One CLI installed | Live fallback with only Claude Code or only Codex on PATH. Both cases are covered with fake providers. |
-| Restart and resume | Live native resume for all four pairs and lazy restore after a delayed Codex SessionStart. |
+| Restart and resume | Live native resume for all four pairs and the full startup pass after a delayed Codex SessionStart. |
 | Finding lifecycle | Live manual `reopen`, disputed finding delivery and reading recheck verdict history. |
-| Delivery modes | Live Stop with ownership and pause checks, plus `offer` and `quiet`. |
+| Delivery modes | Live Stop with ownership, pause and lease checks, plus `offer` and `quiet`. |
 | Other tools | Live `resume`, `unfollow` and `adopt`. |
 | Reviewer hooks | Hooks inside a real Codex reviewer under read access. |
+| Mixed builds | Live exchange of ancestry records with an installed build. Tests use the old reader's numeric format. |
 | Codex environment filtering | Live reviewer MCP with different launcher paths and the password-home breadcrumb directory. Covered with fake Codex. |
 | Resources | Live Claude Code refresh on `notifications/resources/list_changed`, subscriptions, and resource access in Codex. |
 | Subagents | The `agent_id` and `agent_type` hook fields are unverified against current Claude Code and Codex payloads. |
@@ -165,7 +169,10 @@ reviewer, diff capture), `findings.rs` (model and reply parsing),
    - several (a shared Codex daemon): `follow` fails with the candidates'
      session ids, working directories and start times.
 4. `follow` with an explicit `session` (and `provider`) accepts a local session
-   within the configured depth limit. A unique id prefix is accepted.
+   within the configured depth limit. A unique id prefix is accepted. A
+   follower created before registration starts with a process owner. When
+   its server discovers a registration matching that follower's target,
+   it records the session as the owner.
 
 ### Recursion and reviewer sessions
 
@@ -192,7 +199,10 @@ depth is the larger of the ancestor's depth plus one and
 `SEGUIMI_RUNTIME_DIR` for isolated tests. Release builds always use the
 password-home path.
 
-The server also records itself in the state directory. A busy local
+The server also records itself in the state directory. The installed reader
+sees a bare JSON depth number in `servers/<pid>-<start>.json` and ignores
+the sibling `.limit` file containing the launcher's depth limit. Current
+readers also accept the temporary object format from round 5e. A busy local
 registry is retried for up to three seconds. If it remains unavailable,
 the server logs that outcome and uses its ancestor scan and worker depth.
 An over-limit server initializes normally with empty tools and resources,
@@ -245,12 +255,17 @@ milliseconds. Updates report `new`, `reopened`, `recheck_confirmed` or
 or before the shared read cursor advances it when there is progress.
 
 At most 16 live followers per server. With restore enabled, `resume`,
-`review_now`, `configure`, `pause` and mutations through `finding` can
-activate an owned inactive follower if its lease is free. If a live follower
-already has the same owner and target, the error identifies it. With
-`restore = false`, activation of an existing inactive follower requires an
-explicit `resume` or `follow` with `adopt`. Reads never activate followers.
-`finding get` can read any stored finding.
+`review_now`, `configure` and `pause` can activate an owned inactive follower
+if its lease is free. If a live follower already has the same owner and
+target, the error names it and points to `follow` with `adopt` or to
+`unfollow`. With `restore = false`, activation of an existing inactive
+follower requires an explicit `resume` or `follow` with `adopt`.
+
+After the startup pass, `finding get` can read any stored finding. The
+`ack`, `dismiss`, `resolve`, `reopen` and `note` actions edit an owned
+inactive follower's stored finding without activating it, provided no
+other server holds its lease. A pending recheck remains available after
+restoration.
 
 Pass `{"adopt":"FOLLOWER_ID"}` to take over an inactive follower as the
 registered calling session. Its id, settings, pause state, findings, cursor
@@ -396,12 +411,19 @@ The reviewer returns a JSON array of findings, a finding object, or a
 wrapper with a `findings` or `items` array, directly or nested one level.
 The wrapper can include a `rechecks` array.
 
-- Findings need a string `title` and at least one of `severity`, `detail`,
-  `evidence` or `fingerprint`. In a mixed array, readable entries survive
-  and skipped entries produce field warnings.
-- Fenced JSON takes precedence. A fenced empty array means no findings.
-  Outside fences, the last findings-shaped value wins, including an empty
-  array. Unrelated JSON values and code-like prose are ignored.
+- A readable finding has a non-empty string `title` and at least one of
+  `severity`, `detail`, `description`, `details`, `evidence` or
+  `fingerprint`. When `detail` is absent, `description` or `details`
+  supplies it. Arrays are read item by item and warnings identify skipped
+  fields and available titles.
+- Candidates come from outside fences and from fences with an empty or
+  case-insensitive `json` info string. Other fenced languages are skipped.
+- A candidate bears findings when it yields a readable finding or a recheck
+  verdict. Choose the last findings-bearing fenced candidate, or the last
+  findings-bearing bare candidate if no fence yields one. An empty array
+  or a wrapper with an empty findings array and no rechecks means no
+  findings only when there is no findings-bearing candidate. Other values
+  do not qualify. If no candidate qualifies, the reply is a review error.
 - Missing, non-string and unknown severities become `low`. Evidence is kept
   as locations when possible and as text otherwise.
 - Missing fingerprints come from the title. Cleaning appends a hash only
@@ -467,7 +489,7 @@ Hook events and their behavior, identical for both hosts:
 | --- | --- |
 | SessionStart | Register the session (section 4). |
 | UserPromptSubmit, PostToolUse | Deliver for followers that target this session, by mode. |
-| Stop | In `push`, consider only unpaused followers owned by the target session. Block once per event for up to five `new` or `delivered` findings at or above `block_severity`. The message asks the host to use `finding` with `ack`, `dismiss` or `resolve`. Hooks skip blocking when `stop_hook_active` is set. |
+| Stop | In `push`, consider only leased, unpaused followers owned by the target session. Block once per event for up to five `new` or `delivered` findings at or above `block_severity`. The message asks the host to use `finding` with `ack`, `dismiss` or `resolve`. Hooks skip blocking when `stop_hook_active` is set. |
 | SessionEnd | Remove the registration. |
 
 | Mode | Hook output |
@@ -487,7 +509,7 @@ Hook rules:
 - Hooks read only the per-session index for their payload's session. Push,
   offer, and Stop consider only findings that originated in that session,
   including when a follower has been retargeted. Foreign-owned followers
-  can still deliver push lines.
+  and inactive followers can still deliver push lines.
 
 ## 10. State and configuration
 
@@ -496,7 +518,8 @@ State lives in `SEGUIMI_STATE_DIR`, else `$XDG_STATE_HOME/seguimi`, else
 
 - `hosts/`: registrations, one file per host and session, and the registry
   lock;
-- `servers/`: live server depths, keyed by PID and process start time;
+- `servers/`: bare depths and sibling depth-limit files, keyed by PID
+  and process start time;
 - `reviewer-sessions/<provider>/`: native session depths, associated follower
   IDs and a last-seen timestamp, keyed by session ID;
 - `followers/`: follower definitions with their findings, cursor and review
@@ -514,13 +537,13 @@ worker options remain opaque JSON until resume. If the current Due version
 cannot decode those options, seguimi can still read the follower and its
 findings and open a fresh reviewer.
 
-Startup with restore or auto-follow enabled retries a missing nearest-host
-registration or a held exclusive lease with backoff for up to 30 seconds.
-After that initial window, if the registration is still missing, a
-five-second timer checks for up to ten minutes. Reads never start restoration.
-Checks continue until activation or registration settles. Skipped attempts
-and the outcome go to stderr. Several registrations on the
-same host require explicit session selection. Restore activates the most
+The startup pass retries a missing nearest-host registration or a held
+exclusive lease with backoff for the first 30 seconds. A five-second timer
+continues retrying until the pass completes. Any tool or resource request
+during that window attempts the full pass first. The pass claims
+process-owned followers for matching registrations and applies the restore
+and auto-follow settings. Several registrations on the same host require
+explicit selection for automatic restore. Restore activates the most
 recently active saved follower per owner and target, using the existing id
 and pause state. Older duplicates and records owned by other sessions
 remain inactive in this server and may be adopted when their leases are free.

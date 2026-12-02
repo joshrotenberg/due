@@ -589,8 +589,10 @@ pub struct ServerRegistration {
 
 impl Drop for ServerRegistration {
     fn drop(&mut self) {
-        if let Err(error) = remove_file(&self.path) {
-            eprintln!("seguimi: could not remove server registration: {error}");
+        for path in [&self.path, &self.path.with_extension("limit")] {
+            if let Err(error) = remove_file(path) {
+                eprintln!("seguimi: could not remove server registration: {error}");
+            }
         }
     }
 }
@@ -620,19 +622,29 @@ impl Store {
         fs::create_dir_all(&dir)?;
         let _lock = lock_for(&dir.join("registry.lock"), Duration::from_secs(3))?;
         for entry in dir_entries(&dir)? {
-            if let Some(identity) = entry.file_name().to_str().and_then(registration_host)
+            let path = entry.path();
+            let registration = if path.extension().is_some_and(|ext| ext == "limit") {
+                path.with_extension("json")
+            } else {
+                path.clone()
+            };
+            if let Some(identity) = registration
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(registration_host)
                 && !process::live(identity)
                 && !entry.file_type()?.is_dir()
             {
-                remove_file(&entry.path())?;
+                remove_file(&path)?;
             }
         }
-        let path = dir.join(format!("{}.json", Self::host_prefix(identity)));
-        write(
-            &path,
-            &serde_json::json!({"depth":depth,"max_depth":max_depth}),
-        )?;
-        Ok(Some(ServerRegistration { path }))
+        let registration = ServerRegistration {
+            path: dir.join(format!("{}.json", Self::host_prefix(identity))),
+        };
+        // The installed reader decodes the primary file directly as a u64.
+        write(&registration.path.with_extension("limit"), &max_depth)?;
+        write(&registration.path, &depth)?;
+        Ok(Some(registration))
     }
 
     fn reviewer_path(&self, key: &SessionKey) -> Option<PathBuf> {
@@ -873,6 +885,23 @@ impl Store {
             return Ok(None);
         }
         self.open_lease(id)
+    }
+
+    pub fn is_leased(&self, id: Uuid) -> io::Result<bool> {
+        let file = match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(self.lease_path(id))
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        match file.try_lock_shared() {
+            Ok(()) => Ok(false),
+            Err(TryLockError::WouldBlock) => Ok(true),
+            Err(TryLockError::Error(error)) => Err(error),
+        }
     }
 
     fn open_lease(&self, id: Uuid) -> Result<Option<Lease>> {

@@ -442,6 +442,7 @@ fn static_base(uri: &str) -> Option<&str> {
 }
 
 enum Request {
+    Other,
     List(bool),
     ReadQuery(String, Uri, String),
     StaticRead(String),
@@ -471,40 +472,50 @@ impl TowerService<RouterRequest> for Service {
                 Request::List(all)
             }
             McpRequest::ReadResource(params) => {
-                let Some((base, query)) = params.uri.split_once('?') else {
-                    return self.router.call(request);
-                };
-                let operation = match base.parse::<Uri>() {
-                    Ok(uri) => Request::ReadQuery(params.uri.clone(), uri, query.to_owned()),
-                    Err(_) if default_static_view(base, query) => {
-                        Request::StaticRead(params.uri.clone())
+                if let Some((base, query)) = params.uri.split_once('?') {
+                    let operation = match base.parse::<Uri>() {
+                        Ok(uri) => Request::ReadQuery(params.uri.clone(), uri, query.to_owned()),
+                        Err(_) if default_static_view(base, query) => {
+                            Request::StaticRead(params.uri.clone())
+                        }
+                        Err(_) => Request::Other,
+                    };
+                    if !matches!(operation, Request::Other) {
+                        params.uri = base.to_owned();
                     }
-                    Err(_) => return self.router.call(request),
-                };
-                params.uri = base.to_owned();
-                operation
+                    operation
+                } else {
+                    Request::Other
+                }
             }
             McpRequest::SubscribeResource(params) => {
                 if let Some(base) = static_base(&params.uri) {
                     params.uri = base.to_owned();
-                    return self.router.call(request);
+                    Request::Other
+                } else {
+                    Request::Subscribe(params.uri.clone())
                 }
-                Request::Subscribe(params.uri.clone())
             }
             McpRequest::UnsubscribeResource(params) => {
                 if let Some(base) = static_base(&params.uri) {
                     params.uri = base.to_owned();
-                    return self.router.call(request);
+                    Request::Other
+                } else {
+                    Request::Unsubscribe(params.uri.clone())
                 }
-                Request::Unsubscribe(params.uri.clone())
             }
+            McpRequest::CallTool(_)
+            | McpRequest::ListTools(_)
+            | McpRequest::ListResourceTemplates(_) => Request::Other,
             _ => return self.router.call(request),
         };
         let mut router = self.router.clone();
         let app = self.app.clone();
         Box::pin(async move {
+            app.restore_pending().await;
             let mut response = router.call(request).await?;
             match operation {
+                Request::Other => {}
                 Request::StaticRead(uri) => {
                     if let Ok(McpResponse::ReadResource(result)) = &mut response.inner {
                         for content in &mut result.contents {

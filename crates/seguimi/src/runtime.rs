@@ -231,16 +231,18 @@ fn find_ancestor(
         if !use_legacy {
             return None;
         }
-        let record =
-            logged(read_record::<ServerRecord>(&path_for(&servers, identity))).flatten()?;
+        let record_path = path_for(&servers, identity);
+        let record = logged(read_record::<ServerRecord>(&record_path)).flatten()?;
         let (depth, max_depth) = match record {
             ServerRecord::WithLimit { depth, max_depth } => (depth, max_depth),
             ServerRecord::Depth(depth) => (depth, None),
         };
-        let max_depth = max_depth.unwrap_or_else(|| {
-            crate::config::Config::load_at(paths.config.as_deref(), false)
-                .map_or(0, |config| config.max_depth)
-        });
+        let max_depth = max_depth
+            .or_else(|| logged(read_record::<u64>(&record_path.with_extension("limit"))).flatten())
+            .unwrap_or_else(|| {
+                crate::config::Config::load_at(paths.config.as_deref(), false)
+                    .map_or(0, |config| config.max_depth)
+            });
         Some(Breadcrumb {
             identity,
             depth,
@@ -369,5 +371,9 @@ mod tests {
         state::write(&path, &2).unwrap();
         let ancestor = find_ancestor(&paths, std::iter::once(identity)).unwrap();
         assert_eq!((ancestor.depth, ancestor.max_depth), (2, 1));
+        state::write(&path.with_extension("limit"), &9).unwrap();
+        let ancestor = find_ancestor(&paths, std::iter::once(identity)).unwrap();
+        assert_eq!((ancestor.depth, ancestor.max_depth), (2, 9));
+        assert_eq!(read_record::<u64>(&path).unwrap(), Some(2));
     }
 }

@@ -49,13 +49,15 @@ struct App {
     host: Option<process::Identity>,
     live: Mutex<LiveFollowers>,
     resources: resources::Subscriptions,
-    waiting_registration: AtomicBool,
+    startup_complete: AtomicBool,
+    startup_lock: tokio::sync::Mutex<HashSet<Uuid>>,
 }
 
 #[derive(Default)]
 struct LiveFollowers {
     closed: bool,
     followers: HashMap<Uuid, Live>,
+    provisional: HashSet<Uuid>,
 }
 
 impl LiveFollowers {
@@ -74,6 +76,12 @@ impl LiveFollowers {
         }
         Ok(())
     }
+}
+
+enum StartupProgress {
+    WaitingForRegistration,
+    WaitingForFollowers,
+    Complete,
 }
 
 #[derive(Clone, Copy)]
@@ -300,7 +308,7 @@ impl App {
             if let Some(definition) = self.store.get_readable(id)
                 && definition.target.cwd.as_ref() == Some(cwd)
                 && !self.reviewer_target(&definition.target)?
-                && self.store.try_lease(id)?.is_some()
+                && !self.store.is_leased(id)?
             {
                 candidates.push(json!({
                     "id": id,
@@ -426,6 +434,9 @@ impl App {
             update_events: Default::default(),
         };
         let lease = self.store.create(&definition)?;
+        if matches!(definition.owner, Some(Owner::Process(_))) {
+            live.provisional.insert(id);
+        }
         live.followers.insert(
             id,
             Live::start(
@@ -699,7 +710,7 @@ impl App {
         detail: bool,
     ) -> Result<Value> {
         let active = worker.is_some_and(Live::active);
-        let leased_elsewhere = detail && !active && self.store.try_lease(definition.id)?.is_none();
+        let leased_elsewhere = detail && !active && self.store.is_leased(definition.id)?;
         Ok(follower_document(
             definition,
             worker,
@@ -762,7 +773,7 @@ impl App {
         {
             return Ok(id);
         }
-        let reason = if self.store.try_lease(id)?.is_none() {
+        let reason = if self.store.is_leased(id)? {
             "leased elsewhere"
         } else if definition.owner.is_some()
             && !self.owns(current.map(|target| &target.key), &definition)
@@ -846,7 +857,7 @@ impl App {
         response.ok_or_else(|| "unknown follower ID".into())
     }
 
-    async fn finding(&self, input: FindingInput) -> Result<Value> {
+    fn finding(&self, input: FindingInput) -> Result<Value> {
         let id: Id = input.id.parse()?;
         if input.text.is_some() && !matches!(input.action, FindingAction::Note) {
             return Err("text is only accepted for the note action".into());
@@ -872,8 +883,34 @@ impl App {
         {
             return Err("fields, max_chars, notes_limit and rechecks_limit are only accepted for the get action".into());
         }
-        let follower = self.active_id(id.follower, AccessFollower::Restore).await?;
-        self.update(follower, |definition| {
+        let live = self.live.lock().unwrap();
+        let active = live.followers.get(&id.follower).is_some_and(Live::active);
+        // Take the registrations before the follower transaction. Neither a
+        // finding edit nor its ownership check may acquire a follower lease.
+        let registrations = if active {
+            Vec::new()
+        } else {
+            self.registrations()?
+        };
+        let current = Self::current(&registrations).ok().flatten();
+        self.update(id.follower, |definition| {
+            if !active {
+                if self.store.is_leased(id.follower)? {
+                    return Err(format!(
+                        "Follower {} is leased elsewhere. Use follow with adopt when it is available.",
+                        id.follower,
+                    ).into());
+                }
+                match (&definition.owner, current) {
+                    (Some(Owner::Session(key)), Some(target)) if *key == target.key => {}
+                    (Some(_), _) => return Err(format!(
+                        "Follower {} is owned by another session. Use follow with adopt when it is available.", id.follower,
+                    ).into()),
+                    (None, _) => return Err(format!(
+                        "Follower {} is inactive. Use follow with adopt when it is available.", id.follower,
+                    ).into()),
+                }
+            }
             let record = definition
                 .findings
                 .get_mut(&id.index)
@@ -971,7 +1008,11 @@ impl App {
             .await?;
         self.store.remove(id)?;
         self.notify_resource_list();
-        let follower = self.live.lock().unwrap().followers.remove(&id);
+        let follower = {
+            let mut live = self.live.lock().unwrap();
+            live.provisional.remove(&id);
+            live.followers.remove(&id)
+        };
         if let Some(follower) = follower {
             follower.stop().await?;
         }
@@ -1001,7 +1042,9 @@ impl App {
         requested: Uuid,
     ) -> Result<()> {
         let conflict = |other| -> crate::Error {
-            format!("Follower {other} is already live for this owner and target.").into()
+            format!(
+                "Follower {other} is already live for this owner and target. Use follow with adopt to take over the inactive follower, or unfollow {other} before retrying."
+            ).into()
         };
         if let Some(other) = self.live_target(live, owner, target) {
             return Err(conflict(other));
@@ -1009,8 +1052,7 @@ impl App {
         for other in self.store.ids()?.into_iter().filter(|id| *id != requested) {
             if self.store.get_readable(other).is_some_and(|item| {
                 item.owner.as_ref() == Some(owner) && item.target.key == *target
-            }) && self.store.try_lease(other)?.is_none()
-                && self.store.get_readable(other).is_some()
+            }) && self.store.is_leased(other)?
             {
                 return Err(conflict(other));
             }
@@ -1018,74 +1060,96 @@ impl App {
         Ok(())
     }
 
-    async fn startup(&self) -> Result<()> {
+    fn claim_process_followers(&self, registrations: &[Registration]) -> Result<()> {
+        let Some(host) = self.host else {
+            return Ok(());
+        };
+        let mut live = self.live.lock().unwrap();
+        let provisional: Vec<_> = live.provisional.iter().copied().collect();
+        for id in provisional {
+            let Some(definition) = self.store.get_readable(id) else {
+                live.provisional.remove(&id);
+                continue;
+            };
+            if !registrations
+                .iter()
+                .any(|registration| registration.target.key == definition.target.key)
+            {
+                continue;
+            }
+            self.store.update(id, true, |definition| {
+                if definition.owner == Some(Owner::Process(host)) {
+                    definition.owner = Some(Owner::Session(definition.target.key.clone()));
+                    Ok(Some(()))
+                } else {
+                    Ok(None)
+                }
+            })?;
+            live.provisional.remove(&id);
+        }
+        Ok(())
+    }
+
+    async fn startup_step(&self) -> Result<StartupProgress> {
+        if self.startup_complete.load(Ordering::Acquire)
+            && self.live.lock().unwrap().provisional.is_empty()
+        {
+            return Ok(StartupProgress::Complete);
+        }
+        let mut logged_duplicates = self.startup_lock.lock().await;
+        let registrations = self.registrations()?;
+        self.claim_process_followers(&registrations)?;
+        if self.startup_complete.load(Ordering::Acquire) {
+            return Ok(StartupProgress::Complete);
+        }
+        let Some(target) = Self::current(&registrations)? else {
+            return Ok(StartupProgress::WaitingForRegistration);
+        };
+        if !self.startup_pass(target, &mut logged_duplicates).await? {
+            return Ok(StartupProgress::WaitingForFollowers);
+        }
+        self.startup_complete.store(true, Ordering::Release);
+        eprintln!("seguimi startup: restore and auto-follow complete");
+        Ok(StartupProgress::Complete)
+    }
+
+    async fn startup(&self) {
         let deadline = Instant::now() + test_interval("SEGUIMI_TEST_STARTUP_MS", STARTUP_WAIT);
         let mut delay = Duration::from_millis(50);
-        let mut logged_duplicates = HashSet::new();
         loop {
-            let registrations = self.registrations()?;
-            let pending = match Self::current(&registrations)? {
-                Some(target) => {
-                    if timeout_at(deadline, self.startup_pass(target, &mut logged_duplicates))
-                        .await
-                        .map_err(|_| "Timed out after 30 seconds settling pending followers.")??
-                    {
-                        eprintln!("seguimi startup: restore and auto-follow complete");
-                        return Ok(());
-                    }
-                    "waiting for pending followers"
+            let pending = match timeout_at(deadline, self.startup_step()).await {
+                Ok(Ok(StartupProgress::Complete)) => return,
+                Ok(Ok(StartupProgress::WaitingForRegistration)) => {
+                    "waiting for the nearest host's session registration"
                 }
-                None => "waiting for the nearest host's session registration",
+                Ok(Ok(StartupProgress::WaitingForFollowers)) => "waiting for pending followers",
+                Ok(Err(error)) => {
+                    log_startup_error(&error);
+                    "waiting to retry the startup pass"
+                }
+                Err(_) => "waiting for the startup pass",
             };
             if Instant::now() >= deadline {
-                if registrations.is_empty() {
-                    self.waiting_registration.store(true, Ordering::Release);
-                    eprintln!(
-                        "seguimi startup: no registration yet; waiting for the next timer tick"
-                    );
-                    return Ok(());
-                }
-                return Err(format!("Timed out after 30 seconds {pending}.").into());
+                eprintln!(
+                    "seguimi startup: initial window ended ({pending}); retrying on requests and timer ticks"
+                );
+                break;
             }
             eprintln!("seguimi startup: {pending}; retrying");
             sleep_until((Instant::now() + delay).min(deadline)).await;
             delay = (delay * 2).min(Duration::from_secs(1));
         }
+
+        let interval = test_interval("SEGUIMI_TEST_LATE_RESTORE_MS", Duration::from_secs(5));
+        while !self.startup_complete.load(Ordering::Acquire) {
+            tokio::time::sleep(interval).await;
+            self.restore_pending().await;
+        }
     }
 
-    async fn maybe_restore(&self) {
-        if !self.waiting_registration.load(Ordering::Acquire) {
-            return;
-        }
-        if self
-            .live
-            .lock()
-            .unwrap()
-            .followers
-            .values()
-            .any(Live::active)
-        {
-            self.waiting_registration.store(false, Ordering::Release);
-            return;
-        }
-        let result = async {
-            let registrations = self.registrations()?;
-            let Some(target) = Self::current(&registrations)? else {
-                return Ok(false);
-            };
-            self.startup_pass(target, &mut HashSet::new()).await
-        }
-        .await;
-        match result {
-            Ok(true) => {
-                self.waiting_registration.store(false, Ordering::Release);
-                eprintln!("seguimi startup: late restore and auto-follow complete");
-            }
-            Ok(false) => {}
-            Err(error) => eprintln!(
-                "seguimi startup: {}",
-                bounded_redaction(&error.to_string(), 1024)
-            ),
+    async fn restore_pending(&self) {
+        if let Err(error) = self.startup_step().await {
+            log_startup_error(&error);
         }
     }
 
@@ -1094,6 +1158,9 @@ impl App {
         current: &Target,
         logged_duplicates: &mut HashSet<Uuid>,
     ) -> Result<bool> {
+        if !self.config.restore && !self.config.auto_follow {
+            return Ok(true);
+        }
         let owner = Owner::Session(current.key.clone());
         let mut saved: Vec<_> = self
             .store
@@ -1304,6 +1371,13 @@ fn follower_document(
     .expect("follower document is serializable")
 }
 
+fn log_startup_error(error: &crate::Error) {
+    eprintln!(
+        "seguimi startup: {}",
+        bounded_redaction(&error.to_string(), 1024)
+    );
+}
+
 fn finding_counts(definition: &Definition) -> Counts {
     let mut counts = [0; 6];
     for record in definition.findings.values() {
@@ -1497,7 +1571,7 @@ fn router(app: Arc<App>) -> McpRouter {
         .tool(ToolBuilder::new("finding").description("Read or change a finding. Read seguimi://schemas/finding for the names accepted by fields.")
             .output_schema(documents::finding_tool_schema())
             .extractor_handler(app.clone(), |State(app): State<Arc<App>>, Json(input): Json<FindingInput>| async move {
-                let result = app.finding(input).await;
+                let result = app.finding(input);
                 app.refresh_subscriptions();
                 response(result)
             }).build())
@@ -1580,7 +1654,6 @@ pub async fn serve() -> Result<()> {
         eprintln!("seguimi: server registry unavailable at depth {depth}, using breadcrumb and worker depth: {error}");
         None
     });
-    let restore_or_follow = config.restore || config.auto_follow;
     let mut limits = Limits::default();
     limits.max_sessions = MAX_FOLLOWERS;
     limits.settlement_timeout = Duration::from_secs(3);
@@ -1601,7 +1674,8 @@ pub async fn serve() -> Result<()> {
         host: process::host(),
         live: Mutex::default(),
         resources: resources::Subscriptions::default(),
-        waiting_registration: AtomicBool::new(false),
+        startup_complete: AtomicBool::new(false),
+        startup_lock: tokio::sync::Mutex::default(),
     });
     let resource_app = app.clone();
     let mut transport = StdioTransport::new(router(app.clone()))
@@ -1613,20 +1687,7 @@ pub async fn serve() -> Result<()> {
         }));
     let handle = transport.handle();
     let auto = async {
-        if restore_or_follow && let Err(error) = app.startup().await {
-            eprintln!(
-                "seguimi startup: {}",
-                bounded_redaction(&error.to_string(), 1024)
-            );
-        }
-        if app.waiting_registration.load(Ordering::Acquire) {
-            let end = Instant::now() + Duration::from_secs(10 * 60);
-            let interval = test_interval("SEGUIMI_TEST_LATE_RESTORE_MS", Duration::from_secs(5));
-            while Instant::now() < end && app.waiting_registration.load(Ordering::Acquire) {
-                sleep_until((Instant::now() + interval).min(end)).await;
-                app.maybe_restore().await;
-            }
-        }
+        app.startup().await;
         std::future::pending::<()>().await;
     };
     let cleanup = async {

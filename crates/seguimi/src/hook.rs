@@ -157,7 +157,7 @@ fn stop(store: &Store, key: &SessionKey) -> Result<Option<Value>> {
         let Some(definition) = store.get_readable(follower) else {
             continue;
         };
-        if !can_block(&definition, key) {
+        if !can_block(&definition, key) || !store.is_leased(follower)? {
             continue;
         }
         for (&index, record) in &definition.findings {
@@ -174,7 +174,7 @@ fn stop(store: &Store, key: &SessionKey) -> Result<Option<Value>> {
     let mut selected = 0;
     for (_, id) in choices {
         store.update(id.follower, false, |definition| {
-            if !can_block(definition, key) {
+            if !can_block(definition, key) || !store.is_leased(id.follower)? {
                 return Ok(None);
             }
             let Some(record) = definition.findings.get_mut(&id.index).filter(|record| {
@@ -202,7 +202,7 @@ fn stop(store: &Store, key: &SessionKey) -> Result<Option<Value>> {
     if selected == 0 {
         return Ok(None);
     }
-    reason.push_str("\n[seguimi] Use the `finding` tool with each finding ID and an action of `ack`, `dismiss` or `resolve` before stopping. If the follower is inactive, use `resume` first.");
+    reason.push_str("\n[seguimi] Use the `finding` tool with each finding ID and an action of `ack`, `dismiss` or `resolve` before stopping.");
     Ok(Some(json!({"decision":"block", "reason":reason})))
 }
 
