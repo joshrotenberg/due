@@ -3,7 +3,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::state::SessionKey;
+use crate::state::{ReviewerStart, SessionKey};
 
 #[derive(
     Clone, Copy, Debug, Deserialize, Eq, JsonSchema, Ord, PartialEq, PartialOrd, Serialize,
@@ -118,6 +118,9 @@ pub struct Attribution {
     pub id: Uuid,
     pub completed_at: u64,
     pub provenance: Option<serde_json::Value>,
+    pub reviewer_start: Option<ReviewerStart>,
+    pub resume_error: Option<String>,
+    pub transcript_note: Option<String>,
     #[serde(default)]
     pub warnings: Vec<String>,
 }
@@ -144,6 +147,8 @@ pub struct Record {
     updated_at: Option<u64>,
     review: Option<Attribution>,
     range: Option<Range>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin_session: Option<SessionKey>,
     #[serde(default)]
     notes: Vec<Note>,
     pub pending_recheck: Option<Uuid>,
@@ -161,6 +166,7 @@ impl Record {
             updated_at: Some(review.completed_at),
             range: Some(range),
             review: Some(review.clone()),
+            origin_session: None,
             notes: Vec::new(),
             pending_recheck: None,
         }
@@ -201,8 +207,13 @@ impl Record {
         matches!(self.status(), Status::New | Status::Delivered)
     }
 
+    pub fn preserve_origin(&mut self, session: &SessionKey) {
+        self.origin_session.get_or_insert_with(|| session.clone());
+    }
+
     pub fn document(&self, id: Id, session: &SessionKey) -> serde_json::Value {
         let finding = &self.finding;
+        let session = self.origin_session.as_ref().unwrap_or(session);
         serde_json::json!({
             "id": id.to_string(), "follower": id.follower, "session": session,
             "severity": finding.severity, "title": finding.title, "detail": finding.detail,

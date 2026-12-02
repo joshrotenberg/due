@@ -286,6 +286,25 @@ impl Follow {
     /// Follow new records after recovering context from a bounded suffix.
     /// Returns the replayed events and the byte offset where the suffix began.
     pub fn open_tail(file: &SessionFile, limit: usize) -> io::Result<(Self, Vec<Event>, u64)> {
+        Self::open_suffix(file, limit, None)
+    }
+
+    /// Recover new events from a bounded suffix after a reviewed byte position.
+    /// Earlier lines inside the suffix prime the parser without yielding events.
+    /// If the position is older than the suffix, return the suffix's start.
+    pub fn open_tail_after(
+        file: &SessionFile,
+        limit: usize,
+        position: u64,
+    ) -> io::Result<(Self, Vec<Event>, u64)> {
+        Self::open_suffix(file, limit, Some(position))
+    }
+
+    fn open_suffix(
+        file: &SessionFile,
+        limit: usize,
+        position: Option<u64>,
+    ) -> io::Result<(Self, Vec<Event>, u64)> {
         if file.compressed {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -295,20 +314,36 @@ impl Follow {
         let (bytes, start) = transcript_tail(file, limit)?;
         let mut steps = Steps::new(file.provider);
         let mut events = Vec::new();
-        feed(&mut steps, &bytes, &mut events);
-        steps.flush(&mut events);
+        let offset = start + bytes.len() as u64;
+        let from = position.unwrap_or(start).max(start);
+        if from > offset || (from > start && bytes[(from - start) as usize - 1] != b'\n') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "saved position is outside the complete transcript records",
+            ));
+        }
+        let (before, after) = bytes.split_at((from - start) as usize);
+        if !before.is_empty() {
+            feed(&mut steps, before, &mut events);
+            steps.flush(&mut events);
+            events.clear();
+        }
+        feed(&mut steps, after, &mut events);
+        if position.is_none() {
+            steps.flush(&mut events);
+        }
         Ok((
             Self {
                 file: file.clone(),
                 steps,
-                offset: start + bytes.len() as u64,
+                offset,
                 ready: VecDeque::new(),
                 active: Instant::now(),
                 noted: 0,
                 quiet_after: Duration::ZERO,
             },
             events,
-            start,
+            from,
         ))
     }
 
@@ -504,6 +539,26 @@ mod tests {
         assert_eq!(events.len(), 3);
         assert_eq!(start, (old.len() + 1) as u64);
         assert_eq!(end, text.len() as u64);
+    }
+
+    #[test]
+    fn catch_up_uses_earlier_records_for_context_without_replaying_them() {
+        let dir = TestDir::new();
+        let file = write(&dir, NAME, &[STARTED, PROMPT]);
+        let saved = file.path.metadata().unwrap().len();
+        append(&file, &format!("{COMPLETE}\n"));
+
+        let (follow, events, start) = Follow::open_tail_after(&file, 8192, saved).unwrap();
+        assert_eq!(start, saved);
+        assert!(matches!(events.as_slice(), [Event::Ended { .. }]));
+        assert_eq!(follow.counts().ended, 1);
+        assert_eq!(follow.position(), Some(saved + COMPLETE.len() as u64 + 1));
+
+        let (_, events, start) =
+            Follow::open_tail_after(&file, 8192, follow.position().unwrap()).unwrap();
+        assert!(start > saved);
+        assert!(events.is_empty());
+        assert!(Follow::open_tail_after(&file, 8192, saved - 1).is_err());
     }
 
     #[test]

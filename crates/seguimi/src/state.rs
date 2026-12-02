@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     fs::{self, File, OpenOptions, TryLockError},
     io::{self, BufReader, Write},
     path::{Path, PathBuf},
@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use due_core::Provider;
+use due_core::{Provider, SavedSession};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use tempfile::NamedTempFile;
@@ -57,7 +57,7 @@ impl Target {
     }
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Owner {
     Session(SessionKey),
@@ -71,6 +71,11 @@ pub struct Definition {
     pub target: Target,
     pub settings: Settings,
     pub reviewer: ReviewerPlan,
+    pub reviewer_timeout: Option<Duration>,
+    pub saved_session: Option<SavedSession>,
+    pub transcript: Option<Checkpoint>,
+    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    pub attempted_rechecks: HashSet<Uuid>,
     pub paused: bool,
     pub last_review: Option<Review>,
     pub error: Option<String>,
@@ -92,11 +97,77 @@ pub struct Review {
     pub completed_at: Option<u64>,
     pub reason: String,
     pub reviewer_session: Option<String>,
+    pub reviewer_start: Option<ReviewerStart>,
+    pub resume_error: Option<String>,
+    pub transcript_note: Option<String>,
     pub provenance: Option<Value>,
     pub error: Option<String>,
     #[serde(default)]
     pub warnings: Vec<String>,
 }
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewerStart {
+    Fresh,
+    Resumed,
+    FreshAfterRestart,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Checkpoint {
+    pub position: u64,
+    pub file: FileIdentity,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct FileIdentity {
+    size: u64,
+    modified_at: Option<SystemTime>,
+    device: Option<u64>,
+    inode: Option<u64>,
+}
+
+impl FileIdentity {
+    pub fn read(path: &Path) -> io::Result<Self> {
+        let metadata = path.metadata()?;
+        if !metadata.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "transcript is not a regular file",
+            ));
+        }
+        #[cfg(unix)]
+        let (device, inode) = {
+            use std::os::unix::fs::MetadataExt;
+            (Some(metadata.dev()), Some(metadata.ino()))
+        };
+        #[cfg(not(unix))]
+        let (device, inode) = (None, None);
+        Ok(Self {
+            size: metadata.len(),
+            modified_at: metadata.modified().ok(),
+            device,
+            inode,
+        })
+    }
+
+    pub fn continues(&self, saved: &Checkpoint, compressed: bool) -> bool {
+        if compressed {
+            return self == &saved.file;
+        }
+        self.device == saved.file.device
+            && self.inode == saved.file.inode
+            && self.size >= saved.position
+            && self.size >= saved.file.size
+            && (self.size > saved.file.size && self.modified_at >= saved.file.modified_at
+                || self.modified_at == saved.file.modified_at)
+    }
+}
+
+// Carry a clone through detached cleanup so a contender cannot resume while
+// the prior native worker is still settling.
+pub type Lease = Arc<File>;
 
 #[derive(Serialize)]
 pub struct PendingRecheck {
@@ -391,6 +462,42 @@ impl Store {
         self.followers().join(format!("{id}.json"))
     }
 
+    fn lease_path(&self, id: Uuid) -> PathBuf {
+        self.followers().join("leases").join(format!("{id}.lock"))
+    }
+
+    pub fn try_lease(&self, id: Uuid) -> Result<Option<Lease>> {
+        let _lock = lock(&self.lock_path(id), true)?;
+        if !self.path(id).try_exists()? {
+            return Ok(None);
+        }
+        self.open_lease(id)
+    }
+
+    fn open_lease(&self, id: Uuid) -> Result<Option<Lease>> {
+        let path = self.lease_path(id);
+        fs::create_dir_all(path.parent().unwrap())?;
+        Ok(lock(&path, false)?.map(Arc::new))
+    }
+
+    pub fn is_leased(&self, id: Uuid) -> Result<bool> {
+        let file = match File::open(self.lease_path(id)) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.into()),
+        };
+        match file.try_lock_shared() {
+            Ok(()) => Ok(false),
+            Err(TryLockError::WouldBlock) => Ok(true),
+            Err(TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+
+    pub fn lock_auto_follow(&self) -> Result<File> {
+        fs::create_dir_all(self.followers())?;
+        lock_briefly(&self.followers().join("auto-follow.lock"))
+    }
+
     fn session_dir(&self, key: &SessionKey) -> PathBuf {
         self.followers()
             .join("by-session")
@@ -431,15 +538,21 @@ impl Store {
         Ok(())
     }
 
-    pub fn create(&self, definition: &Definition) -> Result<()> {
+    pub fn create(&self, definition: &Definition) -> Result<Lease> {
         fs::create_dir_all(self.followers())?;
         let _lock = lock(&self.lock_path(definition.id), true)?;
-        self.add_to_index(definition)?;
-        if let Err(error) = write(&self.path(definition.id), definition) {
+        let lease = self
+            .open_lease(definition.id)?
+            .ok_or("new follower lease is already held")?;
+        let published = self
+            .add_to_index(definition)
+            .and_then(|()| write(&self.path(definition.id), definition));
+        if let Err(error) = published {
             let _ = self.remove_from_index(definition.id, &definition.target.key);
+            let _ = remove_file(&self.lease_path(definition.id));
             return Err(error);
         }
-        Ok(())
+        Ok(lease)
     }
 
     pub fn get(&self, id: Uuid) -> Result<Option<Definition>> {
@@ -483,10 +596,24 @@ impl Store {
             }
             Err(error) => return Err(error),
         };
+        let previous_target = definition.target.key.clone();
         let result = change(&mut definition)?;
         if result.is_some() {
             definition.cap_history();
-            write(&path, &definition)?;
+            let retargeted = previous_target != definition.target.key;
+            if retargeted {
+                self.add_to_index(&definition)?;
+            }
+            if let Err(error) = write(&path, &definition) {
+                if retargeted {
+                    let _ = self.remove_from_index(id, &definition.target.key);
+                }
+                return Err(error);
+            }
+            if retargeted && SessionKey::valid_id(&previous_target.id) {
+                // An obsolete entry is harmless because delivery rechecks the target.
+                let _ = self.remove_from_index(id, &previous_target);
+            }
             self.changed.notify_one();
         }
         Ok(result)
@@ -501,8 +628,11 @@ impl Store {
         let _lock = lock(&self.lock_path(id), true)?;
         let definition = self.get(id)?.ok_or("unknown follower ID")?;
         fs::remove_file(self.path(id))?;
+        // Follower IDs are never reused. Contenders must recheck the definition
+        // after acquiring the lease, so the retired lock inode can be unlinked.
+        let _ = remove_file(&self.lease_path(id));
         if SessionKey::valid_id(&definition.target.key.id) {
-            self.remove_from_index(id, &definition.target.key)?;
+            let _ = self.remove_from_index(id, &definition.target.key);
         }
         Ok(())
     }
@@ -667,6 +797,10 @@ mod tests {
                 .reviewer(&Settings::default(), Provider::Claude)
                 .unwrap()
                 .0,
+            reviewer_timeout: None,
+            saved_session: None,
+            transcript: None,
+            attempted_rechecks: Default::default(),
             paused: false,
             last_review: None,
             error: None,
@@ -693,6 +827,9 @@ mod tests {
             id: Uuid::new_v4(),
             completed_at: 1000,
             provenance: None,
+            reviewer_start: None,
+            resume_error: None,
+            transcript_note: None,
             warnings: Vec::new(),
         }
     }

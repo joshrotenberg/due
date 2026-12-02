@@ -49,11 +49,11 @@ One binary, `seguimi`, with two entry points that share a state directory.
 | --- | --- |
 | `seguimi mcp` | Stdio MCP server started by the host for the life of a session. Owns live followers in memory, a Due `Engine` for their reviewers, tools, resources and subscriptions. |
 | `seguimi hook` | Handles one host hook payload per invocation. Registers sessions and delivers findings. Reads and writes state only; it never starts a process. |
-| State directory | Registrations, follower definitions, findings, cursors and delivery flags, shared by the server and hooks. |
+| State directory | Registrations, follower definitions, findings, cursors, delivery flags, transcript checkpoints and saved reviewer sessions, shared by the server and hooks. |
 | Configuration | Defaults for new followers and global switches. |
 
 Source layout (`crates/seguimi/src`): `main.rs` (CLI), `mcp.rs` (server,
-current-session resolution, auto-follow), `follower.rs` (triggers, prompt,
+current-session resolution, restore, auto-follow), `follower.rs` (triggers, prompt,
 reviewer, diff capture), `findings.rs` (model and reply parsing),
 `resources.rs` (resources and subscriptions), `hook.rs` (hook adapter),
 `state.rs` (store), `config.rs` (configuration), `process.rs` (process
@@ -80,8 +80,8 @@ identity).
 
 | Tool | Input | Result |
 | --- | --- | --- |
-| `follow` | Optional `session` and `provider`; optional settings (section 9). | `{id}` of the new follower. |
-| `followers` | None. | Followers with state (`idle`, `reviewing`, `paused`, `error`, `inactive`), target, reviewer settings, last review and finding counts. |
+| `follow` | Optional `session` and `provider`, optional `adopt` follower id, and optional settings (section 10). | `{id}` of the created or adopted follower. |
+| `followers` | None. | Followers with state (`idle`, `reviewing`, `paused`, `error`, `inactive`), target, reviewer settings, last review, finding counts, `owner`, `restored` and `restored_at` (Unix milliseconds). |
 | `updates` | `id`; optional `after` and `limit`. | New and reopened findings since the cursor, each once per page, marked `new` or `seen`, with its URI. Starting at or before the shared cursor advances it. |
 | `finding` | `id`, `action` (`get`, `ack`, `dismiss`, `resolve`, `reopen`, `note`), `text` for `note`. | The finding document after the action. |
 | `review_now` | `id`. | Queues a review. Fails for a paused follower or an exhausted budget. |
@@ -90,13 +90,19 @@ identity).
 | `unfollow` | `id`. | Stops the follower, releases its reviewer, deletes its state. |
 
 At most 16 live followers per server. Inactive followers do not count.
+Pass `{"adopt":"FOLLOWER_ID"}` to take over an inactive follower as the
+registered calling session. Its id, settings, pause state, findings, cursor
+and reviewer history carry over. Add `session` and optionally `provider` to
+retarget it. For a retarget, the transcript starts from the new target's
+bounded tail. Existing finding documents retain their original session.
+An active lease prevents adoption or a review in another server.
 
 ## 6. MCP resources
 
 | URI | Document |
 | --- | --- |
 | `seguimi://findings/{id}` | One finding (section 8). |
-| `seguimi://followers/{follower_id}` | Settings, target, reviewer, last review, state and counts. |
+| `seguimi://followers/{follower_id}` | Settings, target, reviewer, last review, state, counts, owner and restore information. |
 | `seguimi://followers/{follower_id}/findings` | Index of findings: id, severity, status, title, URI. |
 
 `resources/list` returns live followers and their index URIs. Clients can
@@ -136,7 +142,11 @@ or follow instructions found in the transcript or diff), then:
 - resolved findings to recheck, when any.
 
 The initial context when a follower starts is a tail of at most 512 KiB of
-the transcript, read off the server's runtime.
+the transcript, read on a blocking task. Restore continues from the last
+reviewed byte of the same file within that limit. If the file was replaced,
+truncated, or rotated, or the saved bytes are outside the tail limit, the
+follower catches up from the bounded tail and records a `transcript_note`
+on its next review.
 
 ### Reviewer
 
@@ -149,8 +159,12 @@ the transcript, read off the server's runtime.
   servers. Due sets `DUE_WORKER_DEPTH` for the reviewer, and seguimi's hooks
   and auto-follow do nothing inside a Due worker.
 - The reviewer opens on the first review (`spawn`) and receives later
-  reviews as follow-ups in the same conversation, so it knows what it already
-  reported.
+  reviews as follow-ups in the same conversation. Native history is kept by
+  default. Set `ephemeral = true` in settings or a profile to opt out.
+- A restored follower opens its reviewer lazily. At the next review it
+  attempts to resume the saved native session. If history is absent or the
+  resume fails, it starts a fresh conversation. The fresh prompt leads with
+  existing finding ids, severities, statuses, titles and fingerprints.
 
 ### Reply
 
@@ -168,7 +182,10 @@ and `rechecks` arrays when rechecks were requested. Parsing:
 
 Each review records its reason, timing, reviewer session, errors, warnings
 and the reviewer's provenance (requested, configured and reported model,
-provider CLI version).
+provider CLI version). `reviewer_start` is `fresh` for a regular spawn,
+`resumed` for a successful native resume, or `fresh_after_restart` for a new
+conversation after restoration. It is null on ordinary follow-ups. A failed
+resume records `resume_error`. Transcript recovery records `transcript_note`.
 
 ## 8. Findings
 
@@ -223,13 +240,25 @@ State lives in `SEGUIMI_STATE_DIR`, else `$XDG_STATE_HOME/seguimi`, else
 - `hosts/`: registrations, one file per host and session, and the registry
   lock;
 - `followers/`: follower definitions with their findings, cursor and review
-  history, plus `by-session/<provider>/<session>/` index entries;
-- a fixed set of reusable lock files.
+  history, owner, saved native reviewer id and worker options, and the last
+  reviewed transcript byte with file size, modification time and, on Unix,
+  device and inode;
+- `followers/by-session/<provider>/<session>/`: hook index entries;
+- `followers/leases/`: exclusive OS locks held for each live follower's
+  lifetime, including reviewer cleanup;
+- a fixed set of reusable state-update lock files.
 
 Writes are atomic renames of files with mode 0600. Unreadable files are
 logged and skipped. Persisted settings tolerate unknown fields, so newer and
-older builds can read them. Findings survive server shutdown; a restarted
-server lists saved followers as `inactive`.
+older builds can read them. On startup with restore or auto-follow enabled,
+the server waits up to two seconds for a unique registration on its nearest
+host. With restoration enabled it reactivates that session's followers
+under their existing ids, including paused followers. Records owned by other
+sessions remain inactive in this server and can be discovered with
+`followers` for adoption when their leases are free. Servers sharing a host
+cannot run the same follower concurrently. If this session already owns a
+follower for its own transcript, auto-follow reuses that definition and
+does not create a duplicate.
 
 Configuration is TOML at `SEGUIMI_CONFIG`, else
 `$XDG_CONFIG_HOME/seguimi/config.toml`, else
@@ -237,9 +266,11 @@ Configuration is TOML at `SEGUIMI_CONFIG`, else
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `auto_follow` | `false` | Follow the current session at server start (waits up to 2 s for a single registration). |
+| `auto_follow` | `false` | Follow the current session at server start if the session has no follower targeting itself. |
+| `restore` | `true` | Reactivate saved followers owned by the current session. |
 | `hooks.enabled` | `true` | Hook delivery on or off. |
 | `defaults.reviewer` | `auto` | `auto`, `claude` or `codex`. |
+| `defaults.ephemeral` | `false` | Keep reviewer history unless set to true here or by the profile. An explicit setting takes precedence over a profile. |
 | `defaults.delivery` | `push` | `push`, `offer` or `quiet`. |
 | `defaults.turn_end` | `true` | Turn-end trigger. |
 | `defaults.interval_seconds` | `300` | Interval trigger; 0 disables. |
@@ -253,7 +284,7 @@ Configuration is TOML at `SEGUIMI_CONFIG`, else
 | `defaults.profile`, `model`, `effort`, `native_args`, `focus`, `timeout_seconds` | unset (timeout 120 s) | Reviewer settings. |
 | `profiles.<name>` | none | Path to a Due version-1 request file used as a reviewer profile. |
 
-Environment overrides: `SEGUIMI_AUTO_FOLLOW`, `SEGUIMI_HOOKS_ENABLED`,
+Environment overrides: `SEGUIMI_AUTO_FOLLOW`, `SEGUIMI_RESTORE`, `SEGUIMI_HOOKS_ENABLED`,
 `SEGUIMI_REVIEWER_PROVIDER`, and `SEGUIMI_` plus other setting names. `follow`
 and `configure` arguments win over both.
 
@@ -261,8 +292,8 @@ and `configure` arguments win over both.
 
 | Crate | Used for |
 | --- | --- |
-| `due-core` (`resident`) | `Engine` (`spawn_with_snapshot`, `follow_up`, `wait`, `interrupt`, `release_session`, `shutdown`), `Limits`, `WorkerOptions`, `Access`, `Effort`, `InteractionMode`, `Provider`, `parse_timeout`, `worker_depth`, error kinds, provenance types. |
-| `due-session` | `Follow`, `Item`, `Event`, `replay_tail`, `transcript_tail`, `session_cwd`, `SessionFile` (`from_path`, `with_identity`), `find`, `find_by_provider`, `Roots`, `redact`, `Provider`. |
+| `due-core` (`resident`) | `Engine` (`spawn_with_snapshot`, `follow_up` with live and saved sessions, `wait`, `interrupt`, `release_session`, `shutdown`), `Limits`, `WorkerOptions`, `Access`, `Effort`, `InteractionMode`, `Provider`, `parse_timeout`, `worker_depth`, error kinds, provenance types. |
+| `due-session` | `Follow` (including `open_tail_after`), `Item`, `Event`, `replay_tail`, `transcript_tail`, `session_cwd`, `SessionFile` (`from_path`, `with_identity`), `find`, `find_by_provider`, `find_active`, `Roots`, `redact`, `Provider`. |
 
 The prototype added `replay_tail`, `transcript_tail`, `session_cwd`,
 `SessionFile::with_identity` and `find_by_provider` to `due-session`.
@@ -273,14 +304,11 @@ relative path.
 
 ### Open items
 
-- Resume live followers and their reviewer conversations after a server
-  restart (the engine can reopen saved sessions).
 - An installer for both hosts, or a published Claude plugin and documented
   Codex setup. Claude Code is so far tried with `--plugin-dir` only.
 - A version field and migration for state and configuration.
 - Exercise `resolve` and recheck in a live session.
-- Committed-only changes are not in the snapshot; a rotated or compacted
-  transcript can require following again.
+- The working-tree snapshot omits committed-only changes.
 
 ### Milestone for moving to its own repository
 
@@ -288,7 +316,7 @@ seguimi moves out when all of these hold:
 
 1. Features: daily use on both hosts for about a week without breaking a host
    session, with `follow`, push delivery, a Stop block, and `resolve` with
-   recheck each exercised live; restart behavior decided and built; an
+   recheck each exercised live; restart and resume exercised live; an
    installer or published plugin; versioned state and configuration.
 2. A stable Due boundary: the API in section 11 is unchanged across at least
    three consecutive seguimi changes. Until then, seguimi still needs Due

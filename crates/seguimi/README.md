@@ -83,8 +83,8 @@ Run the following commands from the directory you want the host to work in.
 
 | Tool | Arguments and behavior |
 | --- | --- |
-| `follow` | `{}` selects the current session. Pass `{"session":"SESSION_ID","provider":"codex"}` to select a session explicitly. A unique ID prefix also works. Pass per-follower settings as additional fields. |
-| `followers` | Lists targets, reviewer settings, last review provenance and finding counts. States are `idle`, `reviewing`, `paused`, `error` and `inactive`. Only live followers count toward the follower limit. |
+| `follow` | `{}` selects the current session. Pass `{"session":"SESSION_ID","provider":"codex"}` to select a session explicitly. A unique ID prefix also works. Pass `{"adopt":"FOLLOWER_ID"}` to reactivate an inactive follower under your registered session. Add `session` and optionally `provider` to retarget it. Pass per-follower settings as additional fields. |
+| `followers` | Lists targets, reviewer settings, last review provenance and finding counts. States are `idle`, `reviewing`, `paused`, `error` and `inactive`. Only live followers count toward the follower limit. Inactive entries show their `owner` for adoption. Restored and adopted entries include `restored: true` and `restored_at` in Unix milliseconds. |
 | `updates` | `{"id":"FOLLOWER_ID","after":0,"limit":10}` pages through new and reopened findings. Omit `after` to start at the shared read cursor. Each entry has a resource URI and a `new` or `seen` marker relative to the cursor. A finding appears at most once per page. Pages that start at or before the shared cursor advance it when there is progress. |
 | `finding` | Pass the finding `id` and an `action` of `get`, `ack`, `dismiss`, `resolve`, `reopen` or `note`. Pass `text` for `note`. The tool returns the current finding document. |
 | `review_now` | Pass `id` to queue a review outside the automatic schedule. A paused follower or an exhausted hourly budget rejects the request. A first manual review can use the latest existing turn. A resolution qualifies as a change until its first recheck. |
@@ -100,7 +100,7 @@ Use `resources/list` to discover live followers and their findings indexes.
 | Resource URI | JSON document |
 | --- | --- |
 | `seguimi://findings/{id}` | The finding ID, follower, target session, severity, title, detail, evidence, fingerprint, status, timestamps, originating review, transcript range and notes. Evidence is free text or a list of paths with optional line numbers. |
-| `seguimi://followers/{follower_id}` | Follower settings and target, reviewer and last review, state and finding counts. |
+| `seguimi://followers/{follower_id}` | Follower settings and target, reviewer and last review, state, finding counts, owner and restore information. |
 | `seguimi://followers/{follower_id}/findings` | The follower's findings with each ID, severity, status, title and URI. |
 
 Read any of these with `resources/read`. A finding's ID stays the same when it
@@ -138,6 +138,7 @@ Put TOML in `$XDG_CONFIG_HOME/seguimi/config.toml` (defaulting to
 
 ```toml
 auto_follow = false
+restore = true
 
 [hooks]
 enabled = true
@@ -162,12 +163,16 @@ capture_diff = true
 # native_args = ["-c", "approval_policy=\"never\""]
 # focus = "Error handling and regressions"
 # timeout_seconds = 120
+# ephemeral = true  # Opt out of native reviewer history
 
 # [profiles]
 # correctness = "reviewer.json"
 ```
 
-- `auto_follow` waits up to two seconds for a single nearest-host registration. It logs why it gives up when the host is unregistered or shared by multiple sessions.
+- `restore` and `auto_follow` wait up to two seconds for a single nearest-host
+  registration. When the host has several active registrations, startup logs
+  the candidates. Use explicit session selection or adoption in that case.
+  Auto-follow skips a target already followed by this owner.
 - `reviewer` accepts `auto`, `claude` or `codex`. Auto uses the profile's
   provider if present and otherwise uses the other provider. `effort` accepts
   `low`, `medium` or `high`.
@@ -177,7 +182,9 @@ capture_diff = true
   `ephemeral` and `timeout` fields. seguimi supplies the prompt and working
   directory. Set settings fields to override profile defaults. An empty
   `native_args` list clears profile arguments. The default deadline is 120
-  seconds. Set a named profile's `ephemeral` to false to keep native history.
+  seconds. Reviewers keep native history by default. Set `ephemeral = true`
+  in reviewer settings or in the named profile to start fresh after every
+  MCP restart.
 - Reviewers use Due's managed read access by default. Providing native arguments
   selects the provider's native policy and Due validates the arguments before
   launch. Claude always uses strict MCP configuration. Due sets
@@ -197,7 +204,8 @@ capture_diff = true
 - `offer` announces new findings once and points to `updates`. `quiet`
   leaves delivery to `updates`. Severities are `low`, `medium`, `high`, and
   `critical`.
-- Environment overrides use `SEGUIMI_AUTO_FOLLOW`, `SEGUIMI_HOOKS_ENABLED`,
+- Environment overrides use `SEGUIMI_AUTO_FOLLOW`, `SEGUIMI_RESTORE`,
+  `SEGUIMI_HOOKS_ENABLED`,
   `SEGUIMI_REVIEWER_PROVIDER` for `reviewer`, or the other uppercase settings
   names with `SEGUIMI_` prepended. Use raw strings
   for string settings and JSON for booleans, numbers and arrays. Settings
@@ -219,13 +227,33 @@ Host registrations and follower state live under `SEGUIMI_STATE_DIR` or
 replacement and a fixed set of reusable locks protect cursors and delivery
 flags. Hooks read the follower index for the payload's session and skip busy
 or unreadable records. A follower keeps up to 500 findings, evicting the
-oldest dismissed or resolved findings first. Findings remain available after
-MCP shutdown. A fresh server lists saved followers as inactive when it can
-identify their owner. Use `follow` for a new live reviewer.
+oldest dismissed or resolved findings first. The working-tree snapshot has a
+32 KiB limit and omits committed-only changes. Redaction recognizes common
+secret shapes. Review prompts can still contain private project content.
 
-Initial transcript context comes from a tail of up to 512 KiB. Compressed
-archives must be streamed to find their tail. A replaced, rotated or compacted
-transcript can require attaching again. The working-tree snapshot has a 32 KiB
-limit and omits committed-only changes. Redaction recognizes common secret
-shapes. Review prompts can still contain private project content. Shutdown
-allows five seconds for worker cleanup.
+## Restart and adoption
+
+A new server restores followers owned by the same registered session.
+The original follower id, settings, findings, read cursor and pause state
+carry over. Each live follower holds an exclusive lease in the state
+directory, including during worker cleanup. Another server cannot restore,
+adopt or run it until the lease is free. Shutdown allows five seconds for
+worker cleanup.
+
+Followers owned by another session remain inactive in this server. If the
+lease is free, use `followers` to find the owner and `follow` with `adopt` to
+take over a follower. Pass the new `session` when continuing in another
+transcript. Earlier findings retain their original session. Set
+`restore = false` or `SEGUIMI_RESTORE=false` to leave saved followers
+inactive until adoption.
+
+Seguimi saves the last reviewed byte and transcript identity. It catches up
+from that byte in the same file, within the 512 KiB tail limit. A replaced,
+truncated, rotated or retargeted transcript starts from the bounded tail.
+The next review records transcript recovery in `transcript_note`.
+Compressed archives must be streamed to find their tail.
+
+The next review resumes the saved native conversation when available. A
+fresh reviewer after restart receives a compact list of existing findings.
+Look in `last_review` for `reviewer_start` (`resumed`, `fresh_after_restart`,
+or `fresh` when first opened) and `resume_error` if native resume failed.

@@ -49,18 +49,32 @@ pub struct Settings {
     pub reviews_per_hour: u32,
     pub notes_per_delivery: usize,
     pub timeout_seconds: Option<u32>,
+    pub ephemeral: Option<bool>,
     pub idle_seconds: u32,
     pub capture_diff: bool,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub auto_follow: bool,
+    pub restore: bool,
     pub hooks: Hooks,
     #[serde(deserialize_with = "strict_settings")]
     pub defaults: Settings,
     profiles: BTreeMap<String, PathBuf>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            auto_follow: false,
+            restore: true,
+            hooks: Hooks::default(),
+            defaults: Settings::default(),
+            profiles: BTreeMap::new(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -161,8 +175,22 @@ pub struct Patch {
     pub notes_per_delivery: Option<usize>,
     #[serde(default, deserialize_with = "nullable")]
     pub timeout_seconds: Option<Option<u32>>,
+    #[serde(default, deserialize_with = "nullable")]
+    pub ephemeral: Option<Option<bool>>,
     pub idle_seconds: Option<u32>,
     pub capture_diff: Option<bool>,
+}
+
+impl Patch {
+    pub fn changes_reviewer(&self) -> bool {
+        self.reviewer.is_some()
+            || self.profile.is_some()
+            || self.model.is_some()
+            || self.effort.is_some()
+            || self.native_args.is_some()
+            || self.ephemeral.is_some()
+            || self.timeout_seconds.is_some()
+    }
 }
 
 #[derive(JsonSchema)]
@@ -192,6 +220,7 @@ impl Default for Settings {
             reviews_per_hour: 6,
             notes_per_delivery: 3,
             timeout_seconds: None,
+            ephemeral: None,
             idle_seconds: 300,
             capture_diff: true,
         }
@@ -223,6 +252,7 @@ impl Settings {
             reviews_per_hour,
             notes_per_delivery,
             timeout_seconds,
+            ephemeral,
             idle_seconds,
             capture_diff,
         );
@@ -262,6 +292,7 @@ impl Config {
             }
         }
         config.auto_follow = env_json("AUTO_FOLLOW")?.unwrap_or(config.auto_follow);
+        config.restore = env_json("RESTORE")?.unwrap_or(config.restore);
         config.hooks.enabled = env_json("HOOKS_ENABLED")?.unwrap_or(config.hooks.enabled);
         let Value::Object(mut settings) = serde_json::to_value(config.defaults)? else {
             unreachable!("settings serialize as an object");
@@ -322,10 +353,10 @@ impl Config {
                 .clone()
                 .or_else(|| profile.as_ref().map(|profile| profile.native_args.clone()))
                 .unwrap_or_default(),
-            ephemeral: profile
-                .as_ref()
-                .and_then(|profile| profile.ephemeral)
-                .unwrap_or(true),
+            ephemeral: settings
+                .ephemeral
+                .or_else(|| profile.as_ref()?.ephemeral)
+                .unwrap_or(false),
         };
         let timeout = match settings.timeout_seconds {
             Some(seconds) => Duration::from_secs(u64::from(seconds)),
