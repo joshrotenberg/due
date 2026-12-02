@@ -4,7 +4,10 @@ mod resources;
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -23,6 +26,10 @@ use uuid::Uuid;
 use crate::{
     Result,
     config::{self, Config, Patch, Reviewer, Settings},
+    documents::{
+        self, Confirmation, Counts, FollowerDetail, FollowerDocument, FollowerTarget,
+        FollowersPage, LastReview, PublicReview, ReviewSummary, Summary, Update, UpdatesPage, View,
+    },
     findings::{Id, Status, bounded_redaction},
     follower::{Control, HISTORY_LIMIT, History, Live},
     process,
@@ -42,6 +49,8 @@ struct App {
     host: Option<process::Identity>,
     live: Mutex<LiveFollowers>,
     resources: resources::Subscriptions,
+    waiting_registration: AtomicBool,
+    late_restore: tokio::sync::Mutex<()>,
 }
 
 #[derive(Default)]
@@ -87,14 +96,26 @@ struct FollowerId {
     id: String,
 }
 
+#[derive(Default, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+struct FollowersInput {
+    /// Include stored followers outside the current working directory.
+    all: bool,
+    /// Include configuration, provenance and the full review record.
+    detail: bool,
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Updates {
     id: String,
     /// Read after this cursor. Omit to continue from the shared read cursor.
     after: Option<usize>,
-    /// Maximum findings to return, from 1 to 100. Defaults to 50.
+    /// Maximum updates to return, from 1 to 100. Defaults to 10.
     limit: Option<usize>,
+    /// Include detail and evidence with each update.
+    #[serde(default)]
+    detail: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -105,6 +126,10 @@ struct FindingInput {
     action: FindingAction,
     /// Text to append when action is note.
     text: Option<String>,
+    /// Top-level fields to select on get. ID and status are always included.
+    fields: Option<Vec<String>>,
+    /// Maximum characters per long text field on get.
+    max_chars: Option<usize>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -155,22 +180,23 @@ impl App {
         }
         let mut ordinary = Vec::new();
         for registration in self.host_registrations()? {
-            if self
-                .store
-                .reviewer_depth(&registration.target.key)?
-                .is_none()
-            {
+            if !self.reviewer_target(&registration.target)? {
                 ordinary.push(registration);
             }
         }
         Ok(ordinary)
     }
 
-    fn target_depth(&self, key: &SessionKey, previous: u64) -> Result<u64> {
+    fn reviewer_target(&self, target: &Target) -> Result<bool> {
+        Ok(self.store.reviewer_depth(&target.key)?.is_some() || target.is_reviewer())
+    }
+
+    fn target_depth(&self, target: &Target, previous: u64) -> Result<u64> {
         let depth = self
             .depth
             .max(previous)
-            .max(self.store.reviewer_depth(key)?.unwrap_or(0));
+            .max(self.store.reviewer_depth(&target.key)?.unwrap_or(0))
+            .max(u64::from(target.is_reviewer()));
         if depth > self.config.max_depth {
             return Err(format!(
                 "Follower depth {depth} exceeds max_depth {}. Raise max_depth or SEGUIMI_MAX_DEPTH to allow it.",
@@ -199,14 +225,6 @@ impl App {
                 Err(AmbiguousSession(candidates).into())
             }
         }
-    }
-
-    fn owner_session(&self) -> Result<Option<SessionKey>> {
-        let registrations = self.registrations()?;
-        Ok(match registrations.as_slice() {
-            [item] => Some(item.target.key.clone()),
-            _ => None,
-        })
     }
 
     async fn follow(&self, input: FollowInput) -> Result<Value> {
@@ -249,7 +267,7 @@ impl App {
             .start(owner, target, settings, false)
             .await?
             .expect("explicit follow creates a follower");
-        let mut result = json!({"id": id});
+        let mut result = confirmation(id, "idle");
         if let Some(hint) = hint {
             result["hint"] = hint;
         }
@@ -264,7 +282,7 @@ impl App {
         for id in self.store.ids()? {
             if let Some(definition) = self.store.get_readable(id)
                 && definition.target.cwd.as_ref() == Some(cwd)
-                && self.store.reviewer_depth(&definition.target.key)?.is_none()
+                && !self.reviewer_target(&definition.target)?
                 && self.store.try_lease(id)?.is_some()
             {
                 candidates.push(json!({
@@ -343,20 +361,21 @@ impl App {
         settings: Settings,
         automatic: bool,
     ) -> Result<Option<Uuid>> {
-        if automatic && self.store.reviewer_depth(&target.key)?.is_some() {
+        if automatic && self.reviewer_target(&target)? {
             return Ok(None);
         }
-        let depth = self.target_depth(&target.key, 0)?;
+        let depth = self.target_depth(&target, 0)?;
         let control = self.control(&target, settings, false)?;
         let file = target.file();
         let initial_limit = control.settings.initial_context_bytes;
         let history =
             tokio::task::spawn_blocking(move || History::open(file, initial_limit)).await??;
         let _startup_lock = if automatic {
+            if self.reviewer_target(&target)? {
+                return Ok(None);
+            }
             let lock = self.store.lock_auto_follow()?;
-            if self.store.reviewer_depth(&target.key)?.is_some()
-                || self.has_saved_target(owner.as_ref(), &target.key)?
-            {
+            if self.has_saved_target(owner.as_ref(), &target.key)? {
                 return Ok(None);
             }
             Some(lock)
@@ -387,6 +406,7 @@ impl App {
             next_finding: 0,
             update_base: 0,
             update_log: None,
+            update_events: Default::default(),
         };
         let lease = self.store.create(&definition)?;
         live.followers.insert(
@@ -401,6 +421,7 @@ impl App {
                 None,
             ),
         );
+        self.notify_resource_list();
         Ok(Some(id))
     }
 
@@ -448,7 +469,10 @@ impl App {
         let control = self.patch_control(&definition, &target, patch)?;
         self.activate_saved(&definition, lease, owner, target, control, false)
             .await?;
-        Ok(json!({"id": id}))
+        Ok(confirmation(
+            id,
+            if definition.paused { "paused" } else { "idle" },
+        ))
     }
 
     async fn activate_saved(
@@ -461,8 +485,6 @@ impl App {
         automatic: bool,
     ) -> Result<bool> {
         let retargeted = definition.target.key != target.key;
-        let depth =
-            self.target_depth(&target.key, if retargeted { 0 } else { definition.depth })?;
         let checkpoint = if retargeted {
             None
         } else {
@@ -478,11 +500,12 @@ impl App {
             Ok::<_, crate::Error>((target, history))
         })
         .await??;
+        if automatic && self.reviewer_target(&target)? {
+            return Ok(false);
+        }
+        let depth = self.target_depth(&target, if retargeted { 0 } else { definition.depth })?;
         let mut live = self.live.lock().unwrap();
-        if automatic
-            && (self.store.reviewer_depth(&target.key)?.is_some()
-                || self.has_live_target(&live, &owner, &target.key))
-        {
+        if automatic && self.has_live_target(&live, &owner, &target.key) {
             return Ok(false);
         }
         live.admit()?;
@@ -531,6 +554,7 @@ impl App {
                 Some(restored_at),
             ),
         );
+        self.notify_resource_list();
         Ok(true)
     }
 
@@ -596,8 +620,29 @@ impl App {
         })
     }
 
-    fn followers(&self) -> Result<Value> {
-        let current = self.owner_session()?;
+    fn visible_cwd(&self, all: bool) -> Result<Option<PathBuf>> {
+        if all {
+            return Ok(None);
+        }
+        let registrations = self.registrations()?;
+        Ok(Self::current(&registrations)
+            .ok()
+            .flatten()
+            .and_then(|session| session.cwd.clone()))
+    }
+
+    fn visible(
+        all: bool,
+        cwd: Option<&std::path::Path>,
+        definition: &Definition,
+        worker: Option<&Live>,
+    ) -> bool {
+        all || worker.is_some_and(Live::active)
+            || cwd.is_some_and(|cwd| definition.target.cwd.as_deref() == Some(cwd))
+    }
+
+    fn followers(&self, input: FollowersInput) -> Result<Value> {
+        let cwd = self.visible_cwd(input.all)?;
         let live = self.live.lock().unwrap();
         let mut followers = Vec::new();
         for id in self.store.ids()? {
@@ -605,17 +650,31 @@ impl App {
                 continue;
             };
             let worker = live.followers.get(&id);
-            let local = worker.is_some_and(Live::active);
-            let leased_elsewhere = !local && self.store.try_lease(id)?.is_none();
-            let owned = self.owns(current.as_ref(), &definition);
-            let mut document = follower_document(
-                &definition,
-                worker.filter(|_| local || owned && !leased_elsewhere),
-            );
-            document["leased_elsewhere"] = json!(leased_elsewhere);
-            followers.push(document);
+            if Self::visible(input.all, cwd.as_deref(), &definition, worker) {
+                followers.push(self.describe_follower(&definition, worker, input.detail)?);
+            }
         }
-        Ok(json!({"followers": followers, "build": build_info()}))
+        let mut output = json!({"followers": followers});
+        if input.detail {
+            output["build"] = build_info();
+        }
+        Ok(output)
+    }
+
+    fn describe_follower(
+        &self,
+        definition: &Definition,
+        worker: Option<&Live>,
+        detail: bool,
+    ) -> Result<Value> {
+        let active = worker.is_some_and(Live::active);
+        let leased_elsewhere = detail && !active && self.store.try_lease(definition.id)?.is_none();
+        Ok(follower_document(
+            definition,
+            worker,
+            detail,
+            leased_elsewhere,
+        ))
     }
 
     fn owns(&self, current: Option<&SessionKey>, definition: &Definition) -> bool {
@@ -626,7 +685,7 @@ impl App {
         }
     }
 
-    fn active_id(&self, id: Uuid) -> Result<Uuid> {
+    async fn active_id(&self, id: Uuid, activate: bool) -> Result<Uuid> {
         if self
             .live
             .lock()
@@ -638,10 +697,25 @@ impl App {
             return Ok(id);
         }
         let definition = self.store.get(id)?.ok_or("unknown follower ID")?;
+        let registrations = self.registrations()?;
+        let current = Self::current(&registrations).ok().flatten();
+        if activate && self.restore_owned(&definition, current).await? {
+            return Ok(id);
+        }
+        if self
+            .live
+            .lock()
+            .unwrap()
+            .followers
+            .get(&id)
+            .is_some_and(Live::active)
+        {
+            return Ok(id);
+        }
         let reason = if self.store.try_lease(id)?.is_none() {
             "leased elsewhere"
         } else if definition.owner.is_some()
-            && !self.owns(self.owner_session()?.as_ref(), &definition)
+            && !self.owns(current.map(|target| &target.key), &definition)
         {
             "owned by another session"
         } else {
@@ -653,8 +727,36 @@ impl App {
         )
     }
 
-    fn mutation_id(&self, id: &str) -> Result<Uuid> {
-        self.active_id(id.parse().map_err(|_| "invalid follower ID")?)
+    async fn restore_owned(
+        &self,
+        definition: &Definition,
+        current: Option<&Target>,
+    ) -> Result<bool> {
+        if self
+            .live
+            .lock()
+            .unwrap()
+            .followers
+            .get(&definition.id)
+            .is_some_and(Live::active)
+        {
+            return Ok(true);
+        }
+        let (Some(current), Some(owner @ Owner::Session(key))) =
+            (current, definition.owner.as_ref())
+        else {
+            return Ok(false);
+        };
+        if key != &current.key {
+            return Ok(false);
+        }
+        self.restore_one(definition.id, owner, current, &definition.target.key, false)
+            .await
+    }
+
+    async fn mutation_id(&self, id: &str, activate: bool) -> Result<Uuid> {
+        self.active_id(id.parse().map_err(|_| "invalid follower ID")?, activate)
+            .await
     }
 
     fn update(
@@ -667,12 +769,9 @@ impl App {
             .ok_or_else(|| "unknown follower ID".into())
     }
 
-    fn updates(&self, input: Updates) -> Result<Value> {
-        let id = self.mutation_id(&input.id)?;
-        let limit = input.limit.unwrap_or(50);
-        if !(1..=100).contains(&limit) {
-            return Err("limit must be 1 to 100".into());
-        }
+    async fn updates(&self, input: Updates) -> Result<Value> {
+        let id = self.mutation_id(&input.id, false).await?;
+        let limit = page_limit(input.limit)?;
         let mut response = None;
         self.store.update(id, true, |definition| {
             let previous = definition.cursor;
@@ -680,49 +779,74 @@ impl App {
             if after > definition.update_count() {
                 return Err("cursor is beyond the end of this follower's findings".into());
             }
-            let mut selected = HashMap::new();
             let mut cursor = definition.update_count();
-            for (position, index) in definition.updates_after(after) {
-                if selected.len() == limit && !selected.contains_key(&index) {
+            let mut entries = definition.updates_after(after);
+            let mut page = Vec::new();
+            let mut selected = HashSet::new();
+            for (position, index) in entries.by_ref() {
+                // Keep each finding unique within a page without discarding verdicts.
+                if page.len() == limit || !selected.insert(index) {
                     cursor = position - 1;
                     break;
                 }
-                selected.insert(index, position);
+                let record = &definition.findings[&index];
+                page.push(Update {
+                    summary: Summary::new(definition.finding_id(index), record),
+                    event: definition.event_at(position, index),
+                    detail: input.detail.then_some(record.finding.detail.as_str()),
+                    evidence: input.detail.then_some(&record.finding.evidence),
+                });
             }
-            let mut selected: Vec<_> = selected.into_iter().collect();
-            selected.sort_by_key(|(_, position)| *position);
-            let updates = selected
-                .into_iter()
-                .map(|(index, position)| {
-                    let id = definition.finding_id(index);
-                    json!({
-                        "cursor": position,
-                        "status": if position > previous { "new" } else { "seen" },
-                        "uri": id.uri(),
-                        "finding": definition.findings[&index].document(id, &definition.target.key),
-                    })
-                })
-                .collect::<Vec<_>>();
+            let more = if cursor < definition.update_count() {
+                1 + entries.by_ref().count()
+            } else {
+                0
+            };
+            response = Some(serde_json::to_value(UpdatesPage {
+                id,
+                cursor,
+                more,
+                updates: page,
+            })?);
+            drop(entries);
             if after <= previous {
                 definition.cursor = previous.max(cursor);
             }
-            response = Some(json!({"id": id, "cursor": cursor, "updates": updates}));
             Ok((definition.cursor != previous).then_some(()))
         })?;
         response.ok_or_else(|| "unknown follower ID".into())
     }
 
-    fn finding(&self, input: FindingInput) -> Result<Value> {
+    async fn finding(&self, input: FindingInput) -> Result<Value> {
         let id: Id = input.id.parse()?;
         if input.text.is_some() && !matches!(input.action, FindingAction::Note) {
             return Err("text is only accepted for the note action".into());
         }
         if matches!(input.action, FindingAction::Get) {
-            return self
-                .resource_document(resources::Uri::Finding(id))?
-                .ok_or_else(|| "unknown finding ID".into());
+            let definition = self.store.get(id.follower)?.ok_or("unknown finding ID")?;
+            if let Ok(registrations) = self.registrations()
+                && let Ok(current) = Self::current(&registrations)
+                && let Err(error) = self.restore_owned(&definition, current).await
+            {
+                eprintln!(
+                    "seguimi: could not restore follower for finding get: {}",
+                    bounded_redaction(&error.to_string(), 1024)
+                );
+            }
+            let record = definition
+                .findings
+                .get(&id.index)
+                .ok_or("unknown finding ID")?;
+            let view = View {
+                fields: input.fields,
+                max_chars: input.max_chars,
+            };
+            return Ok(view.apply(record.document(id, &definition.target.key)));
         }
-        let follower = self.active_id(id.follower)?;
+        if input.fields.is_some() || input.max_chars.is_some() {
+            return Err("fields and max_chars are only accepted for the get action".into());
+        }
+        let follower = self.active_id(id.follower, true).await?;
         self.update(follower, |definition| {
             let record = definition
                 .findings
@@ -746,26 +870,32 @@ impl App {
                 }
                 FindingAction::Get => unreachable!("get is read before opening a transaction"),
             }
-            let document = record.document(id, &definition.target.key);
-            if before != Status::New && record.status() == Status::New {
+            let status = record.status();
+            if before != Status::New && status == Status::New {
                 definition.record_reopen(id.index);
             }
-            Ok(document)
+            Ok(serde_json::to_value(Confirmation {
+                id: id.to_string(),
+                state: None,
+                status: Some(status),
+                updated_at: at,
+                hint: None,
+            })?)
         })
     }
 
-    fn review_now(&self, input: FollowerId) -> Result<Value> {
-        let id = self.mutation_id(&input.id)?;
+    async fn review_now(&self, input: FollowerId) -> Result<Value> {
+        let id = self.mutation_id(&input.id, true).await?;
         let live = self.live.lock().unwrap();
         let Some(follower) = live.followers.get(&id).filter(|worker| worker.active()) else {
             return Err("Follower became inactive. Use follow with adopt to start it.".into());
         };
         follower.review_now()?;
-        Ok(json!({"id": id, "queued": true}))
+        Ok(confirmation(id, "queued"))
     }
 
-    fn pause(&self, input: FollowerId, paused: bool) -> Result<Value> {
-        let id = self.mutation_id(&input.id)?;
+    async fn pause(&self, input: FollowerId, paused: bool) -> Result<Value> {
+        let id = self.mutation_id(&input.id, true).await?;
         let live = self.live.lock().unwrap();
         let follower = live
             .followers
@@ -774,14 +904,14 @@ impl App {
             .ok_or("Follower is inactive. Use follow with adopt to start it.")?;
         let response = self.update(id, |definition| {
             definition.paused = paused;
-            Ok(json!({"id": id, "paused": paused}))
+            Ok(confirmation(id, if paused { "paused" } else { "idle" }))
         })?;
         follower.set_paused(paused);
         Ok(response)
     }
 
-    fn configure(&self, input: Configure) -> Result<Value> {
-        let id = self.mutation_id(&input.id)?;
+    async fn configure(&self, input: Configure) -> Result<Value> {
+        let id = self.mutation_id(&input.id, true).await?;
         let live = self.live.lock().unwrap();
         let mut control = None;
         let response = self.update(id, |definition| {
@@ -793,7 +923,10 @@ impl App {
             definition.reviewer = changed.reviewer.clone();
             definition.reviewer_timeout = Some(changed.timeout);
             control = Some(changed);
-            Ok(json!({"id": id, "settings": definition.settings, "reviewer": definition.reviewer}))
+            Ok(confirmation(
+                id,
+                if definition.paused { "paused" } else { "idle" },
+            ))
         })?;
         if let (Some(worker), Some(control)) = (live.followers.get(&id), control) {
             worker.configure(control);
@@ -802,13 +935,14 @@ impl App {
     }
 
     async fn unfollow(&self, input: FollowerId) -> Result<Value> {
-        let id = self.mutation_id(&input.id)?;
+        let id = self.mutation_id(&input.id, false).await?;
         self.store.remove(id)?;
+        self.notify_resource_list();
         let follower = self.live.lock().unwrap().followers.remove(&id);
         if let Some(follower) = follower {
             follower.stop().await?;
         }
-        Ok(json!({"id": id, "removed": true}))
+        Ok(confirmation(id, "removed"))
     }
 
     fn has_live_target(&self, live: &LiveFollowers, owner: &Owner, target: &SessionKey) -> bool {
@@ -821,7 +955,7 @@ impl App {
     }
 
     async fn startup(&self) -> Result<()> {
-        let deadline = Instant::now() + STARTUP_WAIT;
+        let deadline = Instant::now() + test_interval("SEGUIMI_TEST_STARTUP_MS", STARTUP_WAIT);
         let mut delay = Duration::from_millis(50);
         let mut logged_duplicates = HashSet::new();
         loop {
@@ -840,11 +974,58 @@ impl App {
                 None => "waiting for the nearest host's session registration",
             };
             if Instant::now() >= deadline {
+                if registrations.is_empty() {
+                    self.waiting_registration.store(true, Ordering::Release);
+                    eprintln!(
+                        "seguimi startup: no registration yet; waiting for a tool or resource call or the next timer tick"
+                    );
+                    return Ok(());
+                }
                 return Err(format!("Timed out after 30 seconds {pending}.").into());
             }
             eprintln!("seguimi startup: {pending}; retrying");
             sleep_until((Instant::now() + delay).min(deadline)).await;
             delay = (delay * 2).min(Duration::from_secs(1));
+        }
+    }
+
+    async fn maybe_restore(&self) {
+        if !self.waiting_registration.load(Ordering::Acquire) {
+            return;
+        }
+        let _guard = self.late_restore.lock().await;
+        if !self.waiting_registration.load(Ordering::Acquire) {
+            return;
+        }
+        if self
+            .live
+            .lock()
+            .unwrap()
+            .followers
+            .values()
+            .any(Live::active)
+        {
+            self.waiting_registration.store(false, Ordering::Release);
+            return;
+        }
+        let result = async {
+            let registrations = self.registrations()?;
+            let Some(target) = Self::current(&registrations)? else {
+                return Ok(false);
+            };
+            self.startup_pass(target, &mut HashSet::new()).await
+        }
+        .await;
+        match result {
+            Ok(true) => {
+                self.waiting_registration.store(false, Ordering::Release);
+                eprintln!("seguimi startup: late restore and auto-follow complete");
+            }
+            Ok(false) => {}
+            Err(error) => eprintln!(
+                "seguimi startup: {}",
+                bounded_redaction(&error.to_string(), 1024)
+            ),
         }
     }
 
@@ -873,7 +1054,7 @@ impl App {
         for (_, definition) in saved {
             let id = definition.id;
             let key = &definition.target.key;
-            if self.store.reviewer_depth(key)?.is_some() {
+            if self.reviewer_target(&definition.target)? {
                 continue;
             }
             if !targets.insert((key.provider.as_str(), key.id.clone())) {
@@ -885,7 +1066,7 @@ impl App {
             if self.has_live_target(&self.live.lock().unwrap(), &owner, key) {
                 continue;
             }
-            match self.restore_one(id, &owner, current, key).await {
+            match self.restore_one(id, &owner, current, key, true).await {
                 Ok(true) => eprintln!("seguimi startup: restored follower {id}"),
                 Ok(false) => {
                     eprintln!(
@@ -931,6 +1112,7 @@ impl App {
         owner: &Owner,
         current: &Target,
         key: &SessionKey,
+        automatic: bool,
     ) -> Result<bool> {
         let Some(lease) = self.store.try_lease(id)? else {
             return Ok(false);
@@ -942,7 +1124,7 @@ impl App {
         else {
             return Ok(false);
         };
-        if self.store.reviewer_depth(key)?.is_some() {
+        if self.reviewer_target(&definition.target)? {
             return Ok(false);
         }
         let target = if definition.target.key == current.key {
@@ -951,8 +1133,15 @@ impl App {
             definition.target.clone()
         };
         let control = self.saved_control(&definition, &target, definition.settings.clone())?;
-        self.activate_saved(&definition, lease, owner.clone(), target, control, true)
-            .await
+        self.activate_saved(
+            &definition,
+            lease,
+            owner.clone(),
+            target,
+            control,
+            automatic,
+        )
+        .await
     }
 
     async fn shutdown(&self) -> Result<()> {
@@ -977,7 +1166,12 @@ impl App {
     }
 }
 
-fn follower_document(definition: &Definition, worker: Option<&Live>) -> Value {
+fn follower_document(
+    definition: &Definition,
+    worker: Option<&Live>,
+    detail: bool,
+    leased_elsewhere: bool,
+) -> Value {
     let active = worker.is_some_and(Live::active);
     let state = if worker.is_some_and(Live::reviewing) {
         "reviewing"
@@ -996,30 +1190,53 @@ fn follower_document(definition: &Definition, worker: Option<&Live>) -> Value {
     } else {
         "idle"
     };
-    json!({
-        "id": definition.id,
-        "paused": definition.paused,
-        "owner": definition.owner,
-        "depth": definition.depth,
-        "restored": worker.and_then(Live::restored_at).is_some(),
-        "restored_at": worker.and_then(Live::restored_at),
-        "target": definition.target,
-        "state": state,
-        "active": active,
-        "error": definition.error,
-        "last_review": definition.last_review,
-        "reviewer": definition.reviewer,
-        "settings": definition.settings,
-        "findings": finding_counts(definition),
-        "budget": worker.filter(|worker| worker.active()).map_or_else(
+    let target = FollowerTarget {
+        session: &definition.target.key,
+        cwd: definition.target.cwd.as_deref(),
+        transcript_path: detail.then_some(definition.target.transcript_path.as_path()),
+    };
+    let last_review = definition.last_review.as_ref();
+    serde_json::to_value(FollowerDocument {
+        id: definition.id,
+        state,
+        target,
+        focus: if detail {
+            definition.settings.focus.clone()
+        } else {
+            definition.settings.focus.chars().take(120).collect()
+        },
+        last_review: if detail {
+            LastReview::Detail(last_review.map(PublicReview))
+        } else {
+            LastReview::Summary(last_review.map(|review| ReviewSummary {
+                reason: &review.reason,
+                completed_at: review.completed_at,
+                failed: review.error.is_some(),
+            }))
+        },
+        findings: finding_counts(definition),
+        budget: worker.filter(|worker| worker.active()).map_or_else(
             || crate::follower::Budget::empty(definition.settings.reviews_per_hour),
             Live::budget,
         ),
-        "build": build_info(),
+        detail: detail.then(|| FollowerDetail {
+            paused: definition.paused,
+            owner: json!(definition.owner),
+            depth: definition.depth,
+            restored: worker.and_then(Live::restored_at).is_some(),
+            restored_at: worker.and_then(Live::restored_at),
+            active,
+            leased_elsewhere,
+            error: definition.error.clone(),
+            reviewer: json!(definition.reviewer),
+            settings: json!(definition.settings),
+            build: build_info(),
+        }),
     })
+    .expect("follower document is serializable")
 }
 
-fn finding_counts(definition: &Definition) -> Value {
+fn finding_counts(definition: &Definition) -> Counts {
     let mut counts = [0; 6];
     for record in definition.findings.values() {
         counts[match record.status() {
@@ -1031,13 +1248,46 @@ fn finding_counts(definition: &Definition) -> Value {
             Status::Disputed => 5,
         }] += 1;
     }
-    json!({
-        "total": definition.findings.len(),
-        "new": counts[0], "delivered": counts[1], "acked": counts[2],
-        "dismissed": counts[3], "resolved": counts[4], "disputed": counts[5],
-        "open": definition.findings.len() - counts[3] - counts[4],
-        "unread": definition.unread_count(),
+    Counts {
+        total: definition.findings.len(),
+        new: counts[0],
+        delivered: counts[1],
+        acked: counts[2],
+        dismissed: counts[3],
+        resolved: counts[4],
+        disputed: counts[5],
+        open: definition.findings.len() - counts[3] - counts[4],
+        unread: definition.unread_count(),
+    }
+}
+
+fn confirmation(id: Uuid, state: &str) -> Value {
+    serde_json::to_value(Confirmation {
+        id: id.to_string(),
+        state: Some(state.to_owned()),
+        status: None,
+        updated_at: crate::state::now_ms(),
+        hint: None,
     })
+    .expect("confirmation is serializable")
+}
+
+fn page_limit(limit: Option<usize>) -> Result<usize> {
+    let limit = limit.unwrap_or(10);
+    if !(1..=100).contains(&limit) {
+        return Err("limit must be 1 to 100".into());
+    }
+    Ok(limit)
+}
+
+fn test_interval(name: &str, default: Duration) -> Duration {
+    if cfg!(debug_assertions)
+        && let Ok(value) = std::env::var(name)
+        && let Ok(millis) = value.parse::<u64>()
+    {
+        return Duration::from_millis(millis.max(1));
+    }
+    default
 }
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -1146,46 +1396,55 @@ fn response<T: Serialize>(result: Result<T>) -> tower_mcp::Result<CallToolResult
 
 fn router(app: Arc<App>) -> McpRouter {
     resources::templates(server_router(), &app)
-        .resources_list_changed(false)
+        .resources_list_changed(true)
         .tools_list_changed(false)
         .mcp_logging(false)
         .instructions("Attach an independent reviewer with follow. Use followers for reviewer state and updates for findings. Use finding to read or update a finding by ID.")
         .tool(ToolBuilder::new("follow").description("Follow a provider session with a resident reviewer, or adopt an inactive follower.")
+            .output_schema(documents::schema::<Confirmation>())
             .extractor_handler(app.clone(), |State(app): State<Arc<App>>, Json(input): Json<FollowInput>| async move {
                 response(app.follow(input).await)
             }).build())
-        .tool(ToolBuilder::new("followers").description("List followers, reviewer provenance, and finding counts.")
+        .tool(ToolBuilder::new("followers").description("List followers. Read seguimi://schemas/follower for field names and detail options.")
+            .output_schema(documents::schema::<FollowersPage>())
             .read_only()
-            .extractor_handler(app.clone(), |State(app): State<Arc<App>>| async move {
-                response(app.followers())
+            .extractor_handler(app.clone(), |State(app): State<Arc<App>>, Json(input): Json<FollowersInput>| async move {
+                response(app.followers(input))
             }).build())
-        .tool(ToolBuilder::new("updates").description("Read a page of findings and advance the shared read cursor.")
+        .tool(ToolBuilder::new("updates").description("Read finding changes and advance the shared cursor. Read seguimi://schemas/update for fields.")
+            .output_schema(documents::schema::<UpdatesPage>())
             .extractor_handler(app.clone(), |State(app): State<Arc<App>>, Json(input): Json<Updates>| async move {
-                response(app.updates(input))
+                response(app.updates(input).await)
             }).build())
-        .tool(ToolBuilder::new("finding").description("Read or update a finding by ID. Actions are get, ack, dismiss, resolve, reopen, and note.")
+        .tool(ToolBuilder::new("finding").description("Read or change a finding. Read seguimi://schemas/finding for the names accepted by fields.")
+            .output_schema(documents::finding_tool_schema())
             .extractor_handler(app.clone(), |State(app): State<Arc<App>>, Json(input): Json<FindingInput>| async move {
-                let result = app.finding(input);
+                let result = app.finding(input).await;
                 app.refresh_subscriptions();
                 response(result)
             }).build())
         .tool(ToolBuilder::new("review_now").description("Queue a review outside the automatic trigger schedule. The budget and change check still apply.")
+            .output_schema(documents::schema::<Confirmation>())
             .extractor_handler(app.clone(), |State(app): State<Arc<App>>, Json(input): Json<FollowerId>| async move {
-                response(app.review_now(input))
+                response(app.review_now(input).await)
             }).build())
         .tool(ToolBuilder::new("pause").description("Pause automatic reviews for a follower.")
+            .output_schema(documents::schema::<Confirmation>())
             .extractor_handler(app.clone(), |State(app): State<Arc<App>>, Json(input): Json<FollowerId>| async move {
-                response(app.pause(input, true))
+                response(app.pause(input, true).await)
             }).build())
         .tool(ToolBuilder::new("resume").description("Resume automatic reviews for a follower.")
+            .output_schema(documents::schema::<Confirmation>())
             .extractor_handler(app.clone(), |State(app): State<Arc<App>>, Json(input): Json<FollowerId>| async move {
-                response(app.pause(input, false))
+                response(app.pause(input, false).await)
             }).build())
         .tool(ToolBuilder::new("configure").description("Apply settings to one follower.")
+            .output_schema(documents::schema::<Confirmation>())
             .extractor_handler(app.clone(), |State(app): State<Arc<App>>, Json(input): Json<Configure>| async move {
-                response(app.configure(input))
+                response(app.configure(input).await)
             }).build())
         .tool(ToolBuilder::new("unfollow").description("Stop a follower, release its reviewer, and remove its saved findings.")
+            .output_schema(documents::schema::<Confirmation>())
             .extractor_handler(app, |State(app): State<Arc<App>>, Json(input): Json<FollowerId>| async move {
                 response(app.unfollow(input).await)
             }).build())
@@ -1205,21 +1464,19 @@ pub async fn serve() -> Result<()> {
             config::config_path().map(std::path::absolute).transpose()?,
         ),
     };
-    let mut config = Config::load_at(config_path.as_deref(), ancestor.is_none())?;
-    if let Some(parent) = ancestor {
-        config.max_depth = parent.max_depth;
-    }
-    let max_depth = config.max_depth;
-    let _breadcrumb = crate::runtime::publish(depth, max_depth, state_dir.clone(), config_path)
-        .unwrap_or_else(|error| {
-            eprintln!("seguimi: could not publish server breadcrumb: {error}");
-            None
-        });
-    let store = Store::new(state_dir);
-    let _registration = store.enter_server(depth).unwrap_or_else(|error| {
-        eprintln!("seguimi: server registry unavailable at depth {depth}, using breadcrumb and worker depth: {error}");
-        None
-    });
+    let config = match &ancestor {
+        Some(parent) if depth > parent.max_depth => None,
+        _ => Some(Config::load_at(config_path.as_deref(), ancestor.is_none())?),
+    };
+    let max_depth = ancestor.as_ref().map_or_else(
+        || {
+            config
+                .as_ref()
+                .expect("loaded root configuration")
+                .max_depth
+        },
+        |parent| parent.max_depth,
+    );
     if depth > max_depth {
         eprintln!(
             "seguimi: server depth {depth} exceeds max_depth {max_depth}; serving an empty MCP session"
@@ -1233,6 +1490,18 @@ pub async fn serve() -> Result<()> {
             result = transport.run() => result.map_err(Into::into),
         };
     }
+    let mut config = config.expect("loaded configuration for enabled server");
+    config.max_depth = max_depth;
+    let _breadcrumb = crate::runtime::publish(depth, max_depth, state_dir.clone(), config_path)
+        .unwrap_or_else(|error| {
+            eprintln!("seguimi: could not publish server breadcrumb: {error}");
+            None
+        });
+    let store = Store::new(state_dir);
+    let _registration = store.enter_server(depth).unwrap_or_else(|error| {
+        eprintln!("seguimi: server registry unavailable at depth {depth}, using breadcrumb and worker depth: {error}");
+        None
+    });
     let restore_or_follow = config.restore || config.auto_follow;
     let mut limits = Limits::default();
     limits.max_sessions = MAX_FOLLOWERS;
@@ -1254,6 +1523,8 @@ pub async fn serve() -> Result<()> {
         host: process::host(),
         live: Mutex::default(),
         resources: resources::Subscriptions::default(),
+        waiting_registration: AtomicBool::new(false),
+        late_restore: tokio::sync::Mutex::new(()),
     });
     let resource_app = app.clone();
     let mut transport = StdioTransport::new(router(app.clone()))
@@ -1270,6 +1541,14 @@ pub async fn serve() -> Result<()> {
                 "seguimi startup: {}",
                 bounded_redaction(&error.to_string(), 1024)
             );
+        }
+        if app.waiting_registration.load(Ordering::Acquire) {
+            let end = Instant::now() + Duration::from_secs(10 * 60);
+            let interval = test_interval("SEGUIMI_TEST_LATE_RESTORE_MS", Duration::from_secs(5));
+            while Instant::now() < end && app.waiting_registration.load(Ordering::Acquire) {
+                sleep_until((Instant::now() + interval).min(end)).await;
+                app.maybe_restore().await;
+            }
         }
         std::future::pending::<()>().await;
     };

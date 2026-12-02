@@ -34,23 +34,27 @@ pub struct Finding {
     pub detail: String,
     pub evidence: Evidence,
     pub fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_fingerprint: Option<String>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum Evidence {
     Text(String),
     Locations(Vec<Location>),
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 pub struct Location {
+    /// Path referenced by the evidence.
     path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Optional line in the referenced path.
     line: Option<u64>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
     New,
@@ -108,29 +112,44 @@ impl Id {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
 pub struct Range {
+    /// Starting transcript byte offset.
     pub start_byte: u64,
+    /// Ending transcript byte offset.
     pub end_byte: u64,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 pub struct Attribution {
+    /// Identifier of the review.
+    #[schemars(with = "String")]
     pub id: Uuid,
+    /// Completion time in Unix milliseconds.
     pub completed_at: u64,
+    /// Provider that ran the review.
+    #[schemars(with = "Option<String>")]
     pub reviewer_provider: Option<due_core::Provider>,
+    /// Why this reviewer was chosen.
     pub reviewer_selection: Option<crate::config::ReviewerSelection>,
+    /// Native reviewer and CLI provenance.
     pub provenance: Option<serde_json::Value>,
+    /// Whether the reviewer started fresh or resumed.
     pub reviewer_start: Option<ReviewerStart>,
+    /// Reason the native reviewer could not be resumed.
     pub resume_error: Option<String>,
+    /// How the transcript checkpoint was recovered.
     pub transcript_note: Option<String>,
     #[serde(default)]
+    /// Diagnostics from parsing the reviewer output.
     pub warnings: Vec<String>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-struct Note {
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+pub struct Note {
+    /// Redacted note text.
     text: String,
+    /// Note creation time in Unix milliseconds.
     created_at: u64,
 }
 
@@ -152,6 +171,7 @@ pub struct Record {
     disputed_notified: bool,
     #[serde(default)]
     recheck_suspended: bool,
+    /// Note creation time in Unix milliseconds.
     created_at: Option<u64>,
     updated_at: Option<u64>,
     review: Option<Attribution>,
@@ -161,6 +181,10 @@ pub struct Record {
     #[serde(default)]
     notes: Vec<Note>,
     pub pending_recheck: Option<Uuid>,
+    #[serde(default)]
+    rechecks: Vec<Recheck>,
+    #[serde(default)]
+    pending_recheck_at: Option<u64>,
 }
 
 impl Record {
@@ -181,6 +205,8 @@ impl Record {
             origin_session: None,
             notes: Vec::new(),
             pending_recheck: None,
+            rechecks: Vec::new(),
+            pending_recheck_at: None,
         }
     }
 
@@ -205,6 +231,7 @@ impl Record {
         self.recheck_suspended |= previous == Status::Disputed || status == Status::Disputed;
         self.pending_recheck =
             (status == Status::Resolved && !self.recheck_suspended).then(Uuid::new_v4);
+        self.pending_recheck_at = self.pending_recheck.map(|_| at);
         if status == Status::Disputed {
             self.disputed_notified = false;
         }
@@ -227,6 +254,25 @@ impl Record {
             self.reopens = self.reopens.saturating_add(1);
             self.set_status(Status::New, at);
         }
+    }
+
+    pub fn finish_recheck(&mut self, result: &RecheckResult, review: &Attribution) {
+        self.pending_recheck = None;
+        self.pending_recheck_at = None;
+        self.updated_at = Some(review.completed_at);
+        self.rechecks.push(Recheck {
+            review: Some(review.id),
+            verdict: result.verdict,
+            at: review.completed_at,
+            detail: result
+                .detail
+                .as_deref()
+                .map(|detail| bounded_redaction(detail, 1600)),
+        });
+    }
+
+    pub fn last_recheck_at(&self) -> Option<u64> {
+        self.rechecks.last().map(|recheck| recheck.at)
     }
 
     pub fn pending_dispute(&self) -> bool {
@@ -263,13 +309,48 @@ impl Record {
     pub fn document(&self, id: Id, session: &SessionKey) -> serde_json::Value {
         let finding = &self.finding;
         let session = self.origin_session.as_ref().unwrap_or(session);
-        serde_json::json!({
-            "id": id.to_string(), "follower": id.follower, "session": session,
-            "severity": finding.severity, "title": finding.title, "detail": finding.detail,
-            "evidence": finding.evidence, "fingerprint": finding.fingerprint, "status": self.status(),
-            "created_at": self.created_at, "updated_at": self.updated_at, "review": self.review,
-            "range": self.range, "notes": self.notes, "reopens": self.reopens,
+        let mut rechecks = self.rechecks.iter().rev().take(5).collect::<Vec<_>>();
+        rechecks.reverse();
+        let pending = self.pending_recheck.map(|_| Recheck {
+            review: None,
+            verdict: Verdict::Pending,
+            at: self
+                .pending_recheck_at
+                .or(self.updated_at)
+                .unwrap_or_default(),
+            detail: None,
+        });
+        if let Some(pending) = &pending {
+            if rechecks.len() == 5 {
+                rechecks.remove(0);
+            }
+            rechecks.push(pending);
+        }
+        let notes = &self.notes[self.notes.len().saturating_sub(5)..];
+        let rechecks_remaining =
+            self.rechecks.len() + usize::from(pending.is_some()) - rechecks.len();
+        serde_json::to_value(crate::documents::FindingDocument {
+            id: id.to_string(),
+            follower: id.follower,
+            session,
+            severity: finding.severity,
+            title: &finding.title,
+            detail: &finding.detail,
+            evidence: &finding.evidence,
+            fingerprint: &finding.fingerprint,
+            status: self.status(),
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+            review: self.review.as_ref(),
+            range: self.range,
+            notes,
+            reopens: self.reopens,
+            notes_remaining: self.notes.len() - notes.len(),
+            rechecks,
+            rechecks_remaining,
+            truncated: None,
         })
+        .expect("finding document is serializable")
     }
 
     pub fn push_line(&self, id: Id) -> String {
@@ -296,11 +377,25 @@ impl Record {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Verdict {
     Confirmed,
     StillOpen,
+    Pending,
+}
+
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
+pub struct Recheck {
+    /// Review that returned the verdict, or null while pending.
+    #[schemars(with = "Option<String>")]
+    review: Option<Uuid>,
+    /// Whether the reviewer confirmed the fix or found it still open.
+    verdict: Verdict,
+    /// Unix milliseconds when the verdict or recheck request was recorded.
+    at: u64,
+    /// Reviewer explanation, when provided.
+    detail: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -315,88 +410,108 @@ pub struct ReviewReply {
     pub findings: Vec<Finding>,
     pub rechecks: Vec<RecheckResult>,
     pub skipped: usize,
+    /// Diagnostics from parsing the reviewer output.
     pub warnings: Vec<String>,
 }
 
-fn has_findings(value: &serde_json::Value) -> bool {
-    value
-        .get("findings")
-        .is_some_and(serde_json::Value::is_array)
+fn finding_shape(value: &serde_json::Value) -> bool {
+    value.get("title").is_some_and(serde_json::Value::is_string)
+        && ["severity", "detail", "evidence", "fingerprint"]
+            .iter()
+            .any(|key| value.get(key).is_some())
 }
 
-fn parseable(value: &serde_json::Value) -> bool {
-    has_findings(value)
-        || value
-            .as_array()
-            .is_some_and(|items| items.is_empty() || items.iter().any(serde_json::Value::is_object))
-        || value.get("title").is_some()
-        || value.get("fingerprint").is_some()
+fn wrapped(value: &serde_json::Value) -> Option<(&[serde_json::Value], &serde_json::Value)> {
+    fn direct(object: &serde_json::Value) -> Option<&[serde_json::Value]> {
+        object
+            .get("findings")
+            .or_else(|| object.get("items"))
+            .and_then(serde_json::Value::as_array)
+            .map(Vec::as_slice)
+    }
+    direct(value).map(|items| (items, value)).or_else(|| {
+        value
+            .as_object()?
+            .values()
+            .find_map(|child| direct(child).map(|items| (items, child)))
+    })
 }
 
 pub fn parse(text: &str) -> Option<ReviewReply> {
     use serde_json::Value;
-
     let mut start = text.len().saturating_sub(64 * 1024);
     while !text.is_char_boundary(start) {
         start += 1;
     }
     let text = &text[start..];
-    let fenced = text
-        .split("```")
-        .skip(1)
-        .step_by(2)
-        .filter_map(|body| {
-            let body = body.trim();
-            let body = body
-                .strip_prefix("json")
-                .or_else(|| body.strip_prefix("JSON"))
-                .unwrap_or(body);
-            serde_json::from_str(body.trim()).ok()
-        })
-        .filter(parseable)
-        .last();
-
-    let value = fenced.or_else(|| {
-        let mut last = None;
+    let mut values = Vec::new();
+    for (index, part) in text.split("```").enumerate() {
+        let fenced = index % 2 == 1;
+        let part = part.trim();
+        let part = if fenced {
+            part.split_once('\n')
+                .filter(|(language, _)| language.trim().eq_ignore_ascii_case("json"))
+                .map_or(part, |(_, body)| body.trim())
+        } else {
+            part
+        };
+        if let Ok(value) = serde_json::from_str::<Value>(part) {
+            values.push((fenced, value));
+            continue;
+        }
         let mut consumed = 0;
-        for (index, _) in text.match_indices(['[', '{']) {
+        for (index, _) in part.match_indices(['[', '{']) {
             if index < consumed {
                 continue;
             }
-            let mut json = serde_json::Deserializer::from_str(&text[index..]).into_iter::<Value>();
-            let Some(Ok(value)) = json.next() else {
+            let mut stream =
+                serde_json::Deserializer::from_str(&part[index..]).into_iter::<Value>();
+            let Some(Ok(value)) = stream.next() else {
                 continue;
             };
-            // A finding nested in a valid array or wrapped result does not
-            // count as a separate answer.
-            consumed = index + json.byte_offset();
-            if parseable(&value) {
-                last = Some(value);
-            }
+            consumed = index + stream.byte_offset();
+            values.push((fenced, value));
         }
-        last
-    })?;
-
+        // Standalone scalars also count when deciding whether an empty array
+        // was the reply's only JSON value. Ignore numbers embedded in prose.
+        values.extend(part.lines().filter_map(|line| {
+            let line = line.trim();
+            let value = serde_json::from_str::<Value>(line).ok()?;
+            (!value.is_array() && !value.is_object()).then_some((fenced, value))
+        }));
+    }
+    let only = values.len() == 1;
+    let (_, value) = values
+        .iter()
+        .filter(|(_, value)| {
+            wrapped(value).is_some()
+                || finding_shape(value)
+                || value.as_array().is_some_and(|items| {
+                    (only || !items.is_empty()) && items.iter().all(finding_shape)
+                })
+        })
+        .max_by_key(|(fenced, _)| *fenced)?;
     let mut reply = ReviewReply::default();
-    let items = match value {
-        Value::Array(items) => items,
-        Value::Object(mut object) if object.get("findings").is_some_and(Value::is_array) => {
-            if let Some(Value::Array(rechecks)) = object.remove("rechecks") {
-                reply.rechecks = rechecks
-                    .into_iter()
-                    .filter_map(|value| serde_json::from_value(value).ok())
-                    .take(32)
-                    .collect();
-            }
-            let Some(Value::Array(findings)) = object.remove("findings") else {
-                unreachable!()
-            };
-            findings
+    let items = if let Some((items, container)) = wrapped(value) {
+        if let Some(rechecks) = container
+            .get("rechecks")
+            .or_else(|| value.get("rechecks"))
+            .and_then(Value::as_array)
+        {
+            reply.rechecks = rechecks
+                .iter()
+                .filter_map(|value| serde_json::from_value(value.clone()).ok())
+                .take(32)
+                .collect();
         }
-        single => vec![single],
+        items
+    } else if let Some(items) = value.as_array() {
+        items
+    } else {
+        std::slice::from_ref(value)
     };
-    for (index, item) in items.into_iter().enumerate() {
-        match parse_finding(&item) {
+    for (index, item) in items.iter().enumerate() {
+        match parse_finding(item) {
             Ok(finding) if reply.findings.len() < 32 => reply.findings.push(finding),
             Ok(_) => {}
             Err(field) => {
@@ -465,6 +580,11 @@ fn parse_finding(value: &serde_json::Value) -> Result<Finding, &'static str> {
         detail,
         evidence,
         fingerprint: normalize_fingerprint(object.get("fingerprint"), title),
+        original_fingerprint: object
+            .get("fingerprint")
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_owned),
     })
 }
 
@@ -517,31 +637,59 @@ fn normalize_evidence(evidence: Option<serde_json::Value>) -> serde_json::Value 
 
 /// A usable fingerprint: the reviewer's, with other characters replaced, or
 /// one derived from the title when it gave none.
-fn normalize_fingerprint(fingerprint: Option<&serde_json::Value>, title: &str) -> String {
-    fn hash(text: &str) -> u64 {
-        text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
-        })
-    }
+fn fingerprint_hash(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
 
-    let Some(original) = fingerprint
-        .and_then(serde_json::Value::as_str)
-        .filter(|text| !text.trim().is_empty())
-    else {
-        return format!("title-{:016x}", hash(title));
-    };
-    let allowed = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.:".contains(&byte);
-    let clean: String = original
+fn fingerprint_chars(original: &str) -> String {
+    original
         .trim()
         .bytes()
-        .map(|byte| if allowed(byte) { byte as char } else { '-' })
-        .take(128)
-        .collect();
-    if clean == original {
-        return clean;
+        .map(|byte| {
+            if byte.is_ascii_alphanumeric() || b"-_.:".contains(&byte) {
+                byte as char
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+fn clean_fingerprint(original: &str, legacy: bool) -> String {
+    let clean = fingerprint_chars(original);
+    if clean.len() > 128 || legacy && clean != original {
+        let suffix = format!("-{:016x}", fingerprint_hash(original));
+        format!("{}{suffix}", head(&clean, 128 - suffix.len()))
+    } else {
+        clean
     }
-    let suffix = format!("-{:016x}", hash(original));
-    format!("{}{suffix}", head(&clean, 128 - suffix.len()))
+}
+
+fn normalize_fingerprint(fingerprint: Option<&serde_json::Value>, title: &str) -> String {
+    fingerprint
+        .and_then(serde_json::Value::as_str)
+        .filter(|original| !original.trim().is_empty())
+        .map_or_else(
+            || format!("title-{:016x}", fingerprint_hash(title)),
+            |original| clean_fingerprint(original, false),
+        )
+}
+
+impl Finding {
+    pub fn same_fingerprint(&self, other: &Self) -> bool {
+        match (&self.original_fingerprint, &other.original_fingerprint) {
+            (Some(left), Some(right)) => left == right,
+            (Some(original), None) => {
+                self.fingerprint == other.fingerprint
+                    || clean_fingerprint(original, true) == other.fingerprint
+                    || other.fingerprint == head(&fingerprint_chars(original), 128)
+            }
+            (None, Some(_)) => other.same_fingerprint(self),
+            (None, None) => self.fingerprint == other.fingerprint,
+        }
+    }
 }
 
 pub fn bounded_redaction(text: &str, limit: usize) -> String {
@@ -590,23 +738,30 @@ mod tests {
 
         let fenced = format!("```json\n{FINDING}\n```\n```json\n{last}\n```\n{FINDING}");
         assert_eq!(parse(&fenced).unwrap().findings[1].title, "Two");
-        assert!(
-            parse(&format!("{FINDING}\n[]"))
-                .unwrap()
-                .findings
-                .is_empty()
-        );
+        for text in [
+            format!("{FINDING} followed by prose containing []"),
+            format!(r#"{FINDING} and example {{"title":"my-app","version":"1.0"}}"#),
+            format!(r#"{{"review":{{"findings":[{FINDING}]}}}}"#),
+            format!(r#"{{"items":[{FINDING}]}}"#),
+        ] {
+            assert_eq!(parse(&text).unwrap().findings[0].title, "T");
+        }
+        assert!(parse(r#"[{"title":"project","version":"1.0"}]"#).is_none());
+        assert!(parse("[]\nnull").is_none());
     }
 
     #[test]
     fn keeps_fingerprintless_findings_and_names_rejected_fields() {
-        for text in [r#"{"title":"Bare"}"#, r#"{"title":"Bare","severity":42}"#] {
+        for text in [
+            r#"{"title":"Bare","detail":"D"}"#,
+            r#"{"title":"Bare","severity":42}"#,
+        ] {
             let finding = parse(text).unwrap().findings.remove(0);
             assert_eq!(finding.severity, Severity::Low);
             assert!(finding.fingerprint.starts_with("title-"));
         }
         let reply =
-            parse(r#"[null,{"title":false,"severity":"high"},{"title":"Kept","severity":{}}]"#)
+            parse(r#"{"findings":[null,{"title":false,"severity":"high"},{"title":"Kept","severity":{}}]}"#)
                 .unwrap();
         assert_eq!(reply.findings.len(), 1);
         assert_eq!(reply.findings[0].severity, Severity::Low);
@@ -623,8 +778,28 @@ mod tests {
     fn fingerprints_keep_distinct_originals_after_cleanup_or_truncation() {
         let normal = |key: &str| normalize_fingerprint(Some(&serde_json::json!(key)), "Title");
         assert_eq!(normal("a-b"), "a-b");
-        assert_ne!(normal("a/b"), normal("a b"));
-        assert_ne!(normal("a/b"), normal("a-b"));
+        assert_eq!(normal("a/b"), normal("a b"));
+        let item = |key: &str| {
+            parse(
+                &serde_json::json!({
+                    "title":"T", "fingerprint":key
+                })
+                .to_string(),
+            )
+            .unwrap()
+            .findings
+            .remove(0)
+        };
+        assert!(!item("a/b").same_fingerprint(&item("a b")));
+        let path = "src/c.rs: loose";
+        let original = item(path);
+        assert_eq!(original.fingerprint, "src-c.rs:-loose");
+        let mut legacy = item(path);
+        legacy.original_fingerprint = None;
+        legacy.fingerprint = clean_fingerprint(path, true);
+        assert!(original.same_fingerprint(&legacy));
+        legacy.fingerprint = "src-c.rs:-loose".into();
+        assert!(original.same_fingerprint(&legacy));
         let prefix = "a".repeat(128);
         let first = normal(&format!("{prefix}x"));
         let second = normal(&format!("{prefix}y"));
@@ -661,11 +836,7 @@ mod tests {
         let findings = parse(loose).unwrap().findings;
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].detail, "");
-        assert!(
-            findings[0]
-                .fingerprint
-                .starts_with("src-c.rs:-loose-fields-")
-        );
+        assert_eq!(findings[0].fingerprint, "src-c.rs:-loose-fields");
         assert!(matches!(&findings[0].evidence, Evidence::Text(text) if text == "c.rs:3"));
 
         // A missing fingerprint is derived from the title and is stable.

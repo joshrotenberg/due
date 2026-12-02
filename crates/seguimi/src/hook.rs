@@ -97,20 +97,29 @@ fn handle(input: impl Read, provider: Option<HostProvider>) -> Result<Option<Val
         },
         id: payload.session_id,
     };
+    let target = payload
+        .transcript_path
+        .filter(|path| path.is_absolute())
+        .map(|path| Target {
+            key: key.clone(),
+            transcript_path: path,
+            cwd: Some(payload.cwd),
+        });
     let store = Store::new(config::state_dir()?);
+    if !matches!(
+        payload.hook_event_name,
+        Event::SessionStart | Event::SessionEnd
+    ) && (target.as_ref().is_some_and(Target::is_reviewer)
+        || store.reviewer_depth(&key)?.is_some())
+    {
+        return Ok(None);
+    }
     match payload.hook_event_name {
         Event::SessionStart => {
             if let Some(host) = process::host()
-                && let Some(path) = payload.transcript_path.filter(|path| path.is_absolute())
+                && let Some(target) = target
             {
-                store.register(
-                    host,
-                    Target {
-                        key,
-                        transcript_path: path,
-                        cwd: Some(payload.cwd),
-                    },
-                )?;
+                store.register(host, target)?;
             }
             Ok(None)
         }
@@ -136,7 +145,7 @@ fn infer_provider(path: Option<&std::path::Path>) -> Result<Provider> {
 }
 
 fn stop(store: &Store, key: &SessionKey) -> Result<Option<Value>> {
-    let mut best = None;
+    let mut choices = Vec::new();
     for follower in store.session_followers(key)? {
         let Some(definition) = store.get_readable(follower) else {
             continue;
@@ -146,33 +155,51 @@ fn stop(store: &Store, key: &SessionKey) -> Result<Option<Value>> {
             continue;
         }
         for (&index, record) in &definition.findings {
-            let severity = record.finding.severity;
-            if record.status() == Status::New
+            if matches!(record.status(), Status::New | Status::Delivered)
                 && record.is_from_current_target(key)
-                && severity >= definition.settings.block_severity
-                && best.is_none_or(|(previous, _)| severity > previous)
+                && record.finding.severity >= definition.settings.block_severity
             {
-                best = Some((severity, Id { follower, index }));
+                choices.push((record.finding.severity, Id { follower, index }));
             }
         }
     }
-    let Some((_, id)) = best else { return Ok(None) };
-    let note = store.update(id.follower, false, |definition| {
-        if definition.target.key != *key || !matches!(definition.settings.delivery, Delivery::Push)
-        {
-            return Ok(None);
+    choices.sort_by_key(|(severity, _)| std::cmp::Reverse(*severity));
+    let mut reason = String::new();
+    let mut selected = 0;
+    for (_, id) in choices {
+        store.update(id.follower, false, |definition| {
+            if definition.target.key != *key
+                || !matches!(definition.settings.delivery, Delivery::Push)
+            {
+                return Ok(None);
+            }
+            let Some(record) = definition.findings.get_mut(&id.index).filter(|record| {
+                matches!(record.status(), Status::New | Status::Delivered)
+                    && record.is_from_current_target(key)
+                    && record.finding.severity >= definition.settings.block_severity
+            }) else {
+                return Ok(None);
+            };
+            if !append_note(&mut reason, &record.push_line(id), MAX_CONTEXT_BYTES) {
+                return Ok(None);
+            }
+            selected += 1;
+            if record.status() == Status::New {
+                record.set_status(Status::Delivered, crate::state::now_ms());
+                Ok(Some(()))
+            } else {
+                Ok(None)
+            }
+        })?;
+        if selected == 5 {
+            break;
         }
-        let Some(record) = definition.findings.get_mut(&id.index).filter(|record| {
-            record.status() == Status::New
-                && record.is_from_current_target(key)
-                && record.finding.severity >= definition.settings.block_severity
-        }) else {
-            return Ok(None);
-        };
-        record.set_status(Status::Delivered, crate::state::now_ms());
-        Ok(Some(record.push_line(id)))
-    })?;
-    Ok(note.map(|note| json!({"decision":"block", "reason":note})))
+    }
+    if selected == 0 {
+        return Ok(None);
+    }
+    reason.push_str("\n[seguimi] Resolve, ack or dismiss these findings before stopping.");
+    Ok(Some(json!({"decision":"block", "reason":reason})))
 }
 
 fn deliver(store: &Store, key: &SessionKey, event: &str) -> Result<Option<Value>> {

@@ -45,7 +45,7 @@ Run the following commands from the directory you want the host to work in.
    reviewer is Codex.
 3. On the next prompt, ask Claude to call `followers` and then `updates` with
    the returned follower ID. A completed review can return an empty findings
-   page. Inspect `last_review` for the review reason, native reviewer session
+   page. Pass `detail:true` to `followers` to inspect the review reason, native reviewer session
    and any error.
 
 ### Codex
@@ -101,42 +101,52 @@ tracks live verification.
 | Tool | Arguments and behavior |
 | --- | --- |
 | `follow` | `{}` selects the current session. The result can suggest inactive followers in the same working directory. Pass `{"session":"SESSION_ID","provider":"codex"}` to select a session explicitly. A unique ID prefix also works. Pass `{"adopt":"FOLLOWER_ID"}` to reactivate an inactive follower under your registered session. Add `session` and optionally `provider` to retarget it. Pass per-follower settings as additional fields. |
-| `followers` | Lists targets, reviewer settings and provider selection, follower depth, last review provenance and finding counts. States are `idle`, `reviewing`, `paused`, `error` and `inactive`. Only live followers count toward the follower limit. Inactive entries show their `owner` and whether they are `leased_elsewhere`. Restored and adopted entries include `restored: true` and `restored_at` in Unix milliseconds. |
-| `updates` | `{"id":"FOLLOWER_ID","after":0,"limit":10}` pages through new and reopened findings. Omit `after` to start at the shared read cursor. Each entry has a resource URI and a `new` or `seen` marker relative to the cursor. A finding appears at most once per page. Pages that start at or before the shared cursor advance it when there is progress. |
-| `finding` | Pass the finding `id` and an `action` of `get`, `ack`, `dismiss`, `resolve`, `reopen` or `note`. Pass `text` for `note`. The tool returns the current finding document. |
+| `followers` | Lists local live followers and inactive followers in the current session's working directory. Pass `all:true` for all stored followers. Default rows include id, state, target, focus (120 characters), finding counts, budget and last review summary. Pass `detail:true` for settings, reviewer provenance, warnings, ownership, restore and lease information, and build identity. |
+| `updates` | Pass `id` and optionally `after` and `limit` (default 10). Each summary has id, event, severity, status, title and URI. Events include `new`, `reopened`, `recheck_confirmed` and `disputed`. The result includes the next cursor and a `more` count. Pass `detail:true` for detail and evidence. |
+| `finding` | Pass `id` and `action`: `get`, `ack`, `dismiss`, `resolve`, `reopen` or `note`. Pass `text` for a note. For `get`, use `fields` to select fields and `max_chars` to cap long strings. Id and status are always included. |
 | `review_now` | Pass `id` to queue a review outside the automatic schedule. A paused follower or an exhausted hourly budget rejects the request. A first manual review can use the latest existing turn. A resolution qualifies as a change until its first recheck. |
 | `pause`, `resume` | Pass `id` to suspend or resume review triggers. A running review can finish while paused. |
 | `configure` | Pass `id` and settings fields, for example `{"id":"FOLLOWER_ID","delivery":"quiet"}`. Reconfiguration settles an ongoing review and releases its worker. Changing the reviewer also releases an idle worker, so the next review opens a new one. |
 | `unfollow` | Pass `id` to stop the follower, release its worker and remove its stored definition and findings. |
 
+State-changing calls return the id, resulting status or state, and
+`updated_at`. An implicit `follow` can also suggest adoption candidates.
+
 ## MCP resources
 
-Use `resources/list` to discover every readable follower and its findings
-index, plus up to 50 of the newest findings from live followers.
-The three resource templates and `finding get` can read any stored
-follower, including inactive or foreign-owned followers. Mutating tools
-require a live local follower and point to `adopt` if it is unavailable.
-Tool and resource timestamps use Unix milliseconds, including
-`last_review.started_at` and `completed_at`.
-`resources/templates/list` describes the available URI patterns.
+`resources/list` uses the same project scope as `followers`. It lists
+follower documents, their findings indexes, up to 50 of the newest live
+findings, and the five schema resources. A raw MCP client can pass
+`{"cursor":"all"}` to list follower documents and indexes across projects.
+Specific URIs and `finding get` can read any stored finding or follower.
+Tool and resource timestamps use Unix milliseconds. The store also writes
+the legacy review start time in seconds for older readers.
+
 Both `followers` and the follower resource show counts by status. `open`
 excludes dismissed and resolved items. `unread` counts findings after the
 read cursor. The `budget` object shows the hourly `limit`, reviews `used` and
 `next_available_at` in Unix milliseconds. A refused review reports when one
 becomes available.
 
-Both also report a build version and commit. MCP initialization includes
+The detailed follower view and its resource also report a build version and commit. MCP initialization includes
 the commit in the server version metadata and description. To stamp a
 local build, supply `SEGUIMI_BUILD_COMMIT` when running Cargo. CI can use
 `GITHUB_SHA`. An unstamped build reports `unknown`.
 
 | Resource URI | JSON document |
 | --- | --- |
-| `seguimi://findings/{id}` | The finding ID, follower, target session, severity, title, detail, evidence, fingerprint, status, timestamps, originating review, transcript range and notes. Evidence is free text or a list of paths with optional line numbers. |
+| `seguimi://findings/{id}` | The finding ID, follower, target session, severity, title, detail, evidence, fingerprint, status, timestamps, originating review, transcript range, notes and rechecks. Evidence is free text or a list of paths with optional line numbers. |
 | `seguimi://followers/{follower_id}` | Follower settings and target, reviewer and last review, state, finding counts, owner and restore information. |
-| `seguimi://followers/{follower_id}/findings` | The follower's findings with each ID, severity, status, title and URI. |
+| `seguimi://followers/{follower_id}/findings` | Summary index with id, severity, status, title and URI. Use `?limit=10&after=FINDING_ID` to page. |
+| `seguimi://schemas/{name}` | Static schemas for `finding`, `follower`, `findings-index`, `update` and `review`. |
 
-Read any of these with `resources/read`. A finding's ID stays the same when it
+Read any of these with `resources/read`. Use the schema resources to
+check field names before requesting detail. A finding view keeps full detail
+and evidence, and the five latest notes and verdicts, with counts of earlier
+entries. Both the tool and a URI such as
+`seguimi://findings/{id}?fields=title,detail&max_chars=400` support
+projection and character limits. Truncated text includes its original
+character count. A finding's ID stays the same when it
 is updated or reopened. The originating review includes reviewer provenance
 and the CLI version when Due observed one. Finding timestamps and the review's
 completion time are Unix milliseconds.
@@ -148,7 +158,9 @@ Clients can subscribe to a URI with `resources/subscribe` and unsubscribe
 with `resources/unsubscribe`. A `notifications/resources/updated` frame
 signals that the client can reread the URI. Review completions and finding
 actions update subscribers, and the server also observes delivery changes
-made by hooks.
+made by hooks. When a follower is added, restored, adopted or removed, or
+a review adds findings, `notifications/resources/list_changed` tells
+the client to refresh discovery.
 
 ### Status and recheck
 
@@ -159,9 +171,11 @@ appends timestamped text without changing the status. `reopen` returns a
 finding to `new` and makes it eligible for delivery again.
 
 `resolve` sets `resolved`. The next review asks the reviewer to confirm the
-fix or report it still open. Confirmation leaves the finding resolved. A
-still-open result returns it to `new`, appends a recheck note and adds an
-entry at the end of `updates`. A missing verdict leaves the recheck pending for the next review with fresh input.
+fix or report it still open. Each recheck records its review id, verdict,
+time and detail. Confirmation leaves the finding resolved and emits
+`recheck_confirmed`. A still-open result typically returns it to `new`,
+appends a note and emits `reopened`. A missing verdict appears as
+`pending` until the next review with fresh input.
 Use `review_now` to request the check outside the automatic schedule.
 
 After two recheck-driven reopens by default, another still-open verdict
@@ -259,9 +273,9 @@ max_reopens = 2
   `min_severity`. Each line tells the host to verify before acting and includes
   severity, a title of up to 200 characters, and the finding URI.
   `notes_per_delivery` caps push lines per follower per prompt or post-tool
-  hook. Stop can block once per invocation for the most severe undelivered
-  finding at or above `block_severity`. Stop skips continuation hooks marked
-  `stop_hook_active`. Subagent payloads leave findings untouched. Use the
+  hook. Stop can block once per event on up to five new or delivered findings
+  at or above `block_severity`. It asks the host to resolve, ack or dismiss
+  them. Continuations marked `stop_hook_active` and subagents skip delivery. Use the
   resource body or `finding` to read details.
 - `offer` announces new findings once and points to `updates`. `quiet`
   leaves delivery to `updates`. Severities are `low`, `medium`, `high`, and
@@ -275,19 +289,25 @@ max_reopens = 2
 
 ### Recursion depth
 
-`max_depth` defaults to 0. A nested MCP server finds its launching server
-through a private per-user breadcrumb in `/tmp`. It inherits the launcher’s
-state and config paths and uses the larger of its ancestry depth and
-`DUE_WORKER_DEPTH`. A server over the limit initializes normally with no
-tools or resources, and skips restore and auto-follow. Hooks also skip work
-when either the worker-depth variable or a breadcrumb identifies a reviewer.
+`max_depth` defaults to 0. A nested MCP server finds its launcher via
+an owner-checked breadcrumb in
+`<password-home>/.local/state/seguimi-runtime/` (directory 0700, files
+0600). A legacy default state registry also guards ancestry. The home
+comes from the password database. A provider running with the user's
+home as its writable working directory can still write these files.
 
-Reviewer session IDs are recorded so that current-session selection,
-auto-follow, restore and adoption hints exclude them. Records are pruned
-after 30 days or when their followers are removed. An interactive
-SessionStart makes the resumed reviewer session ordinary again. To follow
-a reviewer deliberately, pass its session ID to `follow` or retarget an
-adoption and set `max_depth` high enough for the reported depth.
+The nested server shares the launcher's state, config and depth limit.
+Codex filters out `SEGUIMI_*` variables. Seguimi uses the larger of
+ancestry depth and `DUE_WORKER_DEPTH`. Servers over the limit initialize
+with empty tools and resources and write no registration or breadcrumb.
+Hooks skip work under reviewer ancestry or positive worker depth.
+
+Recorded reviewer sessions and transcripts whose first user message starts
+with `[seguimi reviewer session]` are excluded from automatic selection,
+restore and adoption hints. An interactive SessionStart can clear an old
+reviewer record only if the transcript has no sentinel. To follow a reviewer
+deliberately, set `max_depth >= 1` as needed and pass the session ID
+explicitly. These followers deliver through tools and resources only.
 
 ## Review input and local state
 
@@ -304,7 +324,10 @@ untracked UTF-8 text files. A missing working directory or unavailable diff
 leaves transcript review available. Seguimi prefers the last JSON answer,
 with fenced blocks taking precedence. A missing severity defaults to low,
 irregular evidence is retained, and missing fingerprints are derived from
-titles. Skipped items name the rejected field in review warnings.
+titles. The parser prefers the last findings-shaped candidate, so
+unrelated JSON and a stray empty array do not override findings. Fingerprints
+match earlier persisted cleanup forms. Skipped items name the rejected
+field in review warnings.
 
 Host registrations and follower state live under `SEGUIMI_STATE_DIR` or
 `$XDG_STATE_HOME/seguimi` (default `$HOME/.local/state/seguimi`). Atomic
@@ -320,7 +343,11 @@ secret shapes. Review prompts can still contain private project content.
 A new server restores the most recently active follower for each target
 owned by the same registered session. Older duplicates stay inactive.
 The original follower id, settings, findings, read cursor and pause state
-carry over. Each live follower holds an exclusive lease in the state
+carry over. If SessionStart arrives after the initial 30-second retry
+window, tool and resource calls still check for it. A timer also checks
+every five seconds for up to ten minutes. An explicit `resume`,
+`review_now`, `configure`, `pause` or `finding` can reactivate an owned
+inactive follower. Each live follower holds an exclusive lease in the state
 directory, including during worker cleanup. Another server cannot restore,
 adopt or run it until the lease is free. Shutdown allows five seconds for
 worker cleanup.

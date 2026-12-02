@@ -124,6 +124,34 @@ pub fn transcript_tail(file: &SessionFile, limit: usize) -> io::Result<(Vec<u8>,
     Ok((bytes, start))
 }
 
+/// Read the first user prompt, stopping before the rest of the transcript.
+pub fn first_prompt(file: &SessionFile) -> io::Result<Option<String>> {
+    if !file.path.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    let mut steps = Steps::new(file.provider);
+    let mut events = Vec::new();
+    let mut prompt = None;
+    file.lines_from(0, 1024 * 1024, |line, complete| {
+        if complete {
+            steps.line(&String::from_utf8_lossy(line), &mut events);
+            prompt = events.drain(..).find_map(|event| match event {
+                Event::Prompt { text, .. } => Some(text),
+                _ => None,
+            });
+        }
+        if prompt.is_some() {
+            std::ops::ControlFlow::Break(())
+        } else {
+            std::ops::ControlFlow::Continue(())
+        }
+    })?;
+    Ok(prompt)
+}
+
 /// Decode a bounded suffix and report the starting and ending byte offsets.
 pub fn replay_tail(file: &SessionFile, limit: usize) -> io::Result<(Vec<Event>, u64, u64)> {
     decode_tail(file, limit, false)

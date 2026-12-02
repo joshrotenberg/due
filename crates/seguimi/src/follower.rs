@@ -82,10 +82,13 @@ struct ReviewUse {
     frees_at: u64,
 }
 
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, schemars::JsonSchema)]
 pub struct Budget {
+    /// Maximum reviews in an hour.
     limit: u32,
+    /// Reviews used in the current window.
     used: usize,
+    /// Earliest budget slot expiry in Unix milliseconds.
     next_available_at: Option<u64>,
 }
 
@@ -1046,6 +1049,7 @@ impl Task {
         if updates.borrow().generation != control.generation {
             return Ok(None);
         }
+        let prompt = format!("{}\n{prompt}", state::REVIEWER_SENTINEL);
         let run = if let Some(session) = session {
             let mut follow_up = FollowUp::new(prompt);
             follow_up.timeout = Some(timeout);

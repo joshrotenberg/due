@@ -23,9 +23,12 @@ use crate::{
     process::{self, Identity},
 };
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize, schemars::JsonSchema)]
 pub struct SessionKey {
+    /// Host CLI provider.
+    #[schemars(with = "String")]
     pub provider: Provider,
+    /// Native session identifier.
     pub id: String,
 }
 
@@ -47,7 +50,16 @@ pub struct Target {
     pub cwd: Option<PathBuf>,
 }
 
+pub const REVIEWER_SENTINEL: &str = "[seguimi reviewer session]";
+
 impl Target {
+    pub fn is_reviewer(&self) -> bool {
+        due_session::first_prompt(&self.file())
+            .ok()
+            .flatten()
+            .is_some_and(|prompt| prompt.trim_start().starts_with(REVIEWER_SENTINEL))
+    }
+
     pub fn file(&self) -> due_session::SessionFile {
         let provider = match self.key.provider {
             Provider::Claude => due_session::Provider::Claude,
@@ -93,30 +105,69 @@ pub struct Definition {
     pub update_base: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub update_log: Option<Vec<usize>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub update_events: BTreeMap<usize, UpdateEvent>,
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateEvent {
+    New,
+    Reopened,
+    RecheckConfirmed,
+    Disputed,
+}
+
+#[derive(Debug, Deserialize, Serialize, schemars::JsonSchema)]
 pub struct Review {
     #[serde(flatten)]
     pub start: ReviewStartTime,
+    /// Review identifier.
+    #[schemars(with = "Option<String>")]
     pub id: Option<Uuid>,
+    /// Completion time in Unix milliseconds.
     pub completed_at: Option<u64>,
+    /// Trigger for this review.
     pub reason: String,
+    /// Native conversation identifier.
     pub reviewer_session: Option<String>,
+    /// Provider that ran this review.
+    #[schemars(with = "Option<String>")]
     pub reviewer_provider: Option<Provider>,
+    /// Why this reviewer was selected.
     pub reviewer_selection: Option<ReviewerSelection>,
+    /// Whether the conversation started fresh or resumed.
     pub reviewer_start: Option<ReviewerStart>,
+    /// Error resuming the previous native conversation.
     pub resume_error: Option<String>,
+    /// Transcript recovery or checkpoint diagnostic.
     pub transcript_note: Option<String>,
+    /// CLI and reviewer provenance.
     pub provenance: Option<Value>,
+    /// Review failure, if any.
     pub error: Option<String>,
     #[serde(default)]
+    /// Diagnostics from parsing the reviewer output.
     pub warnings: Vec<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, schemars::JsonSchema)]
 pub struct ReviewStartTime {
+    /// Review start time in Unix milliseconds.
     pub started_at: u64,
+}
+
+impl Serialize for ReviewStartTime {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut fields = serializer.serialize_struct("ReviewStartTime", 2)?;
+        fields.serialize_field("started_at", &self.started_at)?;
+        fields.serialize_field("at", &(self.started_at / 1000))?;
+        fields.end()
+    }
 }
 
 impl<'de> Deserialize<'de> for ReviewStartTime {
@@ -135,7 +186,7 @@ impl<'de> Deserialize<'de> for ReviewStartTime {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewerStart {
     Fresh,
@@ -362,9 +413,31 @@ impl Definition {
     }
 
     pub fn record_reopen(&mut self, index: usize) {
+        self.record_event(index, UpdateEvent::Reopened);
+    }
+
+    pub fn event_at(&self, position: usize, index: usize) -> UpdateEvent {
+        self.update_events
+            .get(&position)
+            .copied()
+            .unwrap_or_else(|| {
+                let repeated = self
+                    .updates_after(self.update_base)
+                    .take_while(|(prior, _)| *prior < position)
+                    .any(|(_, other)| index == other);
+                if repeated {
+                    UpdateEvent::Reopened
+                } else {
+                    UpdateEvent::New
+                }
+            })
+    }
+
+    fn record_event(&mut self, index: usize, event: UpdateEvent) {
         self.update_log
             .get_or_insert_with(|| self.findings.keys().copied().collect())
             .push(index);
+        self.update_events.insert(self.update_count(), event);
     }
 
     fn cap_history(&mut self) {
@@ -394,6 +467,8 @@ impl Definition {
             let excess = log.len().saturating_sub(MAX_UPDATES);
             log.drain(..excess);
             self.update_base += excess;
+            self.update_events
+                .retain(|position, _| *position > self.update_base);
         }
     }
 
@@ -432,7 +507,10 @@ impl Definition {
             if record.pending_recheck != Some(request.token) {
                 continue;
             }
-            record.pending_recheck = None;
+            if matches!(result.verdict, Verdict::Pending) {
+                continue;
+            }
+            record.finish_recheck(&result, review);
             if matches!(result.verdict, Verdict::StillOpen) {
                 record.recheck_still_open(self.settings.max_reopens, review.completed_at);
                 let detail = result
@@ -445,20 +523,26 @@ impl Definition {
                     note.push_str(&detail);
                 }
                 record.add_note(note, review.completed_at);
-                self.record_reopen(id.index);
+                let event = if record.status() == Status::Disputed {
+                    UpdateEvent::Disputed
+                } else {
+                    UpdateEvent::Reopened
+                };
+                self.record_event(id.index, event);
+            } else {
+                self.record_event(id.index, UpdateEvent::RecheckConfirmed);
             }
         }
         self.add(reply.findings, review, range);
     }
 
     fn add(&mut self, findings: Vec<Finding>, review: &Attribution, range: Range) {
-        let mut known: std::collections::HashSet<_> = self
-            .findings
-            .values()
-            .map(|record| record.finding.fingerprint.clone())
-            .collect();
         for finding in findings {
-            if known.insert(finding.fingerprint.clone()) {
+            if !self
+                .findings
+                .values()
+                .any(|record| finding.same_fingerprint(&record.finding))
+            {
                 let index = self.next_finding.max(
                     self.findings
                         .last_key_value()
@@ -479,6 +563,7 @@ impl Definition {
 pub struct Store {
     root: PathBuf,
     changed: Arc<Notify>,
+    list_changed: Arc<Notify>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -513,11 +598,16 @@ impl Store {
         Self {
             root,
             changed: Arc::new(Notify::new()),
+            list_changed: Arc::new(Notify::new()),
         }
     }
 
     pub async fn changed(&self) {
         self.changed.notified().await;
+    }
+
+    pub async fn list_changed(&self) {
+        self.list_changed.notified().await;
     }
 
     pub fn enter_server(&self, depth: u64) -> Result<Option<ServerRegistration>> {
@@ -707,10 +797,14 @@ impl Store {
         let path = self.host_path(identity, &target.key);
         let started_at = read_logged::<Registration>(&path)
             .map_or_else(now_ms, |registration| registration.started_at);
+        let ordinary = !target.is_reviewer();
         let key = target.key.clone();
         write(&path, &Registration { target, started_at })?;
         drop(guard);
-        self.ordinary_session(&key)
+        if ordinary {
+            self.ordinary_session(&key)?;
+        }
+        Ok(())
     }
 
     pub fn registered(&self, identity: Identity) -> Result<Vec<Registration>> {
@@ -929,6 +1023,7 @@ impl Store {
             Err(error) => return Err(error),
         };
         let previous_target = definition.target.key.clone();
+        let previous_next_finding = definition.next_finding;
         let result = change(&mut definition)?;
         if result.is_some() {
             definition.cap_history();
@@ -947,6 +1042,9 @@ impl Store {
                 let _ = self.remove_from_index(id, &previous_target);
             }
             self.changed.notify_one();
+            if definition.next_finding > previous_next_finding {
+                self.list_changed.notify_one();
+            }
         }
         Ok(result)
     }
@@ -1148,6 +1246,7 @@ mod tests {
             next_finding: 0,
             update_base: 0,
             update_log: None,
+            update_events: Default::default(),
         }
     }
 
@@ -1158,6 +1257,7 @@ mod tests {
             detail: String::new(),
             evidence: crate::findings::Evidence::Text(String::new()),
             fingerprint: "same".into(),
+            original_fingerprint: None,
         }
     }
 
