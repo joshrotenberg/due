@@ -321,6 +321,67 @@ relative path.
 
 ## 12. Plans and the split milestone
 
+### Planned rounds
+
+These are decided but not built. Each moves into the sections above when it
+lands.
+
+**Round 5: recursion depth and the provider matrix**
+
+- Recursion is off by default and configurable by number: `max_depth`,
+  default 0.
+- Known gap this closes: a resident Codex reviewer loads the user's Codex
+  configuration and starts its own `seguimi mcp`. Codex passes only a fixed
+  list of environment variables to MCP servers, so `DUE_WORKER_DEPTH` does
+  not arrive and the current guard does not fire. A Codex reviewer can
+  therefore see seguimi's tools today.
+- Depth is tracked by process ancestry, not the environment. Each server
+  records its identity (pid and start time) and depth in shared state. A
+  starting server takes the depth of its nearest ancestor that is a recorded
+  seguimi server, plus one, or 0 when there is none.
+- Reviewer session ids are recorded with their depth. Following a reviewer's
+  session counts as one level deeper.
+- A server deeper than `max_depth` stays up and serves no tools. `follow`
+  refuses a target that would exceed `max_depth`. The computed depth is
+  passed to the Due engine so its own limit agrees.
+- seguimi's own `[seguimi]` hook lines are removed from the activity sent to
+  reviewers.
+- Tests cover all four reviewer and session pairs with fake providers:
+  Claude follows Codex, Codex follows Claude, Claude follows Claude and Codex
+  follows Codex, each through follow, review, follow-up, restart and resume.
+- `reviewer = auto` falls back to the target's provider when the other CLI is
+  not installed.
+- A live smoke checklist for the four pairs is kept here once written.
+
+**Round 6: SQLite store**
+
+- SQLite is the only state store. The JSON state is migrated once.
+- Tables: host sessions, followers, subscriptions (sessions to followers,
+  many to many), items with a `kind` column, per-subscriber delivery state
+  and cursors, and reviews. Schema versions cover versioned state.
+- Every seguimi server on the machine shares the same view of who follows
+  whom.
+- Delivery state and cursors are per subscribing session, so the schema
+  supports findings visible to more than one session (N to N). The tools keep
+  one subscriber, the owner, until that model is decided.
+- A retention window per follower or repository replaces the fixed cap.
+- Leases stay OS file locks. Hooks must stay fast and never fail a turn.
+
+**Round 7: assignments**
+
+- `follow` takes an `assignment`: `review` (the default, today's behavior),
+  focused review presets (`security`, `tests`, `performance`, `docs`, `api`),
+  `pair`, `journal`, and custom assignments from configuration.
+- Findings generalize to items with a `kind`: `finding`, `note`, `answer` or
+  `summary`. Severity and Stop blocking apply to findings only.
+- `pair` gives proactive suggestions and tracks progress against the stated
+  plan. A new `ask` tool lets the main agent question a follower, which
+  answers from its running context. Each ask is a reviewer turn within the
+  budget.
+- `journal` keeps one living summary of the session.
+- Followers stay read-only. Read or edit access for followers may come
+  later.
+
 ### Open items
 
 - An installer for both hosts, or a published Claude plugin and documented
