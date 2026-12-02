@@ -65,13 +65,13 @@ All methods take a params object and reject unknown fields.
 
 Notes:
 
-- `session.open` options and profiles are described in `delegate/references/profiles.md`.
+- `session.open` options and profiles are described in `configure/references/requests.md`.
   Defaults: `ephemeral` false (conflicts with `resume`), `stream` false, no
   timeout. `timeout` (for example `"2m"`) is a per-turn deadline; `effort` is
   `low`, `medium` or `high`; `binary` selects a local provider executable;
   `cwd` and `request` paths resolve from Due's starting directory. Settings are
   fixed for the open session. Resident `native_args` accept only an audited set
-  (see `delegate/references/profiles.md`). There are no answer schemas and no trace settings.
+  (see `configure/references/requests.md`). There are no answer schemas and no trace settings.
 - `capabilities` is `{multi_turn:true, interrupt:true, interaction_reply:true,
   steer:false, session_read:true, session_stream:<stream>}`. There is no steering
   of a running turn.

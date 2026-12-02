@@ -8,7 +8,7 @@
 - [Run and access modes](run/index.md)
   - [Run guide](generated/guides/run.md)
 - [Request files and profiles](run/profiles.md)
-  - [Profiles guide](generated/guides/profiles.md)
+  - [Requests and profiles guide](generated/guides/requests.md)
 - [Provider options](run/native.md)
 - [Results and structured answers](run/results.md)
   - [Result contracts guide](generated/guides/contracts.md)
@@ -46,6 +46,9 @@
   - [Resident workers](generated/guides/resident.md)
   - [Setup skill](generated/guides/setup.md)
   - [Overview guide](generated/guides/overview.md)
+  - [Configure skill](generated/guides/configure.md)
+  - [Environment guide](generated/guides/environment.md)
+  - [Provider configuration guide](generated/guides/providers.md)
   - [Work-loop guide](generated/guides/work-loop.md)
 
 # The library

@@ -20,8 +20,9 @@ due run --request task.json --no-ephemeral --resume native-session-id \
 cat task.json | due run --request - -p "Use this replacement prompt" --output json
 ```
 
-`due skills show profiles` covers the same files for `due run` and raw RPC,
+`due skills show requests` covers the same files for `due run` and raw RPC,
 including the narrower native options resident sessions accept.
+`due skills show configure` walks through defining a profile set with a user.
 
 Only `schema_version: 1` is required in the file. Supply a provider and a
 non-whitespace prompt through the request or CLI flags.

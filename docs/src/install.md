@@ -223,7 +223,7 @@ truncated. Host output can include local paths; inspect it before sharing.
 
 Start a new host session or reload plugins after installation or an update. Each
 installed entry contains its procedure. Use `due:delegate` for one assignment,
-`due:sessions` for current sessions and `due:setup` for client configuration. `due:work-loop` is an optional example for larger
+`due:sessions` for current sessions, `due:setup` for client configuration and `due:configure` for profiles and run settings. `due:work-loop` is an optional example for larger
 orders. Recall and Pilot builds also include their corresponding skills.
 List the entries and reference files with `due skills list --all`. The
 [plugin guide](plugin.md) describes the layout and MCP resource URIs.
@@ -311,7 +311,7 @@ due -h                         # Short help; --help adds examples
 due skills list --output json
 due skills show overview
 due skills show run
-due skills show profiles
+due skills show requests
 due skills show mcp            # Only if `due -h` lists mcp
 due skills show rpc            # Only if `due -h` lists rpc
 due rpc --help

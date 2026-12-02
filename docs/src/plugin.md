@@ -32,12 +32,13 @@ The plugin installs one directory per entry skill under `skills/`. Each
 `SKILL.md` contains a complete procedure. Use `delegate` for one assignment
 and `sessions` for live session status. Use `recall` for past sessions and
 `pilot` for interactive tmux control in builds with those features.
-`setup` covers installation and client configuration. The `work-loop`
-example is an optional workflow for larger orders and defers to the
-repository's process.
+`setup` covers installation and client configuration, and `configure`
+covers request profiles, access, environment and plugin options. The
+`work-loop` example is an optional workflow for larger orders and defers to
+the repository's process.
 
-The delegate and setup directories also contain `references/` with the
-detailed guides. For example, the one-shot CLI guide is
+The delegate, setup and configure directories also contain `references/`
+with the detailed guides. For example, the one-shot CLI guide is
 `delegate/references/run.md`. The plugin, CLI and MCP server use the same
 files. When the host exposes Due tools, use them first. The CLI provides
 the fallback and the CLI-only commands. Launching workers requires an
@@ -54,10 +55,11 @@ due --help                         # Long help: examples and cross-references
 due run --help                     # Every subcommand has short -h and long --help
 due skills                         # Names and short descriptions
 due skills list --all --output json # Include supporting files and their paths
-due skills show delegate/references/profiles
+due skills show configure/references/requests
 due skills show overview           # Choose a mode, set up, troubleshoot, report
 due skills show run                # Scope, execution, and verifying effects
-due skills show profiles           # JSON profiles across run and RPC
+due skills show requests           # JSON profiles across run and RPC
+due skills show configure          # Profile sets, access and plugin options
 due skills show contracts          # Structured answers and result semantics
 due skills show observe            # Progress, trace loss, and cancellation
 due skills show session            # Local session history and live turns
@@ -82,7 +84,7 @@ a reference path with or without `.md`, and legacy guide names such as
 The [source tree](https://github.com/joshrotenberg/due/tree/main/plugin/due/skills)
 is embedded at compile time. The plugin installs only the files enabled in
 that build. MCP clients discover them with `skills/list` and read the listed
-URIs, such as `skill://due/delegate/references/profiles.md`, with `resources/read`.
+URIs, such as `skill://due/configure/references/requests.md`, with `resources/read`.
 
 Short `-h` output lists commands and options compactly; `--help` adds examples
 and detail. `due help COMMAND` also opens detailed help. The layout follows the

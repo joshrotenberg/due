@@ -2,14 +2,16 @@
 
 The plugin installs the Agent Skills that ship with this Due executable.
 Use `delegate` for a bounded assignment, `sessions` for live session status,
-and `setup` for plugin and client configuration. Builds with Recall add
+`setup` for plugin and client configuration, and `configure` for request
+profiles, access, environment and plugin options. Builds with Recall add
 `recall` for past sessions. Pilot builds add `pilot` for interactive TUIs.
 `work-loop` is a suggested workflow for larger orders. Follow your
 repository's own process.
 
 Each directory under `skills/` has a complete `SKILL.md`. Detailed guides
-live in `delegate/references/` and `setup/references/`. Use `due skills list`
-for entry names and kinds, or `due skills list --all` to include references.
+live in `delegate/references/`, `setup/references/` and
+`configure/references/`. Use `due skills list` for entry names and kinds, or
+`due skills list --all` to include references.
 `due skills show run` and `due skills show delegate/references/run` both
 print the installed one-shot CLI guide.
 

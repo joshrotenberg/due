@@ -172,7 +172,7 @@ A `due run` worker has nobody to approve a tool call, so set its permissions
 in the profile and let anything outside them be denied. A denial is a result
 you read, not a prompt that waits. Give each worker edits and the project's
 build and test commands inside its worktree, and no network unless the piece
-needs it. `delegate/references/profiles.md` has the exact shapes: for Codex,
+needs it. `configure/references/requests.md` has the exact shapes: for Codex,
 `sandbox_mode="workspace-write"` with `approval_policy="never"`; for Claude,
 `--permission-mode` with an `--allowedTools` list.
 

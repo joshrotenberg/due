@@ -24,7 +24,7 @@ due COMMAND --help              # Options for a command available in this build
 due skills                      # Entry names, kinds and descriptions
 due skills list --output json   # Same catalog for automated selection
 due skills list --all           # Include reference files
-due skills show delegate/references/profiles.md
+due skills show configure/references/requests.md
 due schema request              # Also: result, trace, trace-summary
 ```
 
@@ -33,11 +33,12 @@ and examples, or `due skills list --all` for the installed skill files.
 
 | Entry | When to use it | Supporting files |
 | --- | --- | --- |
-| `delegate/SKILL.md` | Give a worker one bounded assignment and check its result. | `delegate/references/run.md`, `delegate/references/resident.md`, `delegate/references/profiles.md`, `delegate/references/contracts.md`, `delegate/references/observe.md`, `delegate/references/use-cases.md` |
+| `delegate/SKILL.md` | Give a worker one bounded assignment and check its result. | `delegate/references/run.md`, `delegate/references/resident.md`, `delegate/references/contracts.md`, `delegate/references/observe.md`, `delegate/references/use-cases.md` |
 | `sessions/SKILL.md` | Inspect a local session's state or wait for its current turn. | None |
 | `recall/SKILL.md` (Recall builds) | Find earlier work in session history. | None |
 | `pilot/SKILL.md` (Pilot builds) | Drive a shared interactive TUI in tmux. | None |
 | `setup/SKILL.md` | Install the plugin or connect a client. | `setup/references/overview.md`, `setup/references/mcp.md` (MCP builds), `setup/references/repl.md` (Unix MCP builds), `setup/references/rpc.md` (RPC builds) |
+| `configure/SKILL.md` | Define request profiles, access, environment and plugin options. | `configure/references/requests.md`, `configure/references/environment.md`, `configure/references/providers.md` |
 | `work-loop/SKILL.md` | Consider an example workflow for an order with several pieces. | None |
 
 ## Choose a mode
@@ -96,7 +97,8 @@ artifacts or diff yourself. Next: `delegate/references/run.md` and
   host). `due plugin status` reports where it is installed and at which version;
   `due plugin uninstall` removes it. None of them starts model work or changes
   permissions or credentials.
-- Reusable settings live in JSON profiles you own: `delegate/references/profiles.md`.
+- Reusable settings live in JSON profiles you own. `configure/SKILL.md` walks
+  through defining them; `configure/references/requests.md` has the fields.
 
 ## Give workers consistent instructions
 
@@ -126,7 +128,7 @@ and execution settings.
 Compose the same prompt in a resident client. Pass it to the `prompt` field of
 RPC `turn.start` or the `prompt` field of MCP `spawn`. On a follow-up, state any
 changed instructions in the new prompt.
-See `delegate/references/profiles.md` for execution settings.
+See `configure/references/requests.md` for execution settings.
 
 ## Troubleshooting
 

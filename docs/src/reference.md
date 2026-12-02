@@ -29,6 +29,10 @@ See the [RPC wire contract](mcp/rpc.md#wire-contract) for protocol errors.
 | `DUE_RECALL_*`, `TROVADOR_*`, `XDG_CACHE_HOME` | [Recall archives, index, and tunables](sessions/recall.md#index-and-settings) |
 | `DUE_MCP_REPL` | [REPL executable selection](mcp/repl.md#repl) |
 | `XDG_DATA_HOME` | [Plugin marketplace directory](install.md#install-the-bundled-plugin) |
+| `DUE_PROFILES_DIR`, `XDG_CONFIG_HOME`, `DUE_WORKER_DEPTH`, `DUE_MAX_WORKER_DEPTH` | [Named profiles](run/profiles.md#named-profiles) and [worker depth](run/index.md) |
+
+The [environment guide](generated/guides/environment.md) lists the variables
+`due run` and `due plugin` read, with defaults.
 
 ## Files
 
