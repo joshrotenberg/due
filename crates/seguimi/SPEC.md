@@ -551,6 +551,26 @@ Candidate triggers from outside the session:
   review), or another session's activity;
 - an external signal: a CLI command, a file, or a webhook.
 
+A `seguimi trigger` command covers most triggers from outside the session
+without built-in integrations. A user wires it to anything: git hooks, CI,
+cron or a file watcher.
+
+- `seguimi trigger --name NAME` raises an event for every follower whose
+  target works in the current repository. `--follower` or `--session` names
+  one explicitly.
+- It queues the event in the store and exits. The server that runs the
+  follower starts a review with reason `external:NAME`, within the budget and
+  pause state. The command never starts a provider.
+- `--note TEXT` or `--stdin` passes context such as a commit hash. It is
+  bounded, redacted and treated as untrusted data in the prompt.
+- `--wait` with `--fail-on SEVERITY` blocks until the review finishes and
+  exits non-zero on a new finding at or above that severity, so it can gate
+  a push.
+- With no live follower it says so through its exit code.
+
+It is planned with the SQLite round, which provides the event queue. Trigger
+rules can later filter on these names.
+
 Open questions: which of these come first, which are assignment defaults
 (for example journal on compaction and session end), and how non-session
 triggers are bounded when no session is active.
