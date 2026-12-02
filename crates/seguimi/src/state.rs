@@ -205,6 +205,8 @@ pub enum ReviewerStart {
 pub struct SavedReviewer {
     native_id: String,
     worker: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_released_at: Option<u64>,
 }
 
 impl SavedReviewer {
@@ -212,6 +214,7 @@ impl SavedReviewer {
         Ok(Self {
             native_id: saved.native_id,
             worker: serde_json::to_value(saved.worker)?,
+            lease_released_at: None,
         })
     }
 

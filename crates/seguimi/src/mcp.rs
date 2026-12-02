@@ -37,8 +37,12 @@ use crate::{
 };
 
 const STARTUP_WAIT: Duration = Duration::from_secs(30);
-const RESTORE_ATTEMPTS: u32 = 3;
-const RESTORE_BACKOFF: Duration = Duration::from_millis(250);
+const HARD_RESTORE_TIMES: [Duration; 3] = [
+    Duration::from_secs(1),
+    Duration::from_secs(5),
+    Duration::from_secs(15),
+];
+const LEASE_WAIT_LIMIT: Duration = Duration::from_secs(60);
 const MAX_FOLLOWERS: usize = 16;
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
 
@@ -89,24 +93,59 @@ struct StartupAttempts {
 
 #[derive(Default)]
 struct StartupAttempt {
-    failures: u32,
+    hard_since: Option<Instant>,
+    failures: usize,
+    lease_since: Option<Instant>,
+    lease_polls: u32,
     next: Option<Instant>,
+    lease_expired: bool,
 }
 
 impl StartupAttempt {
     fn exhausted(&self) -> bool {
-        self.failures >= RESTORE_ATTEMPTS
+        self.failures >= HARD_RESTORE_TIMES.len() || self.lease_expired
     }
 
     fn waiting(&self) -> bool {
         self.next.is_some_and(|next| Instant::now() < next)
     }
 
-    fn fail(&mut self) -> bool {
-        self.failures += 1;
-        self.next = Some(Instant::now() + RESTORE_BACKOFF * 2_u32.pow(self.failures - 1));
+    fn hard_failure(&mut self) -> bool {
+        let now = Instant::now();
+        self.lease_since = None;
+        self.lease_polls = 0;
+        // A healthy follower restores immediately. Once a hard failure is
+        // observed, confirm it with at most three scheduled attempts.
+        let since = if let Some(since) = self.hard_since {
+            self.failures += 1;
+            since
+        } else {
+            self.hard_since = Some(now);
+            now
+        };
+        self.next = HARD_RESTORE_TIMES
+            .get(self.failures)
+            .map(|delay| since + *delay);
         !self.exhausted()
     }
+
+    fn busy_lease(&mut self) -> bool {
+        let now = Instant::now();
+        let since = *self.lease_since.get_or_insert(now);
+        let deadline = since + LEASE_WAIT_LIMIT;
+        self.lease_expired = now >= deadline;
+        let delay = Duration::from_millis(250) * 2_u32.pow(self.lease_polls.min(3));
+        self.lease_polls = self.lease_polls.saturating_add(1);
+        self.next = Some((now + delay).min(deadline));
+        !self.lease_expired
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum RestoreOutcome {
+    Restored,
+    Busy,
+    Skipped,
 }
 
 enum StartupProgress {
@@ -697,6 +736,7 @@ impl App {
             paused,
             has_target_cwd: target.cwd.is_some(),
             generation: 0,
+            pause_epoch: 0,
         })
     }
 
@@ -749,7 +789,7 @@ impl App {
         detail: bool,
     ) -> Result<Value> {
         let active = worker.is_some_and(Live::active);
-        let leased_elsewhere = detail && !active && self.store.is_leased(definition.id)?;
+        let leased_elsewhere = !active && self.store.is_leased(definition.id)?;
         Ok(follower_document(
             definition,
             worker,
@@ -799,6 +839,7 @@ impl App {
                     Activation::OnDemand,
                 )
                 .await?
+                == RestoreOutcome::Restored
         {
             return Ok(id);
         }
@@ -1241,15 +1282,32 @@ impl App {
                 Err(error) => Err(error),
             };
             let reason = match result {
-                Ok(true) => {
+                Ok(RestoreOutcome::Restored) => {
                     eprintln!("seguimi startup: restored follower {id}");
                     continue;
                 }
-                Ok(false) => "lease held or definition changed".to_owned(),
+                Ok(RestoreOutcome::Skipped) => continue,
+                Ok(RestoreOutcome::Busy) => {
+                    let retry = attempt.busy_lease();
+                    settled &= !retry;
+                    let message = if retry {
+                        "will retry"
+                    } else {
+                        "waited 60 seconds"
+                    };
+                    eprintln!(
+                        "seguimi startup: follower {id}: lease held or definition changed ({message})"
+                    );
+                    continue;
+                }
                 Err(error) => bounded_redaction(&error.to_string(), 1024),
             };
-            let retry = attempt.fail();
+            let retry = attempt.hard_failure();
             settled &= !retry;
+            if retry {
+                eprintln!("seguimi startup: deferred follower {id}: {reason} (will retry)");
+                continue;
+            }
             if let Err(error) = self.store.update(id, true, |saved| {
                 if saved.owner.as_ref() == Some(&owner)
                     && saved.target.key == *key
@@ -1264,12 +1322,9 @@ impl App {
             }) {
                 log_startup_error(&error);
             }
-            let next = if retry {
-                "will retry"
-            } else {
-                "left inactive after 3 attempts"
-            };
-            eprintln!("seguimi startup: skipped follower {id}: {reason} ({next})");
+            eprintln!(
+                "seguimi startup: skipped follower {id}: {reason} (left inactive after 3 attempts)"
+            );
         }
         let auto = &mut attempts.auto_follow;
         if self.config.auto_follow
@@ -1296,10 +1351,13 @@ impl App {
                         eprintln!("seguimi startup: started auto-follow follower {id}");
                         return Ok(settled);
                     }
-                    Ok(None) => "a saved auto-follow definition appeared".to_owned(),
+                    Ok(None) => {
+                        settled &= !auto.busy_lease();
+                        return Ok(settled);
+                    }
                     Err(error) => bounded_redaction(&error.to_string(), 1024),
                 };
-                let retry = auto.fail();
+                let retry = auto.hard_failure();
                 settled &= !retry;
                 let next = if retry {
                     "will retry"
@@ -1319,22 +1377,32 @@ impl App {
         current: &Target,
         key: &SessionKey,
         activation: Activation,
-    ) -> Result<bool> {
-        let Some(lease) = self.store.try_lease(id)? else {
-            return Ok(false);
+    ) -> Result<RestoreOutcome> {
+        let lease = match self.store.try_lease(id) {
+            Ok(Some(lease)) => lease,
+            Ok(None) if self.store.get_readable(id).is_some() => return Ok(RestoreOutcome::Busy),
+            Ok(None) => return Ok(RestoreOutcome::Skipped),
+            Err(error)
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|error| error.kind() == std::io::ErrorKind::WouldBlock) =>
+            {
+                return Ok(RestoreOutcome::Busy);
+            }
+            Err(error) => return Err(error),
         };
         let Some(definition) = self
             .store
             .get_readable(id)
             .filter(|item| item.owner.as_ref() == Some(owner) && item.target.key == *key)
         else {
-            return Ok(false);
+            return Ok(RestoreOutcome::Skipped);
         };
         if matches!(activation, Activation::OnDemand) {
             self.check_live_sibling(&self.live.lock().unwrap(), owner, key, id)?;
         }
         if self.reviewer_target(&definition.target)? {
-            return Ok(false);
+            return Ok(RestoreOutcome::Skipped);
         }
         let target = if definition.target.key == current.key {
             current.clone()
@@ -1342,15 +1410,21 @@ impl App {
             definition.target.clone()
         };
         let control = self.saved_control(&definition, &target, definition.settings.clone())?;
-        self.activate_saved(
-            &definition,
-            lease,
-            owner.clone(),
-            target,
-            control,
-            activation,
-        )
-        .await
+        let restored = self
+            .activate_saved(
+                &definition,
+                lease,
+                owner.clone(),
+                target,
+                control,
+                activation,
+            )
+            .await?;
+        Ok(if restored {
+            RestoreOutcome::Restored
+        } else {
+            RestoreOutcome::Skipped
+        })
     }
 
     async fn shutdown(&self) -> Result<()> {
@@ -1408,9 +1482,10 @@ fn follower_document(
     serde_json::to_value(FollowerDocument {
         id: definition.id,
         state,
-        restore_error: (!active)
+        restore_error: (!active && !leased_elsewhere)
             .then_some(definition.restore_error.as_deref())
             .flatten(),
+        leased_elsewhere: (detail || leased_elsewhere).then_some(leased_elsewhere),
         target,
         focus: if detail {
             definition.settings.focus.clone()
@@ -1438,7 +1513,6 @@ fn follower_document(
             restored: worker.and_then(Live::restored_at).is_some(),
             restored_at: worker.and_then(Live::restored_at),
             active,
-            leased_elsewhere,
             error: definition.error.clone(),
             reviewer: json!(definition.reviewer),
             settings: json!(definition.settings),

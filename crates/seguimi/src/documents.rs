@@ -239,6 +239,9 @@ pub struct FollowerDocument<'a> {
     /// Reason the saved follower could not be restored, when present.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub restore_error: Option<&'a str>,
+    /// Whether another server holds the lease, omitted in compact output when false.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub leased_elsewhere: Option<bool>,
     /// Target provider, session ID and working directory.
     pub target: FollowerTarget<'a>,
     /// Review focus limited to 120 characters in compact output.
@@ -290,8 +293,6 @@ pub struct FollowerDetail {
     pub restored: bool,
     /// Restoration time in Unix milliseconds.
     pub restored_at: Option<u64>,
-    /// Whether another server holds the lease.
-    pub leased_elsewhere: bool,
     /// Runtime failure, if present.
     pub error: Option<String>,
     /// Resolved reviewer provider and settings with their sources.

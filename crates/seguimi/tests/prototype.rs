@@ -50,6 +50,9 @@ impl Fixture {
         IFS= read -r reply < "$DUE_SESSION_FIXTURE_DIR/review-retry-reply"
         finish completed "$reply"
       elif [ -f "$DUE_SESSION_FIXTURE_DIR/review-reply" ]; then
+        if [ -f "$DUE_SESSION_FIXTURE_DIR/gate-review-reply" ]; then
+          while [ ! -f "$DUE_SESSION_FIXTURE_DIR/release-review" ]; do sleep 0.01; done
+        fi
         IFS= read -r reply < "$DUE_SESSION_FIXTURE_DIR/review-reply"
         finish completed "$reply"
       elif [ ! -f "$DUE_SESSION_FIXTURE_DIR/hold-turn" ]; then
@@ -437,8 +440,12 @@ fn record_count(state: &Value) -> usize {
         .map_or_else(|| state["findings"].as_object().unwrap().len(), Vec::len)
 }
 
-fn wait_until(mut predicate: impl FnMut() -> bool) {
-    let deadline = Instant::now() + WAIT;
+fn wait_until(predicate: impl FnMut() -> bool) {
+    wait_until_for(WAIT, predicate);
+}
+
+fn wait_until_for(timeout: Duration, mut predicate: impl FnMut() -> bool) {
+    let deadline = Instant::now() + timeout;
     while !predicate() {
         assert!(Instant::now() < deadline, "condition did not settle");
         thread::sleep(Duration::from_millis(20));
@@ -1986,6 +1993,11 @@ fn stdio_retries_a_held_lease_until_the_previous_server_exits() {
             .count()
             >= 2
     });
+    thread::sleep(Duration::from_secs(4));
+    let page = second.tool("followers", json!({}));
+    let row = &page["followers"][0];
+    assert_eq!(row["leased_elsewhere"], true);
+    assert!(row.get("restore_error").is_none());
     assert!(first.close().unwrap().success());
     wait_until(|| second.follower(&id)["restored"] == true);
     assert_eq!(second.follower(&id)["state"], "idle");
@@ -4438,7 +4450,7 @@ fn a_repaired_recheck_finishes_the_original_review_without_a_retry() {
 fn invalid_json_retries_once_in_the_same_review_and_budget_slot() {
     let fixture = Fixture::new();
     let transcript = fixture.transcript("claude");
-    fixture.fixture_reply("No structured response.");
+    fixture.fixture_reply(r#"{"findings":[],"rechecks":["#);
     fixture.fixture_retry_reply(r#"[{"title":"Retried result","severity":"high"}]"#);
     let mut peer = Peer::start(&fixture, |_| {});
     let id = peer.follow(
@@ -4469,7 +4481,8 @@ fn invalid_json_retries_once_in_the_same_review_and_budget_slot() {
     );
     let retry = turns[1]["params"]["input"][0]["text"].as_str().unwrap();
     assert!(
-        retry.contains("No JSON in reviewer reply")
+        retry.contains("Malformed JSON")
+            && retry.contains("unclosed array")
             && retry.contains("same answer as valid JSON only")
     );
     assert!(peer.close().unwrap().success());
@@ -4515,7 +4528,7 @@ fn startup_finishes_after_bounded_restore_failures_and_explicit_restore_tries_ag
     let mut peer = Peer::start(&fixture, |command| {
         command.stderr(fs::File::create(&log).unwrap());
     });
-    wait_until(|| {
+    wait_until_for(Duration::from_secs(20), || {
         fs::read_to_string(&log)
             .unwrap()
             .contains("restore and auto-follow complete")
@@ -4548,6 +4561,13 @@ fn startup_finishes_after_bounded_restore_failures_and_explicit_restore_tries_ag
             .unwrap()
             .matches(&format!("skipped follower {OTHER}"))
             .count(),
+        1
+    );
+    assert_eq!(
+        fs::read_to_string(&log)
+            .unwrap()
+            .matches(&format!("deferred follower {OTHER}"))
+            .count(),
         3
     );
     fixture.transcript("codex");
@@ -4555,4 +4575,96 @@ fn startup_finishes_after_bounded_restore_failures_and_explicit_restore_tries_ag
     assert!(peer.follower(OTHER).get("restore_error").is_none());
     assert!(peer.close().unwrap().success());
     fixture.assert_no_provider();
+}
+
+#[test]
+fn startup_restores_a_transcript_that_appears_after_three_seconds() {
+    let fixture = Fixture::new();
+    seed_late_followers(&fixture);
+    fs::remove_file(fixture.transcript("codex")).unwrap();
+    fixture.hook("claude", "SessionStart");
+    let log = fixture.root().join("late-transcript.log");
+    let mut peer = Peer::start(&fixture, |command| {
+        command.stderr(fs::File::create(&log).unwrap());
+    });
+    wait_until(|| {
+        fs::read_to_string(&log)
+            .unwrap()
+            .contains(&format!("deferred follower {OTHER}"))
+    });
+    thread::sleep(Duration::from_secs(3));
+    let row = peer.follower(OTHER);
+    assert_eq!(row["state"], "inactive");
+    assert!(row.get("restore_error").is_none());
+    fixture.transcript("codex");
+    wait_until(|| peer.follower(OTHER)["restored"] == true);
+    assert_eq!(peer.follower(OTHER)["state"], "paused");
+    assert!(peer.close().unwrap().success());
+    fixture.assert_no_provider();
+}
+
+#[test]
+fn pausing_during_the_first_reviewer_turn_suppresses_the_json_retry() {
+    let fixture = Fixture::new();
+    let transcript = fixture.transcript("claude");
+    let provider = fixture.root().join("codex");
+    fs::write(provider.join("gate-review-reply"), "").unwrap();
+    fixture.fixture_reply("No structured response.");
+    fixture.fixture_retry_reply(r#"[{"title":"Wrongly retried","severity":"low"}]"#);
+    let mut peer = Peer::start(&fixture, |_| {});
+    let id = peer.follow(json!({"session":ID,"provider":"claude","capture_diff":false}));
+    append_provider_turn(
+        &fixture,
+        &transcript,
+        "claude",
+        "Pause the first reviewer turn",
+    );
+    wait_until(|| requests(&fixture.provider_log("codex"), "turn/start") == 1);
+    assert_eq!(peer.tool("pause", json!({"id":id}))["state"], "paused");
+    // Even a pause followed by resume must suppress a retry for this turn.
+    assert_eq!(peer.tool("resume", json!({"id":id}))["state"], "idle");
+    fs::write(provider.join("release-review"), "").unwrap();
+    wait_until(|| peer.follower(&id)["last_review"]["error"].is_string());
+    let review = peer.follower(&id)["last_review"].clone();
+    assert_eq!(review["retried"], false);
+    assert_eq!(review["error"], "No JSON in reviewer reply");
+    assert_eq!(requests(&fixture.provider_log("codex"), "turn/start"), 1);
+    assert!(peer.close().unwrap().success());
+    fixture.assert_stopped("codex");
+}
+
+#[test]
+fn restored_review_waits_before_resuming_a_released_reviewer() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let fixture = Fixture::new();
+    let (mut first, id, transcript) = start_reviewed_follower(&fixture, false);
+    assert!(first.close().unwrap().success());
+    fixture.assert_stopped("codex");
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
+    };
+    // Start with four seconds of the production cooldown still remaining.
+    let released = now() - 11_000;
+    fixture.edit_state(&id, |state| {
+        state["saved_session"]["lease_released_at"] = json!(released);
+    });
+    new_finding_reply(&fixture);
+    let mut second = Peer::start(&fixture, |_| {});
+    wait_until(|| second.follower(&id)["restored"] == true);
+    append_provider_turn(&fixture, &transcript, "claude", "Wait before native resume");
+    wait_until(|| second.follower(&id)["state"] == "reviewing");
+    assert!(now() < released + 15_000);
+    assert_eq!(requests(&fixture.provider_log("codex"), "thread/resume"), 0);
+    wait_until(|| requests(&fixture.provider_log("codex"), "thread/resume") == 1);
+    assert!(now() >= released + 15_000);
+    assert_eq!(
+        second.wait_reviews(&id, 2)["last_review"]["reviewer_start"],
+        "resumed"
+    );
+    assert!(second.close().unwrap().success());
+    fixture.assert_stopped("codex");
 }

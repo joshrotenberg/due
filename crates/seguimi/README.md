@@ -245,9 +245,9 @@ max_reopens = 2
 # correctness = "reviewer.json"
 ```
 
-- `restore` and `auto_follow` retry missing nearest-host registrations and
-  held follower leases with backoff for up to 30 seconds. Startup logs each
-  skip and its outcome. When the host has several active registrations,
+- `restore` and `auto_follow` check for missing nearest-host registrations
+  during startup and on the late timer. A held follower lease is retried
+  with backoff for up to 60 seconds. Startup logs each skip and its outcome. When the host has several active registrations,
   startup logs the candidates. Use explicit session selection or adoption in
   that case.
 - `reviewer` accepts `auto`, `claude` or `codex`. Auto uses the profile's
@@ -346,11 +346,19 @@ only by descriptions. The `description` and `details` fields can supply
 missing or null `detail`. A missing severity defaults to low, irregular
 evidence is retained, and missing fingerprints come from titles.
 
-If only closing delimiters or a quote are missing, seguimi repairs the
-answer and records a warning. If the answer is still unreadable, seguimi
-asks the same reviewer once for valid JSON in the same budget slot. The
-review records `retried: true`. A second failure reports whether the
-reply lacked JSON or had a syntax or content error.
+The strict scan looks for complete JSON first. Malformed fragments in
+prose do not prevent it from finding a complete answer. If there is no
+strict candidate, repair tries the last JSON fence or the last bare line
+beginning with `[` or `{`. It closes unclosed delimiters, drops a cut-off
+array item and names that item in a warning. A repair must retain a readable
+finding or recheck verdict.
+
+If the reply is still unreadable, seguimi can ask the same reviewer once
+for valid JSON in the same budget slot. The retry uses the time remaining
+in the review timeout, with a 20-second minimum, and records `retried: true`.
+A pause during the first turn suppresses the retry, even after resume.
+A second failure reports whether the reply lacked JSON or had a syntax
+or content error.
 
 Host registrations and follower state live under `SEGUIMI_STATE_DIR` or
 `$XDG_STATE_HOME/seguimi` (default `$HOME/.local/state/seguimi`). Atomic
@@ -367,20 +375,25 @@ A new server restores the most recently active follower for each target
 owned by the same registered session. Older duplicates stay inactive.
 The original follower id, settings, findings, read cursor and pause state
 carry over. Tool and resource requests attempt the startup pass while it
-is pending. After the first 30 seconds, a five-second timer also checks
-until the pass completes. Failed restores get up to three attempts with
-backoff. If a follower stays inactive, `followers` shows its
-`restore_error`. An explicit `resume` or `adopt` tries again. A follower created before SessionStart
-becomes session-owned when the server learns that its target registered.
+is pending, and a timer continues after the first 30 seconds. A missing
+registration or busy lease consumes no restore attempts. `followers`
+shows `leased_elsewhere` during the lease wait. After detecting a hard
+failure, seguimi schedules three attempts at 1, 5 and 15 seconds.
+`followers` shows `restore_error` only after those attempts fail.
+An explicit `resume` or `adopt` tries again. A follower created before
+SessionStart becomes session-owned when the server learns that its
+target registered.
 
 With restore enabled, `resume`, `review_now`, `configure` and `pause`
 can reactivate an owned inactive follower. If another follower is live for
 the same owner and target, the error names it and points to `follow` with
 `adopt` or to `unfollow`. Each live follower holds an exclusive lease.
 If another server holds it, `adopt` fails immediately and reports that the
-lease is held. The lease cannot outlast the bounded cleanup
-wait when a follower exits, even if the reviewer is still settling.
-Shutdown allows five seconds for worker cleanup.
+lease is held. If reviewer cleanup exceeds its deadline, seguimi records
+the release time before freeing the lease. A restored review waits until
+15 seconds after that time before resuming the saved reviewer. If the
+release time cannot be saved, the lease protects it through the cooldown
+instead.
 
 Followers owned by another session remain inactive in this server. If the
 lease is free, use `followers` to find the owner and `follow` with `adopt` to

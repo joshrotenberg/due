@@ -459,6 +459,8 @@ fn fence(line: &str) -> Option<(u8, usize, &str)> {
 
 pub fn parse(text: &str) -> Result<ReviewReply, String> {
     let mut candidates = Candidates::default();
+    let mut last_fence = None;
+    let mut last_bare = None;
     let mut section = 0;
     let mut offset = 0;
     let mut block = None;
@@ -471,13 +473,15 @@ pub fn parse(text: &str) -> Result<ReviewReply, String> {
                     if mark == open && width >= minimum && info.is_empty() =>
                 {
                     if json {
-                        candidates.scan(&text[section..offset], true);
+                        let body = &text[section..offset];
+                        candidates.scan(body, true);
+                        last_fence = Some(body);
                     }
                     section = end;
                     block = None;
                 }
                 None if mark != b'`' || !info.contains('`') => {
-                    candidates.scan(&text[section..offset], false);
+                    scan_bare(&mut candidates, &mut last_bare, &text[section..offset]);
                     block = Some((
                         mark,
                         width,
@@ -493,11 +497,34 @@ pub fn parse(text: &str) -> Result<ReviewReply, String> {
         offset = end;
     }
     match block {
-        None => candidates.scan(&text[section..], false),
-        Some((_, _, true)) => candidates.scan(&text[section..], true),
+        None => scan_bare(&mut candidates, &mut last_bare, &text[section..]),
+        Some((_, _, true)) => {
+            let body = &text[section..];
+            candidates.scan(body, true);
+            last_fence = Some(body);
+        }
         Some((_, _, false)) => {}
     }
-    candidates.finish()
+    candidates.finish().or_else(|error| {
+        if let Some(source) = last_fence.or(last_bare)
+            && source.trim_start().starts_with(['[', '{'])
+        {
+            repair(source)
+        } else {
+            Err(error)
+        }
+    })
+}
+
+fn scan_bare<'a>(candidates: &mut Candidates, last_bare: &mut Option<&'a str>, text: &'a str) {
+    candidates.scan(text, false);
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        if line.starts_with(['[', '{']) {
+            *last_bare = Some(&text[offset..]);
+        }
+        offset += line.len();
+    }
 }
 
 #[derive(Default)]
@@ -515,11 +542,13 @@ impl Candidates {
     fn scan(&mut self, text: &str, fenced: bool) {
         use serde_json::Value;
         let mut consumed = 0;
+        let mut nested_until = 0;
+        let text = text.trim_end_matches(['\r', '\n']);
         for (index, mark) in text.match_indices(['[', '{', '"']) {
             if index < consumed {
                 continue;
             }
-            let rest = text[index..].trim_end_matches(['\r', '\n']);
+            let rest = &text[index..];
             if mark == "\""
                 && !text[..index]
                     .chars()
@@ -540,28 +569,33 @@ impl Candidates {
                         continue;
                     }
                     consumed = index + length;
-                    self.accept(&value, fenced, None);
+                    if index >= nested_until {
+                        self.accept(&value, fenced);
+                    }
                 }
                 Some(Err(error))
                     if mark != "\""
+                        && index >= nested_until
                         && (fenced || json_opener(rest) || text[..index].trim().is_empty()) =>
                 {
                     let tail = JsonTail::scan(rest);
-                    consumed = index + tail.end;
-                    let problem = tail.unclosed().filter(|_| error.is_eof());
-                    if let Some(problem) = problem
-                        && let Some(value) = tail.repair(rest)
+                    // Keep scanning after a bad opener. Only exclude JSON
+                    // children of an identifiable answer container. A prose
+                    // fragment like [0, 5) cannot claim the rest of the reply.
+                    let first = rest[1..].trim_start().chars().next();
+                    let structured =
+                        matches!((mark, first), ("{", Some('"')) | ("[", Some('{' | '[')));
+                    let line_start = text[..index]
+                        .rsplit('\n')
+                        .next()
+                        .is_some_and(|line| line.trim().is_empty());
+                    if structured && tail.closed()
+                        || error.is_eof() && json_opener(rest) && (fenced || line_start)
                     {
-                        self.accept(&value, fenced, Some(problem));
-                    } else if fenced || !self.malformed.as_ref().is_some_and(|(inside, _)| *inside)
-                    {
-                        self.malformed = Some((
-                            fenced,
-                            problem.map_or_else(
-                                || error.to_string(),
-                                |reason| format!("{reason} ({error})"),
-                            ),
-                        ));
+                        nested_until = index + tail.end;
+                    }
+                    if fenced || !self.malformed.as_ref().is_some_and(|(inside, _)| *inside) {
+                        self.malformed = Some((fenced, syntax_reason(&error, &tail)));
                     }
                 }
                 _ => {}
@@ -569,21 +603,14 @@ impl Candidates {
         }
     }
 
-    fn accept(&mut self, value: &serde_json::Value, fenced: bool, repair: Option<&str>) {
+    fn accept(&mut self, value: &serde_json::Value, fenced: bool) {
         self.saw_json = true;
-        let Some((mut reply, weak)) = candidate(value) else {
+        let Some((reply, weak)) = candidate(value) else {
             return;
         };
-        if let Some(problem) = repair {
-            reply
-                .warnings
-                .push(format!("Repaired reviewer JSON: {problem}."));
-        }
         if reply.findings.is_empty() && reply.rechecks.is_empty() {
-            self.fenced_empty |= fenced && repair.is_none();
-            if self.empty.is_none() || repair.is_none() {
-                self.empty = Some(reply);
-            }
+            self.fenced_empty |= fenced;
+            self.empty = Some(reply);
             return;
         }
         self.order += 1;
@@ -633,9 +660,16 @@ fn json_opener(text: &str) -> bool {
     }
 }
 
+struct Delimiter {
+    close: char,
+    start: usize,
+    comma: Option<usize>,
+    items: usize,
+}
+
 struct JsonTail {
     end: usize,
-    closers: Vec<char>,
+    stack: Vec<Delimiter>,
     in_string: bool,
     escaped: bool,
     mismatch: bool,
@@ -645,7 +679,7 @@ impl JsonTail {
     fn scan(text: &str) -> Self {
         let mut tail = Self {
             end: text.len(),
-            closers: Vec::new(),
+            stack: Vec::new(),
             in_string: false,
             escaped: false,
             mismatch: false,
@@ -663,11 +697,22 @@ impl JsonTail {
             }
             match byte {
                 b'"' => tail.in_string = true,
-                b'{' => tail.closers.push('}'),
-                b'[' => tail.closers.push(']'),
+                b'{' | b'[' => tail.stack.push(Delimiter {
+                    close: if byte == b'{' { '}' } else { ']' },
+                    start: index,
+                    comma: None,
+                    items: 1,
+                }),
+                b',' => {
+                    if let Some(container) = tail.stack.last_mut() {
+                        container.comma = Some(index);
+                        container.items += 1;
+                    }
+                }
                 b'}' | b']' => {
-                    tail.mismatch = tail.closers.pop() != Some(char::from(byte));
-                    if tail.mismatch || tail.closers.is_empty() {
+                    tail.mismatch =
+                        tail.stack.pop().map(|open| open.close) != Some(char::from(byte));
+                    if tail.mismatch || tail.stack.is_empty() {
                         tail.end = index + 1;
                         break;
                     }
@@ -678,6 +723,10 @@ impl JsonTail {
         tail
     }
 
+    fn closed(&self) -> bool {
+        self.stack.is_empty() && !self.mismatch
+    }
+
     fn unclosed(&self) -> Option<&'static str> {
         if self.mismatch {
             return None;
@@ -685,26 +734,80 @@ impl JsonTail {
         if self.in_string {
             return Some("unclosed string at end of reply");
         }
-        match self.closers.last() {
+        match self.stack.last().map(|open| open.close) {
             Some('}') => Some("unclosed object at end of reply"),
             Some(']') => Some("unclosed array at end of reply"),
             _ => None,
         }
     }
+}
 
-    fn repair(&self, text: &str) -> Option<serde_json::Value> {
-        if self.escaped {
-            return None;
-        }
-        // Only append closers. Parsing the whole repaired value rejects
-        // missing fields, trailing commas and other syntax errors.
-        let mut repaired = text.to_owned();
-        if self.in_string {
-            repaired.push('"');
-        }
-        repaired.extend(self.closers.iter().rev());
-        serde_json::from_str(&repaired).ok()
+fn syntax_reason(error: &serde_json::Error, tail: &JsonTail) -> String {
+    match tail.unclosed().filter(|_| error.is_eof()) {
+        Some(reason) => format!("{reason} ({error})"),
+        None => error.to_string(),
     }
+}
+
+fn repair(text: &str) -> Result<ReviewReply, String> {
+    use serde_json::Value;
+    let text = text.trim();
+    let error = match serde_json::from_str::<Value>(text) {
+        // Strict scanning already found this JSON, but it did not qualify.
+        Ok(_) => {
+            return Err(
+                "JSON in reviewer reply contained no readable findings or recheck verdicts".into(),
+            );
+        }
+        Err(error) => error,
+    };
+    let tail = JsonTail::scan(text);
+    let malformed = || {
+        format!(
+            "Malformed JSON in reviewer reply: {}",
+            syntax_reason(&error, &tail)
+        )
+    };
+    if !text.starts_with(['[', '{']) || !error.is_eof() {
+        return Err(malformed());
+    }
+    let Some(problem) = tail.unclosed() else {
+        return Err(malformed());
+    };
+    let closed_candidate = |prefix: &str, open: &[Delimiter]| {
+        let mut repaired = prefix.to_owned();
+        repaired.extend(open.iter().rev().map(|open| open.close));
+        let value = serde_json::from_str(&repaired).ok()?;
+        let (reply, _) = candidate(&value)?;
+        (!reply.findings.is_empty() || !reply.rechecks.is_empty()).then_some(reply)
+    };
+    if !tail.in_string
+        && let Some(mut reply) = closed_candidate(text, &tail.stack)
+    {
+        reply
+            .warnings
+            .push(format!("Repaired reviewer JSON: {problem}."));
+        return Ok(reply);
+    }
+    // Cut at the outer array item boundary so an incomplete finding or
+    // verdict cannot survive by keeping only some of its fields.
+    if let Some((index, array)) = tail
+        .stack
+        .iter()
+        .enumerate()
+        .find(|(_, open)| open.close == ']')
+        && let Some(mut reply) = closed_candidate(
+            &text[..array.comma.unwrap_or(array.start + 1)],
+            &tail.stack[..=index],
+        )
+    {
+        reply.warnings.push(format!(
+            "Repaired reviewer JSON: {problem}. Dropped incomplete array item {}.",
+            array.items
+        ));
+        return Ok(reply);
+    }
+    Err(malformed())
 }
 
 fn candidate(value: &serde_json::Value) -> Option<(ReviewReply, bool)> {
@@ -1068,6 +1171,17 @@ mod tests {
     }
 
     #[test]
+    fn unmatched_prose_openers_do_not_consume_later_answers() {
+        for prose in [
+            "The range [0, 5) is off by one.",
+            "The 5\" case is special.",
+        ] {
+            assert_only_real_finding(&format!("{prose}\n[{FINDING}]"));
+            assert_only_real_finding(&format!("{prose}\n```json\n[{FINDING}]\n```"));
+        }
+    }
+
+    #[test]
     fn weak_schema_fragments_do_not_override_an_explicit_fenced_empty_answer() {
         let schema = r#"{"title":"Finding","description":"A schema fragment"}"#;
         assert!(parse(schema).is_err());
@@ -1086,9 +1200,22 @@ mod tests {
         let reply = parse(truncated).unwrap();
         assert_eq!(reply.rechecks[0].id, "x");
         assert!(reply.warnings[0].contains("unclosed object"));
-        let reply = parse("```json\n[{\"title\":\"Broken\",\"detail\":\"Text\n```").unwrap();
-        assert_eq!(reply.findings[0].detail, "Text");
-        assert!(reply.warnings[0].contains("unclosed string"));
+        let truncated = format!(
+            "```json\n[null,{FINDING},{FINDING},{{\"title\":\"Broken\",\"detail\":\"Text\n```"
+        );
+        let reply = parse(&truncated).unwrap();
+        assert_eq!(reply.findings.len(), 2);
+        assert!(
+            reply
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("Dropped incomplete array item 4"))
+        );
+        assert!(
+            parse(r#"{"findings":[],"rechecks":["#)
+                .unwrap_err()
+                .starts_with("Malformed JSON")
+        );
         let error = parse(r#"{"findings":[],"rechecks":[{"id":}]}"#).unwrap_err();
         assert!(error.starts_with("Malformed JSON") && error.contains("expected value"));
         assert!(

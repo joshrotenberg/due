@@ -43,6 +43,8 @@ const HOUR: Duration = Duration::from_secs(3600);
 const ACTIVITY_LIMIT: usize = 24 * 1024;
 pub const HISTORY_LIMIT: usize = 512 * 1024;
 const SETTLE_LIMIT: Duration = Duration::from_secs(5);
+const RESUME_COOLDOWN: Duration = Duration::from_secs(15);
+const RETRY_FLOOR: Duration = Duration::from_secs(20);
 const DIFF_LIMIT: usize = 32 * 1024;
 pub(crate) const REVIEWER_PROMPT_PREFIX: &str = concat!(
     "[seguimi reviewer session]\n",
@@ -63,6 +65,7 @@ pub struct Control {
     pub paused: bool,
     pub has_target_cwd: bool,
     pub generation: u64,
+    pub pause_epoch: u64,
 }
 
 pub struct Live {
@@ -171,6 +174,7 @@ impl Live {
             last_check: Instant::now(),
             reviewer: None,
             active_run: None,
+            resumed_key: None,
             last_diff: None,
             reviewed: definition.last_review.is_some(),
             restarting: restored_at.is_some(),
@@ -214,11 +218,19 @@ impl Live {
         if paused {
             self.schedule.lock().unwrap().manual = false;
         }
-        self.control.send_modify(|control| control.paused = paused);
+        self.control.send_modify(|control| {
+            if paused && !control.paused {
+                control.pause_epoch = control.pause_epoch.wrapping_add(1);
+            }
+            control.paused = paused;
+        });
     }
 
     pub fn configure(&self, mut control: Control) {
-        control.generation = self.control.borrow().generation.wrapping_add(1);
+        let previous = self.control.borrow();
+        control.generation = previous.generation.wrapping_add(1);
+        control.pause_epoch = previous.pause_epoch;
+        drop(previous);
         let mut schedule = self.schedule.lock().unwrap();
         if !schedule.available(control.settings.reviews_per_hour) {
             schedule.manual = false;
@@ -619,6 +631,7 @@ struct Task {
     last_check: Instant,
     reviewer: Option<(ReviewerPlan, SessionRef)>,
     active_run: Option<RunRef>,
+    resumed_key: Option<SessionKey>,
     last_diff: Option<String>,
     reviewed: bool,
     restarting: bool,
@@ -929,7 +942,7 @@ impl Task {
         review: &mut Review,
         mut prompt: String,
     ) -> Result<Option<(ReviewReply, Option<SavedSession>)>> {
-        let deadline = Instant::now() + control.timeout;
+        let mut deadline = Instant::now() + control.timeout;
         let started = if let Some((_, live)) = &self.reviewer {
             self.assignment(control, Some(live.clone().into()), prompt, deadline)
                 .await?
@@ -940,12 +953,27 @@ impl Task {
                 None
             };
             let mut resumed = None;
-            if let Some(saved) = definition
+            if let Some((saved, released_at)) = definition
                 .as_ref()
                 .and_then(|item| item.saved_session.as_ref())
-                .and_then(SavedReviewer::for_resume)
+                .and_then(|saved| Some((saved.for_resume()?, saved.lease_released_at)))
                 && !control.worker.ephemeral
             {
+                if let Some(at) = released_at {
+                    let wait = RESUME_COOLDOWN
+                        .saturating_sub(Duration::from_millis(state::now_ms().saturating_sub(at)));
+                    if !wait.is_zero() {
+                        let mut updates = self.settings.clone();
+                        tokio::select! {
+                            biased;
+                            _ = updates.wait_for(|settings| settings.paused
+                                || settings.pause_epoch != control.pause_epoch
+                                || settings.generation != control.generation) => return Ok(None),
+                            _ = tokio::time::sleep(wait) => {}
+                        }
+                        deadline = Instant::now() + control.timeout;
+                    }
+                }
                 match self.resume(control, saved, prompt.clone(), deadline).await {
                     Ok(None) => return Ok(None),
                     Ok(Some(snapshot)) => {
@@ -1002,7 +1030,11 @@ impl Task {
                     review.warnings.extend(reply.warnings.iter().cloned());
                     return Ok(Some((reply, snapshot.saved_session)));
                 }
-                Err(error) if review.retried => {
+                Err(error)
+                    if review.retried
+                        || self.settings.borrow().pause_epoch != control.pause_epoch
+                        || self.settings.borrow().paused =>
+                {
                     review.error = Some(bounded_redaction(&error, 1024));
                     return Ok(Some((ReviewReply::default(), snapshot.saved_session)));
                 }
@@ -1017,7 +1049,7 @@ impl Task {
                             control,
                             Some(snapshot.session.into()),
                             retry,
-                            Instant::now() + control.timeout,
+                            retry_deadline(deadline, Instant::now()),
                         )
                         .await?
                     else {
@@ -1072,6 +1104,17 @@ impl Task {
             return Ok(None);
         }
         let prompt = format!("{REVIEWER_PROMPT_PREFIX}{prompt}");
+        match &session {
+            Some(SessionInput::Saved(saved)) => {
+                self.resumed_key = Some(SessionKey {
+                    provider: saved.worker.provider,
+                    id: saved.native_id.clone(),
+                })
+            }
+            None => self.resumed_key = None,
+            Some(_) => {}
+        }
+
         let run = if let Some(session) = session {
             let mut follow_up = FollowUp::new(prompt);
             follow_up.timeout = Some(timeout);
@@ -1137,15 +1180,41 @@ impl Task {
     }
 
     async fn retire(&mut self) -> Result<()> {
-        let session = self.reviewer.take().map(|(_, session)| session);
+        let reviewer = self.reviewer.take();
         let run = self.active_run.take();
-        if session.is_none() && run.is_none() {
+        if reviewer.is_none() && run.is_none() {
             return Ok(());
         }
+        let resumed_key = self.resumed_key.take();
+        let key = reviewer
+            .as_ref()
+            .and_then(|(plan, session)| {
+                Some(SessionKey {
+                    provider: plan.provider,
+                    id: self.engine.native_session_id(session)?,
+                })
+            })
+            .or(resumed_key);
+        let session = reviewer.map(|(_, session)| session);
+        let store = self.store.clone();
+        let id = self.id;
         settle_with_lease(
             self.lease.clone(),
             settle(self.engine.clone(), session, run),
             SETTLE_LIMIT,
+            move || {
+                store.update(id, true, |definition| {
+                    let Some(saved) = definition.saved_session.as_mut().filter(|saved| {
+                        key.as_ref()
+                            .is_none_or(|key| saved.session_key().as_ref() == Some(key))
+                    }) else {
+                        return Ok(None);
+                    };
+                    saved.lease_released_at = Some(state::now_ms());
+                    Ok(Some(()))
+                })?;
+                Ok(())
+            },
         )
         .await
     }
@@ -1156,6 +1225,10 @@ struct CompletedReview {
     reply: ReviewReply,
     attribution: Attribution,
     saved: Option<SavedReviewer>,
+}
+
+fn retry_deadline(review_deadline: Instant, now: Instant) -> Instant {
+    review_deadline.max(now + RETRY_FLOOR)
 }
 
 fn run_error(result: &due_core::result::RunResult) -> crate::Error {
@@ -1218,23 +1291,41 @@ async fn settle_with_lease(
     lease: Lease,
     cleanup: impl Future<Output = Result<()>> + Send + 'static,
     limit: Duration,
+    record_release: impl FnOnce() -> Result<()> + Send + 'static,
 ) -> Result<()> {
-    // Keep cleanup owned if reconfiguration is cancelled. After the deadline
-    // it continues settling the worker without blocking access to the follower.
+    // Keep cleanup owned if reconfiguration is cancelled. On timeout,
+    // checkpoint the saved session before releasing the lease and letting
+    // the worker continue settling.
     let (send, receive) = oneshot::channel();
     tokio::spawn(async move {
         tokio::pin!(cleanup);
-        let finished = tokio::time::timeout(limit, &mut cleanup).await;
-        drop(lease);
-        match finished {
+        match tokio::time::timeout(limit, &mut cleanup).await {
             Ok(result) => {
+                drop(lease);
                 let _ = send.send(result);
             }
             Err(_) => {
-                let _ = send.send(Err(
-                    "Reviewer release deadline exceeded. Cleanup is still pending.".into(),
-                ));
-                if let Err(error) = cleanup.await {
+                let elapsed = "Reviewer release deadline exceeded. Cleanup is still pending.";
+                let result = if let Err(error) = record_release() {
+                    eprintln!(
+                        "seguimi: saving reviewer lease release failed: {}",
+                        bounded_redaction(&error.to_string(), 1024)
+                    );
+                    let _ = send.send(Err(elapsed.into()));
+                    // If the timestamp could not be written, protect the
+                    // saved session with the lease for the cooldown instead.
+                    let finished = tokio::time::timeout(RESUME_COOLDOWN, &mut cleanup).await;
+                    drop(lease);
+                    match finished {
+                        Ok(result) => result,
+                        Err(_) => cleanup.await,
+                    }
+                } else {
+                    drop(lease);
+                    let _ = send.send(Err(elapsed.into()));
+                    cleanup.await
+                };
+                if let Err(error) = result {
                     eprintln!(
                         "seguimi: reviewer cleanup failed: {}",
                         bounded_redaction(&error.to_string(), 1024)
@@ -1290,7 +1381,7 @@ async fn settle(
     match release {
         Ok(()) => Ok(()),
         Err(error) if error.kind == due_core::ErrorKind::UnknownSession => Ok(()),
-        // Keep the lease until the engine has finished closing its workers.
+        // Shutdown may outlast the bounded lease hold in settle_with_lease.
         Err(error) if error.kind == due_core::ErrorKind::Closed => Ok(engine.shutdown().await?),
         Err(error) => Err(error.into()),
     }
@@ -1507,6 +1598,21 @@ async fn git_output(
 mod tests {
     use super::*;
 
+    #[test]
+    fn retry_uses_the_review_deadline_unless_the_floor_is_larger() {
+        let now = Instant::now();
+        let deadline = now + Duration::from_secs(30);
+        assert_eq!(retry_deadline(deadline, now), deadline);
+        assert_eq!(
+            retry_deadline(deadline, now + Duration::from_secs(25)),
+            now + Duration::from_secs(45)
+        );
+        assert_eq!(
+            retry_deadline(deadline, now + Duration::from_secs(35)),
+            now + Duration::from_secs(55)
+        );
+    }
+
     #[tokio::test]
     async fn cleanup_deadline_drops_the_lease_while_cleanup_is_pending() {
         let file = tempfile::NamedTempFile::new().unwrap();
@@ -1514,6 +1620,8 @@ mod tests {
         lease.lock().unwrap();
         let (finish, wait) = oneshot::channel();
         let (completed, completion) = oneshot::channel();
+        let (mark, marked) = oneshot::channel();
+        let timestamp_writer = file.reopen().unwrap();
         let result = settle_with_lease(
             lease,
             async move {
@@ -1522,8 +1630,17 @@ mod tests {
                 Ok(())
             },
             Duration::from_millis(10),
+            move || {
+                assert!(matches!(
+                    timestamp_writer.try_lock(),
+                    Err(std::fs::TryLockError::WouldBlock)
+                ));
+                mark.send(())
+                    .map_err(|_| "missing timestamp observer".into())
+            },
         )
         .await;
+        marked.await.unwrap();
         assert!(
             result
                 .unwrap_err()
