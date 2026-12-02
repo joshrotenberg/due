@@ -51,7 +51,7 @@ replaced by the literal `redacted`.
 | Event | When | Additional fields |
 | --- | --- | --- |
 | `run_started` | Tracing begins, after any prompt editing. | `resumed`, `ephemeral`, `dry_run` booleans. `timeout_ms` when a deadline is set. `correlation_id` when a valid caller label was supplied. `profile` when a named profile was used. |
-| `prompt_ready` | The prompt has been read. | `prompt_bytes`. |
+| `prompt_ready` | The provider prompt is ready. | `prompt_bytes` counts the full input, including any instructions and separator. `instructions_bytes` counts the instructions alone and is present only when they apply. |
 | `env_warning` | A requested variable is not set, or a cloud sign-in hint exists. | `message`. |
 | `settings_warning` | A Claude settings file was skipped. | `message`. |
 | `network_enabled` | `net` is on. | `message`, the [network warning](access.md#launch-warnings). |

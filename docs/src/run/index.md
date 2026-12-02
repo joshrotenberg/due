@@ -54,6 +54,7 @@ result and the start of a trace to your caller's records.
 | `-p, --prompt TEXT` | Prompt text, replacing any profile prompt. |
 | `--stdin` | Read the entire UTF-8 prompt, replacing any profile prompt. Conflicts with `--request -`. |
 | `--editor` | Edit the prompt on a controlling terminal on Unix. Starts with the profile prompt if supplied. |
+| `--no-instructions` | Skip standing instructions from the request or profile for this run. |
 | `--model ID` | Native model name/alias. Omitted values inherit the profile, then the provider default. |
 | `--effort low\|medium\|high` | Native effort level. Support and computation vary by provider/model. |
 | `--access read\|edit` | Apply the provider's isolated sandbox policy for this run. Omission inherits the profile, then native defaults. |
@@ -83,6 +84,9 @@ result and the start of a trace to your caller's records.
 Prompts from `--prompt`, `--stdin`, `--editor`, or a request file must be at most 1 MiB.
 Larger prompts are rejected as invalid input (exit status 2).
 Choose at most one of `--prompt`, `--stdin`, and `--editor`.
+A request or profile can supply standing `instructions`. Due prepends them
+with a blank line between the instructions and the final prompt. The 1 MiB
+limit includes both strings and the separator.
 
 Prompts always travel to the child through stdin. A prompt supplied on Due's own
 command line is still visible in Due's argv. Use `--stdin` or `--editor` when that matters.
@@ -98,7 +102,9 @@ directory. `--cwd` applies to the provider. Run Due in the foreground of
 the controlling terminal. The editor opens a private `due-prompt.md` file
 using that terminal for all three streams, even when Due's stdout is
 redirected or `--request -` reads from stdin.
-Markdown headings and trailing newlines are preserved.
+Markdown headings and trailing newlines are preserved. Due adds request
+instructions after editing, so the editor and any saved prompt file contain
+only the assignment.
 
 Without a controlling terminal, use `-p` or `--stdin`. Saving empty or
 whitespace-only text or exiting the editor with an error ends the run with

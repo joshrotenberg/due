@@ -248,7 +248,11 @@ fn profile_missing_value_is_a_usage_error() {
 #[test]
 fn list_profiles_conflicts_with_execution_options() {
     let fixture = Fixture::new("codex");
-    for args in [["--prompt", "Review"], ["--", "--native-option"]] {
+    for args in [
+        &["--prompt", "Review"][..],
+        &["--", "--native-option"],
+        &["--no-instructions"],
+    ] {
         let output = run(profile_catalog_command(&fixture)
             .args(["--list-profiles", "--output", "json"])
             .args(args));
@@ -304,6 +308,7 @@ fn profile_shares_request_paths_overrides_and_validation() {
     let dir = root.join("profiles");
     let request = json!({
         "schema_version": 1, "provider": "claude", "prompt": "default prompt",
+        "instructions": "Private instructions: café",
         "model": "default-model", "effort": "low", "cwd": "project", "schema": "answer.json"
     });
     write_profile(&dir, "review", request.clone());
@@ -327,7 +332,13 @@ fn profile_shares_request_paths_overrides_and_validation() {
         actual["invocation"]["cwd"],
         json!(root.join("project").canonicalize().unwrap())
     );
-    assert_eq!(actual["invocation"]["stdin_bytes"], "New prompt".len());
+    let instructions = request["instructions"].as_str().unwrap();
+    let bytes = instructions.len();
+    let combined_bytes = bytes + 2 + "New prompt".len();
+    assert_eq!(actual["invocation"]["stdin_bytes"], combined_bytes);
+    assert_eq!(actual["invocation"]["instructions_bytes"], bytes);
+    assert!(!String::from_utf8_lossy(&output.stdout).contains(instructions));
+    assert!(!String::from_utf8_lossy(&output.stderr).contains(instructions));
     assert_eq!(actual["provenance"]["requested"]["model"], "override");
     assert_eq!(actual["provenance"]["requested"]["effort"], "low");
     assert!(
@@ -343,6 +354,11 @@ fn profile_shares_request_paths_overrides_and_validation() {
     let start = records.next().unwrap();
     assert_eq!(start["event"], "run_started");
     assert_eq!(start["profile"], "review");
+    let ready = records.next().unwrap();
+    assert_eq!(ready["event"], "prompt_ready");
+    assert_eq!(ready["prompt_bytes"], combined_bytes);
+    assert_eq!(ready["instructions_bytes"], bytes);
+    assert!(!trace.contains(instructions));
     assert!(records.all(|record| record.get("profile").is_none()));
 
     for key in ["run_id", "trace"] {
@@ -363,6 +379,18 @@ fn profile_shares_request_paths_overrides_and_validation() {
         expected.as_object_mut().unwrap().remove(key);
     }
     assert_eq!(actual, expected);
+
+    let output = run(profile_command(&fixture).args([
+        "--profile",
+        "review",
+        "--no-instructions",
+        "--dry-run",
+        "--output",
+        "json",
+    ]));
+    let cleared = result(&output, 0, "planned");
+    assert_eq!(cleared["invocation"]["stdin_bytes"], "default prompt".len());
+    assert!(cleared["invocation"].get("instructions_bytes").is_none());
 
     let output = run(profile_command(&fixture).args(["--profile", "review", "--dry-run"]));
     assert!(output.status.success());
@@ -390,12 +418,15 @@ fn profile_name_is_omitted_from_execution_result() {
     write_profile(
         &fixture.root.path().join("profiles"),
         "review",
-        json!({"schema_version": 1, "provider": "codex", "prompt": "Review", "model": "fixture-model"}),
+        json!({
+            "schema_version": 1, "provider": "codex", "prompt": "Review",
+            "model": "fixture-model", "instructions": "Use the local docs."
+        }),
     );
     let output = run(profile_command(&fixture).args(["--profile", "review", "--output", "json"]));
     let settled = result(&output, 0, "succeeded");
     assert_eq!(settled["provenance"]["requested"]["model"], "fixture-model");
     assert!(settled.get("invocation").is_none());
     assert!(settled.get("profile").is_none());
-    assert!(fixture.was_spawned());
+    assert_eq!(fixture.capture("stdin"), b"Use the local docs.\n\nReview");
 }

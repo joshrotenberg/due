@@ -75,6 +75,7 @@ and effort.
 | --- | --- |
 | `provider` | `claude` or `codex`; may be omitted but cannot be null. |
 | `prompt` | Non-whitespace literal string; may be omitted but cannot be null. |
+| `instructions` | Optional non-blank string for `due run`, at most 1 MiB of UTF-8 less 3 bytes, so the separator and a prompt still fit. RPC session profiles reject this field. |
 | `model` | Nonempty native model string; omitted or null keeps the provider default. |
 | `effort` | `low`, `medium`, `high`, or null. |
 | `access` | `read` or `edit`, for `due run` only. Remove the field from the profile to clear it. |
@@ -122,6 +123,17 @@ and `env_mode` from the profile and clear any pass-through or network grants.
 `--prompt` or `--stdin` replaces the profile prompt. `--editor` uses it as
 the initial text. `--request -` reads all stdin as JSON and can be combined
 with `--prompt` or `--editor`.
+
+Use `instructions` for standing guidance shared by all tasks using the
+profile. Due sends it before the final prompt, inserting two newline bytes
+between the two strings. The complete input must fit in 1 MiB. The editor
+shows the request prompt as its initial text and Due adds the instructions
+after editing. Use `--no-instructions` to skip them for one run.
+The JSON dry-run plan and `prompt_ready` trace record report
+`instructions_bytes` when instructions are applied. The plan's `stdin_bytes`
+and the trace's `prompt_bytes` count the complete input. Due does not copy the
+instruction text into results or traces, but provider output can quote it.
+
 Request `cwd` and `schema` paths resolve from the caller's directory, not the
 request file's directory. Native argument paths follow the native CLI's rules.
 `schema` names the model-answer schema, distinct from Due's request schema.

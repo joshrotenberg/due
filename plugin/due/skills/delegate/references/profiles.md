@@ -40,6 +40,7 @@ flag or parameter would have replaced the field.
 | --- | --- |
 | `provider` | `claude` or `codex` (never null) |
 | `prompt` | Literal string (never null). RPC rejects this profile field and takes prompts on turns |
+| `instructions` | Non-blank standing instructions for `due run`, at most 1 MiB of UTF-8. RPC rejects this field |
 | `model` | Nonempty native model string, or null for the provider default |
 | `effort` | `low`, `medium`, `high`, or null |
 | `access` | `read` or `edit` for `due run`. Resident sessions reject this field |
@@ -71,6 +72,11 @@ file, then the default. Omission inherits; nothing is merged key by key inside
 | --- | --- | --- |
 | `due run` | CLI flags (`--provider`, `--model`, `--effort`, `--access`, `--cwd`, `--timeout`, `--schema`, `--resume`, `--prompt`/`--stdin`) | Remove the field or use null where accepted; `--no-ephemeral` overrides `ephemeral: true`; `--clear-native-args` empties the list |
 | `due rpc` | Named parameters of `session.open` | Pass `null` for `model`, `effort`, `cwd`, `timeout`, `resume`; `"ephemeral": false`; `"native_args": []` |
+
+Due prepends `instructions` to the final prompt, with a blank line between
+them. The combined input must fit in 1 MiB. With `--editor`, only the request
+`prompt` is shown initially, and the instructions are added after editing.
+Use `--no-instructions` to skip them for one run.
 
 Set `resume_check` with or without a `resume` ID in the profile.
 `--resume-check` and `--no-resume-check` both override it and require a resume

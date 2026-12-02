@@ -79,7 +79,7 @@ SHOULD ignore unknown fields. New optional fields MAY be added within
 | `cost_usd` | number or null | Always | Provider-reported cost. |
 | `duration_ms` | integer | Always | Elapsed time as measured by the surface that ran the turn, excluding prompt editing. The CLI and the MCP `run` tool measure it. A result returned directly by the library [execute](library.md#operations) operation carries 0. |
 | `error` | object or null | Always | See [errors](#errors). Non-null exactly when the status is `failed`, `timed_out` or `cancelled`. |
-| `invocation` | object | Exactly when the status is `planned` | `binary`, `cwd`, `args`, `stdin_bytes`, `env`, and `profile` when a named profile was used. |
+| `invocation` | object | Exactly when the status is `planned` | `binary`, `cwd`, `args`, `stdin_bytes` (full input, including any instructions and separator), `env`, `instructions_bytes` when instructions were applied (instructions alone), and `profile` when a named profile was used. |
 | `access` | string | Always | `read`, `edit` or `inherit`. |
 | `net` | boolean | When `access` is `read` or `edit` | The network opt-in. |
 | `net_note` | string | When the provider has one | See [networking](access.md#networking). |

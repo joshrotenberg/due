@@ -21,6 +21,10 @@
       "type": "string",
       "description": "Literal prompt text, with no recursive file or stdin references. Final merged prompt must contain a non-whitespace character. May be omitted when --prompt or --stdin supplies it; null is invalid."
     },
+    "instructions": {
+      "type": "string",
+      "description": "Standing instructions for due run. Omit to supply none. Unless cleared by --no-instructions, this must contain a non-whitespace character and be at most 1 MiB of UTF-8. Due adds two newline bytes before the prompt, and the combined text must fit in 1 MiB."
+    },
     "model": {
       "type": [
         "string",

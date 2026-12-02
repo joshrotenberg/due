@@ -443,6 +443,8 @@ FILES:
   Set DUE_PROFILES_DIR if none is set. Named profiles must be regular files.
   Due follows symlinks. Paths such as cwd and schema in a request or profile
   resolve from the caller's working directory.
+  Request instructions precede the final prompt with a blank line between
+  them. The full input must fit in 1 MiB. Use --no-instructions to skip them.
   --trace-file PATH creates a new JSONL log.
   --result-file PATH reserves a new file. At settlement it atomically
   replaces the empty file with the JSON result, regardless of stdout format.
