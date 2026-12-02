@@ -37,7 +37,7 @@ impl Launch {
             return Ok(Self::inherited(child_depth));
         };
         let parent: Vec<_> = std::env::vars_os().collect();
-        let (args, deny_files, policy) = match provider {
+        let (mut args, deny_files, mut policy) = match provider {
             Provider::Claude => {
                 let denies = DenyRules::for_claude(cwd, &parent, managed_settings)?;
                 let (args, sandbox_enabled) =
@@ -54,6 +54,7 @@ impl Launch {
                 NativePolicy::Codex {
                     sandbox_mode: access::codex_sandbox(mode),
                     approval_policy: access::CODEX_APPROVAL_POLICY,
+                    mcp_servers_disabled: 0,
                 },
             ),
         };
@@ -64,6 +65,17 @@ impl Launch {
             access::ChildEnvMode::Run(crate::types::EnvMode::Filter),
             child_depth,
         );
+        if let NativePolicy::Codex {
+            mcp_servers_disabled,
+            ..
+        } = &mut policy
+            && let Some(home) = access::codex_home(
+                |name| child.vars.get(name).map(std::ffi::OsString::from),
+                cwd,
+            )
+        {
+            *mcp_servers_disabled = access::disable_codex_mcp(&mut args, &home);
+        }
         Ok(Self {
             args,
             vars: Some(child.vars),

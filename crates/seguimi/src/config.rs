@@ -55,6 +55,7 @@ pub struct Settings {
     pub capture_diff: bool,
     pub initial_context_bytes: usize,
     pub max_reopens: u32,
+    pub rotate_after_input_tokens: u64,
     #[serde(skip_serializing_if = "ReviewerDefaults::is_empty")]
     pub tool_reviewer: ReviewerDefaults,
 }
@@ -183,8 +184,9 @@ impl ReviewerPlan {
         worker.ephemeral = self.ephemeral;
         worker.interaction_mode = InteractionMode::Reject;
         worker.native_args.clone_from(&self.native_args);
-        // Due's managed read policy supplies an empty MCP config for Claude.
-        if worker.native_args.is_empty() {
+        // Codex reviewers always use the managed agent and MCP restrictions.
+        // Without native arguments the managed Claude policy also clears MCP.
+        if self.provider == Provider::Codex || worker.native_args.is_empty() {
             worker.access = Some(Access::Read);
         } else if self.provider == Provider::Claude
             && !worker
@@ -246,6 +248,7 @@ pub struct Patch {
     pub capture_diff: Option<bool>,
     pub initial_context_bytes: Option<usize>,
     pub max_reopens: Option<u32>,
+    pub rotate_after_input_tokens: Option<u64>,
 }
 
 impl Patch {
@@ -294,6 +297,7 @@ impl Default for Settings {
             capture_diff: true,
             initial_context_bytes: 65_536,
             max_reopens: 2,
+            rotate_after_input_tokens: 200_000,
             tool_reviewer: ReviewerDefaults::default(),
         }
     }
@@ -330,6 +334,7 @@ impl Settings {
             capture_diff,
             initial_context_bytes,
             max_reopens,
+            rotate_after_input_tokens,
         );
         self.validate()?;
         Ok(self)

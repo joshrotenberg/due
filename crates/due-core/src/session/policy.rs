@@ -137,6 +137,13 @@ fn validate_codex_config(option: &str, source: &str, access: Option<Access>) -> 
     if path.join(".") != key {
         return Err("resident Codex config requires a plain supported leaf key=value".into());
     }
+    // Existing managed reviewers can repeat the exact approval policy.
+    if access.is_some()
+        && key == "approval_policy"
+        && value.as_str() == Some(crate::access::CODEX_APPROVAL_POLICY)
+    {
+        return Ok(());
+    }
     if access.is_some()
         && matches!(
             path[0].as_str(),

@@ -2,7 +2,6 @@
 //! run wrote to its rollout.
 
 use std::{
-    ffi::OsString,
     ops::ControlFlow,
     path::{Path, PathBuf},
     time::Duration,
@@ -20,14 +19,7 @@ pub(super) const MAX_LINE: usize = 1024 * 1024;
 /// How long a rollout lookup may take before the result goes without it.
 pub(super) const DEADLINE: Duration = Duration::from_secs(2);
 
-/// The Codex home the child sees: its `CODEX_HOME`, or `.codex` in its
-/// `HOME`. A relative `CODEX_HOME` is taken from the child's working directory.
-pub(super) fn codex_home(lookup: impl Fn(&str) -> Option<OsString>, cwd: &Path) -> Option<PathBuf> {
-    let set = |name| lookup(name).filter(|value| !value.is_empty());
-    set("CODEX_HOME")
-        .map(|home| cwd.join(home))
-        .or_else(|| set("HOME").map(|home| PathBuf::from(home).join(".codex")))
-}
+pub(super) use crate::access::codex_home;
 
 /// The session's rollout under a Codex home: an exact match for the thread
 /// ID, ignoring case for UUIDs, in the file Codex writes, as the resume check
@@ -155,6 +147,7 @@ mod tests {
 
     use super::*;
     use crate::result::ConfiguredSource;
+    use std::ffi::OsString;
 
     const ID: &str = "01a22497-bb5c-75e3-848e-ac796bcf919b";
 

@@ -31,7 +31,7 @@ use crate::{
         FollowersPage, LastReview, PublicReview, ReviewSummary, Summary, Update, UpdatesPage, View,
     },
     findings::{Id, Status, bounded_redaction},
-    follower::{Control, HISTORY_LIMIT, History, Live},
+    follower::{Control, HISTORY_LIMIT, History, Live, SHUTDOWN_LIMIT},
     process,
     state::{Definition, Lease, Owner, Registration, SessionKey, Store, Target},
 };
@@ -44,7 +44,6 @@ const HARD_RESTORE_TIMES: [Duration; 3] = [
 ];
 const LEASE_WAIT_LIMIT: Duration = Duration::from_secs(60);
 const MAX_FOLLOWERS: usize = 16;
-const SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
 
 struct App {
     engine: Arc<Engine>,
@@ -98,12 +97,11 @@ struct StartupAttempt {
     lease_since: Option<Instant>,
     lease_polls: u32,
     next: Option<Instant>,
-    lease_expired: bool,
 }
 
 impl StartupAttempt {
     fn exhausted(&self) -> bool {
-        self.failures >= HARD_RESTORE_TIMES.len() || self.lease_expired
+        self.failures >= HARD_RESTORE_TIMES.len()
     }
 
     fn waiting(&self) -> bool {
@@ -133,12 +131,28 @@ impl StartupAttempt {
         let now = Instant::now();
         let since = *self.lease_since.get_or_insert(now);
         let deadline = since + LEASE_WAIT_LIMIT;
-        self.lease_expired = now >= deadline;
-        let delay = Duration::from_millis(250) * 2_u32.pow(self.lease_polls.min(3));
-        self.lease_polls = self.lease_polls.saturating_add(1);
-        self.next = Some((now + delay).min(deadline));
-        !self.lease_expired
+        let next = if now >= deadline {
+            now + Duration::from_secs(30)
+        } else {
+            let delay = Duration::from_millis(250) * 2_u32.pow(self.lease_polls.min(3));
+            self.lease_polls = self.lease_polls.saturating_add(1);
+            (now + delay).min(deadline)
+        };
+        self.next = Some(next);
+        now >= deadline
     }
+}
+
+#[cfg(test)]
+#[test]
+fn held_leases_keep_polling_after_the_fast_restore_window() {
+    let mut attempt = StartupAttempt {
+        lease_since: Some(Instant::now() - LEASE_WAIT_LIMIT),
+        ..Default::default()
+    };
+    assert!(attempt.busy_lease());
+    assert!(!attempt.exhausted());
+    assert!(attempt.next.unwrap() > Instant::now() + Duration::from_secs(29));
 }
 
 #[derive(PartialEq, Eq)]
@@ -490,6 +504,7 @@ impl App {
             reviewer_timeout: Some(control.timeout),
             saved_session: None,
             reviewer_indexed: true,
+            reviewer_reviews: 0,
             activated_at: Some(crate::state::now_ms()),
             transcript: None,
             attempted_rechecks: Default::default(),
@@ -649,6 +664,7 @@ impl App {
                 })
             {
                 stored.saved_session = None;
+                stored.reviewer_reviews = 0;
             }
             stored.activated_at = Some(restored_at);
             stored.reviewer = control.reviewer.clone();
@@ -1067,6 +1083,7 @@ impl App {
             definition.settings = changed.settings.clone();
             if definition.reviewer != changed.reviewer {
                 definition.saved_session = None;
+                definition.reviewer_reviews = 0;
             }
             definition.reviewer = changed.reviewer.clone();
             definition.reviewer_timeout = Some(changed.timeout);
@@ -1288,12 +1305,11 @@ impl App {
                 }
                 Ok(RestoreOutcome::Skipped) => continue,
                 Ok(RestoreOutcome::Busy) => {
-                    let retry = attempt.busy_lease();
-                    settled &= !retry;
-                    let message = if retry {
-                        "will retry"
+                    settled = false;
+                    let message = if attempt.busy_lease() {
+                        "retrying every 30 seconds"
                     } else {
-                        "waited 60 seconds"
+                        "will retry"
                     };
                     eprintln!(
                         "seguimi startup: follower {id}: lease held or definition changed ({message})"
@@ -1352,8 +1368,8 @@ impl App {
                         return Ok(settled);
                     }
                     Ok(None) => {
-                        settled &= !auto.busy_lease();
-                        return Ok(settled);
+                        auto.busy_lease();
+                        return Ok(false);
                     }
                     Err(error) => bounded_redaction(&error.to_string(), 1024),
                 };
@@ -1513,6 +1529,7 @@ fn follower_document(
             restored: worker.and_then(Live::restored_at).is_some(),
             restored_at: worker.and_then(Live::restored_at),
             active,
+            reviewer_reviews: definition.reviewer_reviews,
             error: definition.error.clone(),
             reviewer: json!(definition.reviewer),
             settings: json!(definition.settings),

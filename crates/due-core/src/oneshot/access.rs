@@ -761,6 +761,8 @@ fn codex_policy(mode: Access, net: bool, sandbox: Vec<String>) -> impl Iterator<
         "--disable",
         "multi_agent",
         "-c",
+        "agents.enabled=false",
+        "-c",
     ]
     .into_iter()
     .map(str::to_owned)
@@ -781,6 +783,71 @@ fn codex_policy(mode: Access, net: bool, sandbox: Vec<String>) -> impl Iterator<
         ]
         .map(str::to_owned),
     )
+}
+
+/// Resolve the Codex home as seen by a child launched in `cwd`.
+pub(crate) fn codex_home(
+    lookup: impl Fn(&str) -> Option<OsString>,
+    cwd: &Path,
+) -> Option<std::path::PathBuf> {
+    let set = |name| lookup(name).filter(|value| !value.is_empty());
+    set("CODEX_HOME")
+        .map(|home| cwd.join(home))
+        .or_else(|| set("HOME").map(|home| std::path::PathBuf::from(home).join(".codex")))
+}
+
+#[cfg(feature = "resident")]
+pub(crate) fn disable_codex_mcp(args: &mut Vec<String>, home: &Path) -> usize {
+    use std::{fs::OpenOptions, io::Read};
+    const MAX_CONFIG: usize = 1024 * 1024;
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let Ok(file) = options.open(home.join("config.toml")) else {
+        return 0;
+    };
+    if !file
+        .metadata()
+        .is_ok_and(|metadata| metadata.is_file() && metadata.len() <= MAX_CONFIG as u64)
+    {
+        return 0;
+    }
+    let mut config = String::new();
+    if file
+        .take(MAX_CONFIG as u64 + 1)
+        .read_to_string(&mut config)
+        .is_err()
+        || config.len() > MAX_CONFIG
+    {
+        return 0;
+    }
+    let Ok(config) = config.parse::<toml::Table>() else {
+        return 0;
+    };
+    let Some(servers) = config.get("mcp_servers").and_then(toml::Value::as_table) else {
+        return 0;
+    };
+    let mut disabled = 0;
+    for (name, value) in servers {
+        if !value.is_table() {
+            continue;
+        }
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+        {
+            eprintln!("due: skipped Codex MCP server with unsupported name {name:?}");
+            continue;
+        }
+        args.extend(["-c".into(), format!("mcp_servers.{name}.enabled=false")]);
+        disabled += 1;
+    }
+    disabled
 }
 
 #[cfg(feature = "resident")]

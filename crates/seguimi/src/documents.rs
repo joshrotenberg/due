@@ -293,6 +293,8 @@ pub struct FollowerDetail {
     pub restored: bool,
     /// Restoration time in Unix milliseconds.
     pub restored_at: Option<u64>,
+    /// Completed reviews handled by the current reviewer conversation.
+    pub reviewer_reviews: u64,
     /// Runtime failure, if present.
     pub error: Option<String>,
     /// Resolved reviewer provider and settings with their sources.

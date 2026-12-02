@@ -91,6 +91,8 @@ pub struct Definition {
     pub saved_session: Option<SavedReviewer>,
     #[serde(default)]
     pub reviewer_indexed: bool,
+    #[serde(default)]
+    pub reviewer_reviews: u64,
     pub activated_at: Option<u64>,
     pub transcript: Option<Checkpoint>,
     #[serde(default, skip_serializing_if = "HashSet::is_empty")]
@@ -151,6 +153,15 @@ pub struct Review {
     /// Whether the reviewer was asked once to correct invalid JSON.
     #[serde(default)]
     pub retried: bool,
+    /// Largest reported input token count across the review's native turns.
+    pub input_tokens: Option<u64>,
+    /// Largest reported output token count across the review's native turns.
+    pub output_tokens: Option<u64>,
+    /// Whether the review ended because its timeout expired.
+    #[serde(default)]
+    pub timed_out: bool,
+    /// Why a fresh reviewer replaced the previous conversation.
+    pub rotation_reason: Option<RotationReason>,
     /// Review failure, if any.
     pub error: Option<String>,
     #[serde(default)]
@@ -199,6 +210,14 @@ pub enum ReviewerStart {
     Fresh,
     Resumed,
     FreshAfterRestart,
+    Rotated,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RotationReason {
+    InputTokens,
+    Timeout,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -1277,6 +1296,7 @@ mod tests {
             reviewer_timeout: None,
             saved_session: None,
             reviewer_indexed: true,
+            reviewer_reviews: 0,
             activated_at: None,
             transcript: None,
             attempted_rechecks: Default::default(),

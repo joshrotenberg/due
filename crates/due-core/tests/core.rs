@@ -1114,6 +1114,73 @@ fn in_access_fixture_home() -> bool {
     false
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn managed_codex_disables_agents_and_only_configured_plain_mcp_names() {
+    if !in_access_fixture_home() {
+        return;
+    }
+    let codex_home = PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
+    for configured in [false, true] {
+        if configured {
+            fs::create_dir(&codex_home).unwrap();
+            fs::write(
+                codex_home.join("config.toml"),
+                r#"
+[mcp_servers.alpha]
+command = "unused"
+[mcp_servers.foo-bar_2]
+url = "https://example.test"
+[mcp_servers."odd.name"]
+command = "unused"
+"#,
+            )
+            .unwrap();
+        }
+        let fixture = Fixture::new(Provider::Codex);
+        let engine = engine();
+        let mut assignment = fixture.assignment("managed");
+        assignment.worker.access = Some(Access::Read);
+        let run = engine.spawn(assignment).await.unwrap();
+        let snapshot = finished(&engine, &run).await;
+        let pid = fixture.pid();
+        engine.shutdown().await.unwrap();
+        reaped(pid).await;
+
+        let report = serde_json::to_value(snapshot.launch.unwrap()).unwrap();
+        let argv = fs::read_to_string(fixture.directory.path().join("argv")).unwrap();
+        let argv: Vec<_> = argv.split_terminator('\0').collect();
+        assert!(
+            argv.windows(2)
+                .any(|arg| arg == ["-c", "agents.enabled=false"])
+        );
+        assert!(
+            argv.windows(2)
+                .any(|arg| arg == ["--disable", "multi_agent"])
+        );
+        let disabled: Vec<_> = argv
+            .windows(2)
+            .filter_map(|arg| {
+                (arg[0] == "-c" && arg[1].starts_with("mcp_servers.")).then_some(arg[1])
+            })
+            .collect();
+        let expected = if configured {
+            &[
+                "mcp_servers.alpha.enabled=false",
+                "mcp_servers.foo-bar_2.enabled=false",
+            ][..]
+        } else {
+            &[]
+        };
+        assert_eq!(disabled, expected);
+        assert_eq!(
+            report["native_policy"]["mcp_servers_disabled"],
+            expected.len()
+        );
+        assert!(!report.to_string().contains("mcp_servers.alpha"));
+        assert!(!report.to_string().contains("odd.name"));
+    }
+}
+
 fn assert_resumed_policy(fixture: &Fixture, method: &str, sandbox: &str) {
     let argv = fs::read_to_string(fixture.directory.path().join("argv")).unwrap();
     let argv: Vec<_> = argv.split_terminator('\0').collect();

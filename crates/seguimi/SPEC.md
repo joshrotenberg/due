@@ -8,7 +8,7 @@ repository.
 
 ## Status
 
-Updated with every change. Last updated 2026-12-02, after round 5h.
+Updated with every change. Last updated 2026-12-02, after round 5i.
 
 ### Verified live
 
@@ -21,8 +21,17 @@ Updated with every change. Last updated 2026-12-02, after round 5h.
 - `finding ack`, `note` and `resolve` worked, including a confirming recheck.
 - `pause` stopped the follower's review triggers.
 - A reviewer reproduced an issue by running code under read access.
-- A Due-launched resident Codex app-server starts the reviewer MCP directly.
-  Its process ancestry reaches the seguimi server that launched the reviewer.
+- In a live ancestry probe, a Due-launched resident Codex app-server started
+  its configured MCP server directly. Its process ancestry reached the
+  seguimi server that launched the reviewer.
+- Before round 5i, Codex 0.173 reviewers retained collaboration tools and
+  loaded MCP servers from user configuration despite Due's feature flags.
+  One reviewer spawned subagents in 9 of 29 turns. A live probe removed the
+  agent tools with `agents.enabled=false` and removed MCP tools by disabling
+  each configured server by name.
+- A long-running reviewer reported 736,000 input tokens in a turn and two
+  reviews reached the 120-second timeout. Round 5i rotates that conversation
+  before its next review.
 
 On the round 4b build:
 
@@ -60,6 +69,10 @@ On the round 4b build:
 - Round 5h tests cover prose before a complete answer, repair that drops
   a cut-off item, a four-second held lease, a transcript arriving after three
   seconds, pause and retry timing, and delayed resume after lease release.
+- Round 5i tests cover managed Codex launch arguments, token- and timeout-based
+  reviewer rotation, bounded JSON scanning, truncated array items, slow
+  lease retries, and preserving a queued review through pause and configure
+  during the resume cooldown.
 
 ### Does not work yet
 
@@ -85,7 +98,8 @@ On the round 4b build:
 | One CLI installed | Live fallback with only Claude Code or only Codex on PATH. Both cases are covered with fake providers. |
 | Restart and resume | Live native resume for all four pairs, the full startup pass after a delayed Codex SessionStart, and busy-lease recovery and the reviewer cooldown after slow cleanup. |
 | Finding lifecycle | Live manual `reopen`, disputed finding delivery and reading recheck verdict history. |
-| Reviewer JSON | Live verification of strict scanning, truncated-item repair and pause-aware retry on the 5h build. |
+| Reviewer JSON | Live verification of bounded strict scanning, truncated-item repair and pause-aware retry on the current build. |
+| Reviewer isolation and rotation | Live seguimi verification of the managed Codex launch policy, token-based rotation and rotation after a timeout. |
 | Delivery modes | Live Stop with ownership, pause and lease checks, plus `offer` and `quiet`. |
 | Other tools | Live `resume`, `unfollow` and `adopt`. |
 | Reviewer hooks | Hooks inside a real Codex reviewer under read access. |
@@ -254,9 +268,12 @@ Compact follower rows include id, state (`idle`, `reviewing`, `paused`,
 limited to 120 characters, counts, budget and the last review's reason,
 completion time and failure flag. A busy lease shows `leased_elsewhere`.
 A hard restoration failure leaves the follower `inactive` with
-`restore_error` after its scheduled attempts are exhausted. `detail:true` adds reviewer selection
-and provenance, settings, warnings, build identity, `owner`, `depth`,
-`restored`, `restored_at` and `leased_elsewhere`.
+`restore_error` after its scheduled attempts are exhausted. A saved error
+from an earlier server can appear before those attempts. `detail:true` adds
+reviewer selection and provenance, settings, warnings, build identity,
+`owner`, `depth`, `restored`, `restored_at`, and `reviewer_reviews`, the
+number of reviews handled by the current reviewer conversation. The detailed
+last review includes the largest reported input and output token counts for its turns.
 
 Changes return `id`, `state` or `status`, and `updated_at` in Unix
 milliseconds. Updates report `new`, `reopened`, `recheck_confirmed` or
@@ -400,14 +417,27 @@ the reviewer uses activity already in memory and the review records a note.
   records the same information as `reviewer_provider` and
   `reviewer_selection`. Selection is `explicit`, `profile`, `other_provider`,
   or `target_provider_fallback`. An older definition may show `legacy`.
-- Access: Due's managed `read` access by default. Native arguments switch to
-  the provider's own policy, validated by Due.
-- Claude reviewers always get `--strict-mcp-config`, so they load no MCP
-  servers. Due sets `DUE_WORKER_DEPTH` for both providers. Reviewer MCP
-  servers use the ancestry limit described in section 4.
+- Codex reviewers always use Due's managed `read` access. Due rejects native
+  arguments that conflict with that policy. Resident Codex workers under
+  managed access disable agent tools with `agents.enabled=false` and keep
+  `--disable multi_agent` for older CLIs. Due reads at most 1 MiB from
+  `$CODEX_HOME/config.toml` (default `$HOME/.codex/config.toml`) and disables
+  each configured MCP server with an ASCII name made of letters, digits,
+  underscores or hyphens. It logs skipped names and records the number
+  disabled in the launch report. If the file is unavailable or unreadable,
+  it adds no per-server overrides. Managed one-shot Codex runs ignore user
+  configuration and use the same agent-tool restriction.
+- Claude reviewers use managed `read` by default, or Due-validated native
+  arguments if supplied. They always get `--strict-mcp-config` to clear MCP
+  servers. Due sets `DUE_WORKER_DEPTH` for both providers. The fallback
+  ancestry controls are described in section 4.
 - The reviewer opens on the first review (`spawn`) and receives later
   reviews as follow-ups in the same conversation. Native history is kept by
   default. Set `ephemeral = true` in settings or a profile to opt out.
+- If the last review exceeds `rotate_after_input_tokens` (200,000 by
+  default) or times out, the next review releases the old conversation and
+  starts a fresh one seeded with open findings. Set the threshold to 0 to
+  disable token-based rotation. Timeouts still rotate the conversation.
 - A restored follower opens its reviewer lazily. At the next review it
   attempts to resume the saved native session. If history is absent,
   incompatible, or fails to resume, it starts a fresh conversation. The
@@ -433,8 +463,9 @@ The findings wrapper can be nested one level and can carry rechecks.
   string or `json` as the first word, ignoring case. Other fenced
   languages, including JSON5 and JSONC, are skipped. The strict scan
   advances past a bad opener one character at a time, so prose with
-  unmatched brackets or quotes cannot hide a complete answer. Elements
-  inside a truncated container are part of that answer.
+  unmatched brackets or quotes cannot hide a complete answer. The scanner
+  limits failed openers per line and per text section. Elements inside a
+  truncated container are part of that answer.
 - Choose the last qualifying fenced candidate, or the last qualifying bare
   candidate if none is fenced. A candidate qualifies when it has a readable
   finding or recheck verdict. An empty array or a wrapper with an empty
@@ -448,10 +479,12 @@ The findings wrapper can be nested one level and can carry rechecks.
 - Unreadable items are counted in `review.warnings`, with the rejected
   field and the item's title when available. Repair runs only if the
   strict scan found no qualifying or empty answer. It tries the last
-  JSON fence, or the last bare line beginning with `[` or `{` if there
-  is no JSON fence. It closes unclosed delimiters and drops an array item
-  cut off mid-value. The warning names the dropped item. A repair that
-  yields no readable finding or recheck verdict is malformed.
+  JSON fence, or starts at the earliest unclosed top-level opener in the
+  bare answer. It can close the surrounding array or wrapper. If closing
+  would also supply a delimiter or finish a string inside the last array
+  item, repair drops that item even when its fields look complete. The
+  warning identifies the dropped item. A repair that yields no readable
+  finding or recheck verdict is malformed.
 - If the reply is still unreadable, seguimi asks the same reviewer once
   for valid JSON within the same review and budget slot. The retry uses
   the remaining review timeout with a 20-second minimum. A pause during
@@ -467,8 +500,11 @@ legacy `at` alongside `started_at` so older readers can coexist. Each review als
 records its reason, reviewer session, errors, warnings and reviewer provenance (requested, configured and reported model,
 provider CLI version). `reviewer_start` is `fresh` for a regular spawn,
 `resumed` for a successful native resume, or `fresh_after_restart` for a new
-conversation after restoration. It is null on ordinary follow-ups. A failed
-resume records `resume_error`. Transcript recovery records `transcript_note`.
+conversation after restoration. A rotation records `rotated` and a
+`rotation_reason` of `input_tokens` or `timeout`. Ordinary follow-ups have
+a null `reviewer_start`. The review records `input_tokens` and `output_tokens` when reported,
+and `timed_out` when it reaches its deadline. A failed resume records
+`resume_error`. Transcript recovery records `transcript_note`.
 
 ## 8. Findings
 
@@ -556,11 +592,13 @@ State lives in `SEGUIMI_STATE_DIR`, else `$XDG_STATE_HOME/seguimi`, else
   modification time and, on Unix, device and inode).
 - `followers/by-session/<provider>/<session>/`: hook index entries;
 - `followers/leases/`: exclusive OS locks held for each live follower's
-  lifetime and the bounded reviewer cleanup wait. If cleanup takes longer,
-  seguimi records `lease_released_at` with the saved reviewer before
-  releasing the lease. A restored follower waits until 15 seconds after
-  that timestamp before resuming the saved session. If writing the timestamp
-  fails, the lease protects the saved session for the cooldown instead;
+  lifetime and up to four seconds of reviewer cleanup, leaving one second
+  before the server shutdown deadline. If cleanup takes longer, seguimi
+  records `lease_released_at` with the saved reviewer before releasing the
+  lease. A restored follower keeps a due review queued until 15 seconds
+  after that timestamp before resuming the saved session. Pause and
+  configure preserve the queued review. If writing the timestamp fails,
+  cleanup keeps the lease for the cooldown while the server lives;
 - a fixed set of reusable state-update lock files.
 
 Writes are atomic renames of files with mode 0600. Unreadable files are
@@ -579,12 +617,14 @@ target, preserving its id and pause state.
 
 Missing registration and busy leases are waiting states. After first
 observing a busy lease, seguimi checks again with backoff for up to 60
-seconds. `followers` shows `leased_elsewhere` during the wait. Healthy
-followers restore immediately. After detecting a hard failure such as a
+seconds, then every 30 seconds for the life of the server.
+`followers` shows `leased_elsewhere` during the wait. Healthy followers
+restore immediately. After detecting a hard failure such as a
 missing transcript, invalid reviewer configuration or the follower limit,
 seguimi schedules three attempts at 1, 5 and 15 seconds from detection.
 If the last one fails, the follower remains inactive with `restore_error`.
-Startup completes when eligible followers are restored or skipped. Older
+Errors saved by an earlier server can appear as soon as the definition is
+loaded. Startup completes when eligible followers are restored or skipped. Older
 duplicates and records owned by other sessions remain inactive and may
 be adopted when their leases are free.
 Auto-follow creates a follower when there is no matching live or saved
@@ -616,6 +656,7 @@ Configuration is TOML at `SEGUIMI_CONFIG`, else
 | `defaults.capture_diff` | `true` | Include the working-tree snapshot. |
 | `defaults.initial_context_bytes` | `65536` | Initial transcript tail size in bytes, up to 524288. |
 | `defaults.max_reopens` | `2` | Recheck-driven reopens allowed per finding. Zero disables disputes. |
+| `defaults.rotate_after_input_tokens` | `200000` | Start a fresh reviewer after a review exceeds this input token count. Zero disables token-based rotation. |
 | `reviewers.claude`, `reviewers.codex` | unset | Provider tables for `model`, `effort`, `native_args`, `profile` and `timeout_seconds`. |
 | `defaults.profile`, `model`, `effort`, `native_args`, `focus`, `timeout_seconds` | unset (timeout 120 s) | Reviewer settings. |
 | `profiles.<name>` | none | Path to a Due version-1 request file used as a reviewer profile. |
@@ -749,10 +790,9 @@ anything.
   configuration. Verify follow-up and resume use the reviewer ID.
 - **Codex follows Codex.** In Codex, call `follow {"reviewer":"codex"}`.
   Confirm the reviewer session differs from the target and completes
-  follow-up and resume. With `max_depth = 0`, any reviewer-started MCP
-  should initialize with no tools or resources. At `max_depth = 1`,
-  the first nested server can serve tools and a level-2 server should
-  initialize empty. Compare the recorded depths and the stderr depth message.
+  follow-up and resume. Check that the reviewer lacks collaboration tools
+  and cannot see configured MCP servers with plain names. The ancestry
+  tests exercise nested servers independently of these launch restrictions.
 
 ### Milestone for moving to its own repository
 

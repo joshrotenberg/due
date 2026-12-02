@@ -474,7 +474,7 @@ pub fn parse(text: &str) -> Result<ReviewReply, String> {
                 {
                     if json {
                         let body = &text[section..offset];
-                        candidates.scan(body, true);
+                        let _ = candidates.scan(body, true);
                         last_fence = Some(body);
                     }
                     section = end;
@@ -500,7 +500,7 @@ pub fn parse(text: &str) -> Result<ReviewReply, String> {
         None => scan_bare(&mut candidates, &mut last_bare, &text[section..]),
         Some((_, _, true)) => {
             let body = &text[section..];
-            candidates.scan(body, true);
+            let _ = candidates.scan(body, true);
             last_fence = Some(body);
         }
         Some((_, _, false)) => {}
@@ -517,7 +517,10 @@ pub fn parse(text: &str) -> Result<ReviewReply, String> {
 }
 
 fn scan_bare<'a>(candidates: &mut Candidates, last_bare: &mut Option<&'a str>, text: &'a str) {
-    candidates.scan(text, false);
+    if let Some(first_unclosed) = candidates.scan(text, false) {
+        *last_bare = Some(&text[first_unclosed..]);
+        return;
+    }
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
         if line.starts_with(['[', '{']) {
@@ -539,16 +542,29 @@ struct Candidates {
 }
 
 impl Candidates {
-    fn scan(&mut self, text: &str, fenced: bool) {
+    fn scan(&mut self, text: &str, fenced: bool) -> Option<usize> {
         use serde_json::Value;
+        const MAX_FAILED_OPENERS: usize = 128;
+        const MAX_FAILED_OPENERS_PER_LINE: usize = 8;
+
+        let mut failed = 0;
+        let mut line_failures = 0;
+        let mut line_end = 0;
         let mut consumed = 0;
-        let mut nested_until = 0;
+        let mut first_unclosed = None;
         let text = text.trim_end_matches(['\r', '\n']);
         for (index, mark) in text.match_indices(['[', '{', '"']) {
             if index < consumed {
                 continue;
             }
             let rest = &text[index..];
+            if index >= line_end {
+                line_end = index + rest.find('\n').unwrap_or(rest.len()) + 1;
+                line_failures = 0;
+            }
+            if line_failures >= MAX_FAILED_OPENERS_PER_LINE {
+                continue;
+            }
             if mark == "\""
                 && !text[..index]
                     .chars()
@@ -558,8 +574,11 @@ impl Candidates {
                 continue;
             }
             let mut stream = serde_json::Deserializer::from_str(rest).into_iter::<Value>();
-            match stream.next() {
-                Some(Ok(value)) => {
+            let Some(result) = stream.next() else {
+                continue;
+            };
+            let error = match result {
+                Ok(value) => {
                     let length = stream.byte_offset();
                     if value.is_string()
                         && !rest[length..].chars().next().is_none_or(|ch| {
@@ -569,38 +588,39 @@ impl Candidates {
                         continue;
                     }
                     consumed = index + length;
-                    if index >= nested_until {
-                        self.accept(&value, fenced);
-                    }
+                    self.accept(&value, fenced);
+                    continue;
                 }
-                Some(Err(error))
-                    if mark != "\""
-                        && index >= nested_until
-                        && (fenced || json_opener(rest) || text[..index].trim().is_empty()) =>
-                {
-                    let tail = JsonTail::scan(rest);
-                    // Keep scanning after a bad opener. Only exclude JSON
-                    // children of an identifiable answer container. A prose
-                    // fragment like [0, 5) cannot claim the rest of the reply.
-                    let first = rest[1..].trim_start().chars().next();
-                    let structured =
-                        matches!((mark, first), ("{", Some('"')) | ("[", Some('{' | '[')));
-                    let line_start = text[..index]
-                        .rsplit('\n')
-                        .next()
-                        .is_some_and(|line| line.trim().is_empty());
-                    if structured && tail.closed()
-                        || error.is_eof() && json_opener(rest) && (fenced || line_start)
-                    {
-                        nested_until = index + tail.end;
-                    }
-                    if fenced || !self.malformed.as_ref().is_some_and(|(inside, _)| *inside) {
-                        self.malformed = Some((fenced, syntax_reason(&error, &tail)));
-                    }
+                Err(error) => error,
+            };
+            failed += 1;
+            line_failures += 1;
+            let structured = mark != "\"" && json_opener(rest);
+            if mark != "\"" && (fenced || structured || text[..index].trim().is_empty()) {
+                let tail = JsonTail::scan(rest);
+                let first = rest[1..].trim_start().chars().next();
+                let container = matches!((mark, first), ("{", Some('"')) | ("[", Some('{' | '[')));
+                let line_start = text[..index]
+                    .rsplit('\n')
+                    .next()
+                    .is_some_and(|line| line.trim().is_empty());
+                // Do not accept individual children from an invalid answer
+                // envelope. A bad opener in prose cannot claim the reply.
+                if container && tail.closed() {
+                    consumed = index + tail.end;
+                } else if error.is_eof() && structured && (fenced || line_start) {
+                    consumed = index + tail.end;
+                    first_unclosed.get_or_insert(index);
                 }
-                _ => {}
+                if fenced || !self.malformed.as_ref().is_some_and(|(inside, _)| *inside) {
+                    self.malformed = Some((fenced, syntax_reason(&error, &tail)));
+                }
+            }
+            if failed == MAX_FAILED_OPENERS {
+                break;
             }
         }
+        first_unclosed
     }
 
     fn accept(&mut self, value: &serde_json::Value, fenced: bool) {
@@ -781,7 +801,14 @@ fn repair(text: &str) -> Result<ReviewReply, String> {
         let (reply, _) = candidate(&value)?;
         (!reply.findings.is_empty() || !reply.rechecks.is_empty()).then_some(reply)
     };
+    let open_array = tail
+        .stack
+        .iter()
+        .enumerate()
+        .find(|(_, open)| open.close == ']');
+    let inside_item = open_array.is_some_and(|(index, _)| index + 1 < tail.stack.len());
     if !tail.in_string
+        && !inside_item
         && let Some(mut reply) = closed_candidate(text, &tail.stack)
     {
         reply
@@ -791,21 +818,26 @@ fn repair(text: &str) -> Result<ReviewReply, String> {
     }
     // Cut at the outer array item boundary so an incomplete finding or
     // verdict cannot survive by keeping only some of its fields.
-    if let Some((index, array)) = tail
-        .stack
-        .iter()
-        .enumerate()
-        .find(|(_, open)| open.close == ']')
-        && let Some(mut reply) = closed_candidate(
-            &text[..array.comma.unwrap_or(array.start + 1)],
-            &tail.stack[..=index],
-        )
-    {
-        reply.warnings.push(format!(
-            "Repaired reviewer JSON: {problem}. Dropped incomplete array item {}.",
-            array.items
-        ));
-        return Ok(reply);
+    if let Some((index, array)) = open_array {
+        let boundary = array.comma.unwrap_or(array.start + 1);
+        if let Some(mut reply) = closed_candidate(&text[..boundary], &tail.stack[..=index]) {
+            let item = text[boundary..].trim_start_matches(',').trim_start();
+            let title = item.split_once(r#""title""#).and_then(|(_, rest)| {
+                let value = rest.trim_start().strip_prefix(':')?.trim_start();
+                serde_json::Deserializer::from_str(value)
+                    .into_iter::<String>()
+                    .next()?
+                    .ok()
+            });
+            let title = title.map_or_else(String::new, |title| {
+                format!(" ({:?})", bounded_redaction(&title, 200))
+            });
+            reply.warnings.push(format!(
+                "Repaired reviewer JSON: {problem}. Dropped incomplete array item {}{title}.",
+                array.items
+            ));
+            return Ok(reply);
+        }
     }
     Err(malformed())
 }
@@ -1223,6 +1255,45 @@ mod tests {
                 .unwrap_err()
                 .contains("unclosed object")
         );
+    }
+
+    #[test]
+    fn repair_drops_an_item_that_is_missing_its_closing_delimiter() {
+        let cut = r#"{"title":"Cut","severity":"high""#;
+        for text in [
+            format!("[{FINDING},{cut}"),
+            format!("Answer:\n[\n{FINDING},\n{cut}"),
+        ] {
+            let reply = parse(&text).unwrap();
+            assert_eq!(reply.findings.len(), 1);
+            assert!(reply.warnings[0].contains(r#"Dropped incomplete array item 2 ("Cut")"#));
+        }
+        assert!(
+            parse(&format!("[{cut}"))
+                .unwrap_err()
+                .starts_with("Malformed JSON")
+        );
+    }
+
+    #[test]
+    fn repair_starts_at_the_unclosed_bare_array_even_with_items_at_column_zero() {
+        let reply = parse(&format!(
+            "Review follows:\n[\n{FINDING},\n{FINDING},\n{{\"title\":\"Cut"
+        ))
+        .unwrap();
+        assert_eq!(reply.findings.len(), 2);
+        assert!(reply.warnings[0].contains("Dropped incomplete array item 3"));
+    }
+
+    #[test]
+    fn scan_caps_failed_openers_in_an_adversarial_reply() {
+        use std::time::{Duration, Instant};
+
+        let start = Instant::now();
+        let reply = "[\n".repeat(32 * 1024);
+        assert!(parse(&reply).is_err());
+        assert!(start.elapsed() < Duration::from_millis(500));
+        assert_only_real_finding(&format!("{}\n[{FINDING}]", "[)".repeat(64)));
     }
 
     #[test]

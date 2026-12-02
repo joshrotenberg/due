@@ -1762,6 +1762,124 @@ fn new_finding_reply(fixture: &Fixture) {
 }
 
 #[test]
+fn codex_reviewer_disables_agents_and_configured_mcp_servers() {
+    let fixture = Fixture::new();
+    let config = fixture.root().join("home/.codex/config.toml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(
+        config,
+        r#"
+[mcp_servers.follow-other-agents]
+command = "unused"
+[mcp_servers."ignored.name"]
+command = "unused"
+"#,
+    )
+    .unwrap();
+    let (mut peer, _, _) = start_reviewed_follower(&fixture, false);
+    assert!(peer.close().unwrap().success());
+    fixture.assert_stopped("codex");
+
+    let argv = fs::read_to_string(fixture.root().join("codex/argv")).unwrap();
+    let argv: Vec<_> = argv.split_terminator('\0').collect();
+    assert!(
+        argv.windows(2)
+            .any(|arg| arg == ["-c", "agents.enabled=false"])
+    );
+    assert!(
+        argv.windows(2)
+            .any(|arg| arg == ["-c", "mcp_servers.follow-other-agents.enabled=false"])
+    );
+    assert!(
+        !argv
+            .iter()
+            .any(|arg| arg.starts_with("mcp_servers.ignored"))
+    );
+}
+
+#[test]
+fn reviewer_input_usage_rotates_above_threshold_and_zero_disables_it() {
+    for threshold in [5, 10, 0] {
+        let fixture = Fixture::new();
+        let path = fixture.transcript("claude");
+        let mut peer = Peer::start(&fixture, |_| {});
+        let id = peer.follow(json!({
+            "session": ID,
+            "capture_diff": false,
+            "rotate_after_input_tokens": threshold
+        }));
+        append_claude_turn(&fixture, &path, "Review first", "First pass");
+        let first = peer.wait_reviews(&id, 1);
+        new_finding_reply(&fixture);
+        append_claude_turn(&fixture, &path, "Review again", "Second pass");
+        let second = peer.wait_reviews(&id, 2);
+        let follow_up = last_native_frame(&fixture, "turn/start");
+        let starts = requests(&fixture.provider_log("codex"), "thread/start");
+        assert!(peer.close().unwrap().success());
+        fixture.assert_stopped("codex");
+        assert_eq!(first["last_review"]["input_tokens"], 10);
+        assert_eq!(first["last_review"]["output_tokens"], 2);
+        assert_eq!(first["reviewer_reviews"], 1);
+        assert_eq!(second["last_review"]["input_tokens"], 10);
+        if threshold >= 10 || threshold == 0 {
+            assert!(second["last_review"]["reviewer_start"].is_null());
+            assert!(second["last_review"]["rotation_reason"].is_null());
+            assert_eq!(second["reviewer_reviews"], 2);
+            assert_eq!(starts, 1);
+        } else {
+            assert_eq!(second["last_review"]["reviewer_start"], "rotated");
+            assert_eq!(second["last_review"]["rotation_reason"], "input_tokens");
+            assert_eq!(second["reviewer_reviews"], 1);
+            assert_eq!(starts, 2);
+            let prompt = follow_up["params"]["input"][0]["text"].as_str().unwrap();
+            assert!(prompt.starts_with(REVIEWER_PREFIX));
+            assert!(prompt.contains("Existing findings recorded by the previous reviewer"));
+            assert!(prompt.contains("fixture-1"));
+        }
+    }
+}
+
+#[test]
+fn timed_out_reviewer_rotates_and_seeds_a_fresh_conversation() {
+    let fixture = Fixture::new();
+    let path = fixture.transcript("claude");
+    let mut peer = Peer::start(&fixture, |_| {});
+    let id = peer.follow(json!({
+        "session": ID,
+        "capture_diff": false,
+        "rotate_after_input_tokens": 0,
+        "timeout_seconds": 2
+    }));
+    append_claude_turn(&fixture, &path, "Review first", "First pass");
+    peer.wait_reviews(&id, 1);
+
+    let hold = fixture.root().join("codex/hold-turn");
+    fs::write(&hold, "").unwrap();
+    append_claude_turn(&fixture, &path, "Time out next", "Hold the worker");
+    wait_until(|| peer.follower(&id)["last_review"]["timed_out"] == true);
+    fs::remove_file(hold).unwrap();
+
+    new_finding_reply(&fixture);
+    append_claude_turn(&fixture, &path, "Review again", "Next pass");
+    wait_until(|| peer.follower(&id)["last_review"]["reviewer_start"] == "rotated");
+    let last = peer.wait_reviews(&id, 2);
+    let starts = requests(&fixture.provider_log("codex"), "thread/start");
+    let follow_up = last_native_frame(&fixture, "turn/start");
+    assert!(peer.close().unwrap().success());
+    fixture.assert_stopped("codex");
+    assert_eq!(last["last_review"]["reviewer_start"], "rotated");
+    assert_eq!(last["last_review"]["rotation_reason"], "timeout");
+    assert_eq!(last["reviewer_reviews"], 1);
+    assert_eq!(starts, 2);
+    assert!(
+        follow_up["params"]["input"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("fixture-1")
+    );
+}
+
+#[test]
 fn stdio_restores_pause_findings_cursor_and_resumes_from_saved_position() {
     let fixture = Fixture::new();
     let (mut peer, id, path) = start_reviewed_follower(&fixture, false);
@@ -4655,16 +4773,29 @@ fn restored_review_waits_before_resuming_a_released_reviewer() {
     new_finding_reply(&fixture);
     let mut second = Peer::start(&fixture, |_| {});
     wait_until(|| second.follower(&id)["restored"] == true);
+    second.tool("configure", json!({"id": id, "turn_end": false}));
     append_provider_turn(&fixture, &transcript, "claude", "Wait before native resume");
-    wait_until(|| second.follower(&id)["state"] == "reviewing");
-    assert!(now() < released + 15_000);
-    assert_eq!(requests(&fixture.provider_log("codex"), "thread/resume"), 0);
-    wait_until(|| requests(&fixture.provider_log("codex"), "thread/resume") == 1);
-    assert!(now() >= released + 15_000);
-    assert_eq!(
-        second.wait_reviews(&id, 2)["last_review"]["reviewer_start"],
-        "resumed"
+    second.tool("review_now", json!({"id": id}));
+    assert_eq!(second.tool("pause", json!({"id": id}))["state"], "paused");
+    second.tool(
+        "configure",
+        json!({"id": id, "focus": "New focus during cooldown"}),
     );
+    assert!(now() < released + 15_000);
+    assert_eq!(second.follower(&id)["budget"]["used"], 0);
+    wait_until(|| now() >= released + 15_000);
+    assert_eq!(requests(&fixture.provider_log("codex"), "thread/resume"), 0);
+    assert_eq!(second.tool("resume", json!({"id": id}))["state"], "idle");
+    let last = second.wait_reviews(&id, 2);
+    assert_eq!(requests(&fixture.provider_log("codex"), "thread/resume"), 1);
+    let request = last_native_frame(&fixture, "turn/start");
+    assert!(
+        request["params"]["input"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("New focus during cooldown")
+    );
+    assert_eq!(last["last_review"]["reviewer_start"], "resumed");
     assert!(second.close().unwrap().success());
     fixture.assert_stopped("codex");
 }

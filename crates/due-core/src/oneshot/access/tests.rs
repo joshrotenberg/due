@@ -944,6 +944,8 @@ fn pilot_codex_net_arguments_select_exactly_one_sandbox() {
             "--disable",
             "multi_agent",
             "-c",
+            "agents.enabled=false",
+            "-c",
             r#"approval_policy="never""#,
         ];
         if mode == Access::Edit {
@@ -1041,6 +1043,8 @@ fn codex_plans_policy_for_exec_and_resume() {
                 "hooks",
                 "--disable",
                 "multi_agent",
+                "-c",
+                "agents.enabled=false",
                 "-c",
                 r#"approval_policy="never""#,
                 "-c",

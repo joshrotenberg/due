@@ -3,8 +3,8 @@
 seguimi attaches one or more independent resident reviewers to a Claude Code
 or Codex session. The host owns a stdio MCP server for the life of the session.
 Each follower reads its target's transcript and opens a Due worker on the first
-review. Later reviews use the same native conversation. Closing the MCP server
-releases its workers.
+review. Later reviews reuse the native conversation until it rotates. Closing
+the MCP server releases its workers.
 
 On macOS and Linux, SessionStart registers each session under the nearest
 non-shell host's PID and process start time. SessionEnd removes that session's
@@ -223,6 +223,7 @@ notes_per_delivery = 3
 capture_diff = true
 initial_context_bytes = 65536
 max_reopens = 2
+rotate_after_input_tokens = 200000
 
 # Optional reviewer settings
 # profile = "correctness"
@@ -247,7 +248,9 @@ max_reopens = 2
 
 - `restore` and `auto_follow` check for missing nearest-host registrations
   during startup and on the late timer. A held follower lease is retried
-  with backoff for up to 60 seconds. Startup logs each skip and its outcome. When the host has several active registrations,
+  with backoff for 60 seconds, then every 30 seconds while the server
+  lives. Startup logs each skip and its outcome. When the host has several
+  active registrations,
   startup logs the candidates. Use explicit session selection or adoption in
   that case.
 - `reviewer` accepts `auto`, `claude` or `codex`. Auto uses the profile's
@@ -272,10 +275,21 @@ max_reopens = 2
   seconds. Reviewers keep native history by default. Set `ephemeral = true`
   in reviewer settings or in the named profile to start fresh after every
   MCP restart.
-- Reviewers use Due's managed read access by default. Providing native arguments
-  selects the provider's native policy and Due validates the arguments before
-  launch. Claude always uses strict MCP configuration. Due sets
-  `DUE_WORKER_DEPTH`, and seguimi hooks exit early inside workers.
+- A review that exceeds `rotate_after_input_tokens` or times out causes the
+  next review to release the old conversation and start a fresh one seeded
+  with open findings. The token threshold defaults to 200,000. Set it to 0
+  to disable token-based rotation. Timeouts still rotate the conversation.
+  Detailed `followers` results show `reviewer_reviews` for the current
+  conversation and the last review's reported `input_tokens` and `output_tokens`.
+- Codex reviewers always use Due's managed read access. Due disables agent
+  tools and each MCP server with a plain name from
+  `$CODEX_HOME/config.toml` (default `$HOME/.codex/config.toml`). A plain
+  name uses ASCII letters, digits, underscores or hyphens. Due logs other
+  names and skips them. If the bounded configuration read fails, Due adds
+  no server overrides. Managed one-shot Codex runs ignore user configuration.
+  Claude uses managed read by default and strict MCP configuration even
+  with native arguments. Due validates native arguments and sets
+  `DUE_WORKER_DEPTH`. Seguimi hooks exit early inside workers.
 - `turn_end` reacts to transcript completion or interruption. `tool_calls`
   counts calls including edits. The interval runs only within `idle_seconds`
   of activity. Zero disables the interval or tool-count trigger. A zero
@@ -346,12 +360,13 @@ only by descriptions. The `description` and `details` fields can supply
 missing or null `detail`. A missing severity defaults to low, irregular
 evidence is retained, and missing fingerprints come from titles.
 
-The strict scan looks for complete JSON first. Malformed fragments in
-prose do not prevent it from finding a complete answer. If there is no
-strict candidate, repair tries the last JSON fence or the last bare line
-beginning with `[` or `{`. It closes unclosed delimiters, drops a cut-off
-array item and names that item in a warning. A repair must retain a readable
-finding or recheck verdict.
+The strict scan looks first for complete JSON and limits failures per line
+and text section. It can scan past malformed fragments in prose. If there
+is no strict candidate, repair tries the last JSON fence or the earliest
+unclosed top-level opener of the bare answer. It can close the outer
+delimiters, but drops the last array item if it would have to close a
+delimiter or string inside it. The warning identifies the dropped item.
+A repair must retain a readable finding or recheck verdict.
 
 If the reply is still unreadable, seguimi can ask the same reviewer once
 for valid JSON in the same budget slot. The retry uses the time remaining
@@ -377,9 +392,11 @@ The original follower id, settings, findings, read cursor and pause state
 carry over. Tool and resource requests attempt the startup pass while it
 is pending, and a timer continues after the first 30 seconds. A missing
 registration or busy lease consumes no restore attempts. `followers`
-shows `leased_elsewhere` during the lease wait. After detecting a hard
-failure, seguimi schedules three attempts at 1, 5 and 15 seconds.
-`followers` shows `restore_error` only after those attempts fail.
+shows `leased_elsewhere` during the lease wait, including the slower
+30-second polls after the first minute. After detecting a hard failure,
+seguimi schedules three attempts at 1, 5 and 15 seconds. It writes a new
+`restore_error` after those attempts fail. An error saved by an earlier
+server can appear immediately.
 An explicit `resume` or `adopt` tries again. A follower created before
 SessionStart becomes session-owned when the server learns that its
 target registered.
@@ -389,11 +406,12 @@ can reactivate an owned inactive follower. If another follower is live for
 the same owner and target, the error names it and points to `follow` with
 `adopt` or to `unfollow`. Each live follower holds an exclusive lease.
 If another server holds it, `adopt` fails immediately and reports that the
-lease is held. If reviewer cleanup exceeds its deadline, seguimi records
-the release time before freeing the lease. A restored review waits until
-15 seconds after that time before resuming the saved reviewer. If the
-release time cannot be saved, the lease protects it through the cooldown
-instead.
+lease is held. If reviewer cleanup takes more than four seconds, seguimi
+records the release time before freeing the lease, leaving one second
+before the server shutdown deadline. A restored review stays queued until
+15 seconds after that time before resuming the saved reviewer. Pause and
+configure preserve the queued review. If the release time cannot be saved,
+cleanup keeps the lease for the cooldown while the server lives.
 
 Followers owned by another session remain inactive in this server. If the
 lease is free, use `followers` to find the owner and `follow` with `adopt` to
@@ -424,4 +442,6 @@ Incompatible saved worker options take the fresh path and leave the
 follower and findings readable. A failed review preserves the saved
 reviewer for the next attempt.
 Look in `last_review` for `reviewer_start` (`resumed`, `fresh_after_restart`,
-or `fresh` when first opened) and `resume_error` if native resume failed.
+`fresh` when first opened, or `rotated`). A failed native resume records
+`resume_error`. Rotation records `rotation_reason` (`input_tokens` or
+`timeout`).
