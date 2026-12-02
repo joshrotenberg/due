@@ -198,7 +198,7 @@ pub fn parse_timeout(value: &str) -> Result<Duration, String> {
 
 /// Largest prompt, model, or combined native argument payload.
 #[cfg(any(feature = "oneshot", feature = "resident"))]
-pub(crate) const MAX_INPUT: usize = 1024 * 1024;
+pub const MAX_INPUT: usize = 1024 * 1024;
 
 #[cfg(any(feature = "oneshot", feature = "resident"))]
 const MAX_NATIVE_ARGS: usize = 4096;

@@ -31,6 +31,7 @@ line.
 | Request file | `--request FILE\|-` | none | path | none |
 | Named profile | `--profile NAME` | none | name | none |
 | List profiles | `--list-profiles` | none | flag | off |
+| Skip instructions | `--no-instructions` | none | flag | off |
 | Resume check | `--resume-check enforce\|require\|skip`, `--no-resume-check` | `resume_check` | string | `enforce` |
 | Output format | `--output text\|json` | none | choice | `text` |
 | Result file | `--result-file PATH` | none | path | none |
@@ -86,8 +87,11 @@ JSON object with these properties:
 - `schema_version` is required and MUST equal `1`.
 - Unknown keys, duplicate keys, wrong JSON types and trailing content MUST be
   rejected.
-- `provider`, `prompt`, `access`, `env_mode` and `resume_check` may be
-  omitted but MUST NOT be `null`.
+- `provider`, `prompt`, `instructions`, `access`, `env_mode` and
+  `resume_check` may be omitted but MUST NOT be `null`.
+- `instructions` is a string for CLI request files, including named
+  profiles. RPC session profiles MUST reject it. Library callers provide
+  their own composed prompt through the existing execution API.
 - `model`, `effort`, `cwd`, `timeout`, `schema` and `resume` may be `null`,
   which means the same as omitting them.
 - `net` and `ephemeral` are booleans. `env` and `native_args` are arrays of
@@ -147,6 +151,7 @@ After parsing, each field is resolved once. Rows apply top to bottom.
 | --- | --- |
 | Provider | `--provider`, else request `provider`, else invalid input. Request values match `claude` and `codex` exactly. |
 | Prompt | With `--editor`, the edited text; the request `prompt` is the initial text. With `--stdin`, all of stdin. Otherwise `--prompt`, else request `prompt`, else invalid input. |
+| Instructions | Omitted with `--no-instructions`. Otherwise request `instructions`, if present. |
 | Model, resume, cwd, schema | The flag, else the request value. |
 | Effort, access, timeout | The flag, else the request value parsed with the same grammar as the flag. |
 | Net | True with `--net`. False with `--no-net`. Otherwise request `net`. The two flags conflict. |
@@ -166,6 +171,12 @@ model or effort option. Due does not read provider configuration to learn it.
 - The prompt is always delivered to the provider on its standard input and
   MUST NOT appear in the provider's arguments.
 - With `--stdin`, native arguments are validated before stdin is read.
+- Applied instructions MUST contain a non-whitespace character and be at most
+  1 MiB of UTF-8. Due MUST preserve both strings and insert exactly two
+  newline bytes between them. The combined text MUST fit within 1 MiB.
+  A size error MUST identify the oversized part or the combined text.
+  Due reports only byte counts in plans and prompt trace metadata and MUST
+  omit the instruction text from its diagnostics.
 
 ### Editor
 
@@ -179,6 +190,8 @@ model or effort option. Due does not read provider configuration to learn it.
    foreground process group. Otherwise the run fails with invalid input.
 3. A directory with mode `0700` is created under the system temporary
    location, holding `due-prompt.md` with mode `0600` and the initial text.
+   The initial text is the request's `prompt`, if present. Due adds any
+   instructions after the editor returns.
 4. The editor command is the first non-blank value of `VISUAL`, then `EDITOR`,
    then `vi`. The value is interpreted by `/bin/sh` with the file path
    appended as one argument, so it may contain arguments. The editor runs in
@@ -210,10 +223,10 @@ violations the reported one is otherwise unspecified.
 | Stage | Checks | Side effects by the end of the stage |
 | --- | --- | --- |
 | 0. Result file reservation | If requested, the path is created exclusively as an empty file before intake. The parent directory must exist. Failure reports `invalid_input` through the normal intake output channels. | The reserved file exists. |
-| 1. Intake | First, the optional correlation ID must contain 1 to 256 UTF-8 bytes with no control characters. Then the request file must be readable, well formed and version 1, with valid `env` names. Provider and prompt are present after merging. A prompt from `--prompt` or the request is not blank. `model` and `resume` are not empty. `resume` conflicts with `ephemeral`. `--resume-check` and `--no-resume-check` each require a resume ID. Merged request `effort`, `access`, `env_mode`, `timeout` and `resume_check` parse. `net`, an explicit `env_mode`, and pass-through names require an access mode, and the merged names pass the `net` exclusions. | A request given as `-` has been read from stdin. |
+| 1. Intake | First, the optional correlation ID must contain 1 to 256 UTF-8 bytes with no control characters. Then the request file must be readable, well formed and version 1, with valid `env` names. Provider and prompt are present after merging. A prompt from `--prompt` or the request is not blank. Applied instructions are non-blank and at most 1 MiB. `model` and `resume` are not empty. `resume` conflicts with `ephemeral`. `--resume-check` and `--no-resume-check` each require a resume ID. Merged request `effort`, `access`, `env_mode`, `timeout` and `resume_check` parse. `net`, an explicit `env_mode`, and pass-through names require an access mode, and the merged names pass the `net` exclusions. | A request given as `-` has been read from stdin. |
 | 2. Trace setup | `--trace-detail` and `--trace-interval` have a sink. The trace file is created. A creation failure is kind `io`. | The trace file exists. |
 | 3. Native options | The [native argument policy](#native-argument-policy). | None. |
-| 4. Prompt | With `--stdin`, stdin is read to its end. With `--editor`, the editor runs after a full plan of stages 3, 5, 6 and 7 with a placeholder prompt. The prompt is not blank. | Stdin has been consumed, or the editor has run. |
+| 4. Prompt | With `--stdin`, stdin is read to its end. With `--editor`, the editor runs after a full plan of stages 3, 5, 6 and 7 with a placeholder prompt. The prompt is not blank. When instructions apply, Due checks the prompt and combined sizes before composing the input. | Stdin has been consumed, or the editor has run. |
 | 5. Sizes and identifiers | Native arguments: at most 4,096 tokens and 1 MiB in total. Model: not blank, at most 1 MiB. Prompt: at most 1 MiB. Resume ID: not blank, at most 1 MiB, does not start with `-`, no control characters. The timeout is positive and fits the clock. | None. |
 | 6. Resolution | In this order: [worker depth](#worker-depth), skipped for a dry run, kind `worker_depth_limit`; working directory and executable, see [paths](#paths), kinds `invalid_input` and `not_found`; the [answer schema](results.md#structured-answers) file; for a resume that is not a dry run, the resolved executable exists, kind `not_found`; the environment plan and, for Claude with access, the [deny rules](access.md#claude-deny-rules). | The schema file has been read and copied, also when the resume executable is then found missing. |
 | 7. Resume check | For a resume, apply the [resume check policy](lifecycle.md#resume-check). A refused session is kind `session_busy`. A required check that yields `not_found` or `unavailable` is kind `resume_unverified`. | Unless skipped, process and file probes have run as needed. |

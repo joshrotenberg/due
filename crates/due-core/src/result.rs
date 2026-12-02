@@ -574,6 +574,9 @@ pub struct Invocation {
     pub args: Vec<String>,
     /// Prompt size on standard input in bytes.
     pub stdin_bytes: usize,
+    /// Size of the CLI request instructions, excluding the separator.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instructions_bytes: Option<usize>,
     /// Changes relative to the inherited environment, if recorded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub env: Option<InvocationEnv>,
@@ -592,6 +595,7 @@ impl Invocation {
             cwd,
             args,
             stdin_bytes,
+            instructions_bytes: None,
             env: None,
         }
     }

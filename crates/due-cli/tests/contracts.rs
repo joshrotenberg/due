@@ -359,7 +359,8 @@ fn actual_success_failure_and_trace_records_match_exported_contracts() {
             fs::write(&answer_schema, "true").unwrap();
             fs::write(
                 dir.path().join("schema-check.json"),
-                json!({"schema_version": 1, "provider": provider}).to_string(),
+                json!({"schema_version": 1, "provider": provider, "instructions": "Review café"})
+                    .to_string(),
             )
             .unwrap();
             let output = Command::new(env!("CARGO_BIN_EXE_due"))
@@ -424,6 +425,14 @@ fn actual_success_failure_and_trace_records_match_exported_contracts() {
                     assert!(!matches(&trace_schema, &misplaced, &trace_schema));
                     let mut misplaced = record.clone();
                     misplaced["profile"] = json!("schema-check");
+                    assert!(!matches(&trace_schema, &misplaced, &trace_schema));
+                }
+                if record["event"] == "prompt_ready" {
+                    assert_eq!(record["instructions_bytes"], "Review café".len());
+                    assert_eq!(record["prompt_bytes"], "Review café\n\nhello".len());
+                } else {
+                    let mut misplaced = record.clone();
+                    misplaced["instructions_bytes"] = json!(1);
                     assert!(!matches(&trace_schema, &misplaced, &trace_schema));
                 }
                 let mut leaked = record;
@@ -597,6 +606,11 @@ fn request_access_and_planned_environment_have_version_one_schemas() {
     assert!(matches(schema, &invocation, &result));
     invocation["profile"] = json!("review_FAST-1");
     assert!(matches(schema, &invocation, &result));
+    invocation["instructions_bytes"] = json!(1);
+    assert!(matches(schema, &invocation, &result));
+    invocation["instructions_bytes"] = json!(0);
+    assert!(!matches(schema, &invocation, &result));
+    invocation["instructions_bytes"] = json!(1);
     invocation["env"] =
         json!({"set":{"CLAUDE_CODE_DISABLE_AUTO_MEMORY":"1"}, "removed":["CLAUDECODE"]});
     assert!(matches(schema, &invocation, &result));
@@ -621,6 +635,21 @@ fn request_access_and_planned_environment_have_version_one_schemas() {
     ] {
         invocation["env"] = invalid;
         assert!(!matches(schema, &invocation, &result));
+    }
+}
+
+#[test]
+fn request_schema_accepts_optional_instruction_strings() {
+    let schema = exported("request");
+    assert!(matches(&schema, &json!({"schema_version": 1}), &schema));
+    for (instructions, accepted) in [
+        (json!("Review carefully.\nUse UTF-8."), true),
+        (Value::Null, false),
+        (json!(123), false),
+        (json!(["Review carefully."]), false),
+    ] {
+        let request = json!({"schema_version": 1, "instructions": instructions});
+        assert_eq!(matches(&schema, &request, &schema), accepted, "{request}");
     }
 }
 

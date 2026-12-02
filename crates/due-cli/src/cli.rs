@@ -264,7 +264,8 @@ pub struct RunCommand {
     #[arg(
         long,
         conflicts_with_all = [
-            "request", "profile", "provider", "prompt", "stdin", "editor", "model", "effort",
+            "request", "profile", "provider", "prompt", "stdin", "editor", "no_instructions",
+            "model", "effort",
             "access", "net", "no_net", "env_mode", "env", "no_env", "cwd", "timeout",
             "result_file", "correlation_id", "schema", "resume", "resume_check",
             "no_resume_check", "ephemeral", "no_ephemeral", "dry_run", "binary", "trace",
@@ -306,10 +307,16 @@ pub struct RunCommand {
     /// Edit the prompt on a terminal.
     #[arg(
         long_help = "Edit the prompt on the controlling terminal. The request prompt supplies \
-        initial text. For example, use `due run --provider codex --editor --output json`."
+        initial text. Due adds request instructions after editing. For example, use \
+        `due run --provider codex --editor --output json`."
     )]
     #[arg(long, help_heading = "Request and prompt")]
     pub editor: bool,
+
+    /// Skip request instructions for this run.
+    #[arg(long_help = "Skip the standing instructions from the request or profile for this run.")]
+    #[arg(long, help_heading = "Request and prompt")]
+    pub no_instructions: bool,
 
     /// Native model name or alias.
     #[arg(
@@ -530,6 +537,7 @@ pub struct RunArgs {
     pub profile: Option<String>,
     pub provider: Provider,
     pub prompt: PromptSource,
+    pub instructions: Option<String>,
     pub model: Option<String>,
     pub effort: Option<Effort>,
     pub access: Option<Access>,

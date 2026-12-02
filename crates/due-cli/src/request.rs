@@ -3,7 +3,7 @@
 use std::{io, path::PathBuf};
 
 use clap::ValueEnum;
-use due_core::oneshot::validate_env_names;
+use due_core::{oneshot::validate_env_names, types::MAX_INPUT};
 use serde::{Deserialize, Deserializer, de};
 
 use crate::{
@@ -21,6 +21,8 @@ pub(crate) struct Request {
     pub(crate) provider: Option<String>,
     #[serde(default, deserialize_with = "present_string")]
     pub(crate) prompt: Option<String>,
+    #[serde(default, deserialize_with = "present_string")]
+    pub(crate) instructions: Option<String>,
     pub(crate) model: Option<String>,
     pub(crate) effort: Option<String>,
     #[serde(default, deserialize_with = "present_string")]
@@ -115,6 +117,19 @@ pub fn resolve(
             .map_err(|error| RunError::invalid(format!("invalid request provider: {error}")))?,
     };
     *known_provider = Some(provider);
+    let instructions = if input.no_instructions {
+        None
+    } else {
+        request.instructions
+    };
+    if let Some(instructions) = &instructions {
+        if instructions.len() > MAX_INPUT {
+            return Err(RunError::invalid("instructions must be at most 1 MiB"));
+        }
+        if instructions.trim().is_empty() {
+            return Err(RunError::invalid("instructions must not be blank"));
+        }
+    }
     let prompt = if input.editor {
         PromptSource::Editor(request.prompt)
     } else if input.stdin {
@@ -217,6 +232,7 @@ pub fn resolve(
         profile: input.profile,
         provider,
         prompt,
+        instructions,
         model,
         effort,
         access,

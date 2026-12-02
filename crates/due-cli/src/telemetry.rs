@@ -238,9 +238,12 @@ impl Progress {
         });
     }
 
-    pub fn prompt_ready(&self, bytes: usize) {
+    pub fn prompt_ready(&self, bytes: usize, instructions_bytes: Option<usize>) {
         self.emit("prompt_ready", true, |_, fields| {
             fields.insert("prompt_bytes".into(), json!(bytes));
+            if let Some(bytes) = instructions_bytes {
+                fields.insert("instructions_bytes".into(), json!(bytes));
+            }
         });
     }
 

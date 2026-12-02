@@ -282,6 +282,30 @@ printf 'editor stderr\n' >&2"#,
 }
 
 #[test]
+fn editor_adds_instructions_after_editing_request_prompt() {
+    let fixture = Fixture::new("codex");
+    let request = fixture.request(&json!({
+        "schema_version": 1, "provider": "codex", "prompt": "# Draft\n",
+        "instructions": "Private standing instructions"
+    }));
+    let output = run_with_terminal(
+        editor_command(
+            &fixture,
+            r#"[ "$(/bin/cat "$path")" = '# Draft' ] || exit 91
+printf 'amended\n' >> "$path""#,
+        )
+        .arg("--request")
+        .arg(request),
+    );
+    result(&output, 0, "succeeded");
+    assert_eq!(
+        fixture.capture("stdin"),
+        b"Private standing instructions\n\n# Draft\namended\n"
+    );
+    assert_cleaned_up(&fixture);
+}
+
+#[test]
 fn editor_discards_empty_whitespace_and_failed_edits() {
     for (body, message) in [
         (":", "prompt must not be empty"),

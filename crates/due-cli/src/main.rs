@@ -32,6 +32,7 @@ use std::{
 };
 
 use due_core::oneshot::{self, RunObserver, RunOptions};
+use due_core::types::MAX_INPUT;
 
 use cli::{Command, Output, PromptSource, Provider, RunArgs, RunCommand, TraceFormat};
 use result::{RunError, RunResult};
@@ -176,12 +177,20 @@ async fn run_command(mut input: RunCommand) -> ExitCode {
     };
     progress.started(&run, output.correlation_id.as_deref());
     let editor_failed = editor_prompt.as_ref().is_some_and(Result::is_err);
-    let mut result = match editor_prompt.unwrap_or_else(|| {
-        prepare_prompt(&run, &options)
-            .map_err(|error| Box::new(RunResult::new(run.provider).fail(error)))
-    }) {
+    let instructions = run.instructions.as_deref();
+    let instructions_bytes = instructions.map(str::len);
+    let prompt = editor_prompt
+        .unwrap_or_else(|| {
+            prepare_prompt(&run, &options)
+                .map_err(|error| Box::new(RunResult::new(run.provider).fail(error)))
+        })
+        .and_then(|prompt| {
+            compose_prompt(prompt, instructions)
+                .map_err(|error| Box::new(RunResult::new(run.provider).fail(error)))
+        });
+    let mut result = match prompt {
         Ok(prompt) => {
-            progress.prompt_ready(prompt.len());
+            progress.prompt_ready(prompt.len(), instructions_bytes);
             let period = run.trace_interval.unwrap_or(Duration::from_secs(5));
             // Input may have blocked since duration parsing. Check again at the
             // actual scheduling boundary instead of overflowing Instant::add.
@@ -240,6 +249,7 @@ async fn run_command(mut input: RunCommand) -> ExitCode {
     result.run_id = progress.run_id().map(str::to_owned);
     if let Some(plan) = &mut result.invocation {
         plan.profile = run.profile;
+        plan.instructions_bytes = instructions_bytes;
         if let Some(env) = &plan.env {
             progress.environment_warnings(env, false);
         }
@@ -451,6 +461,22 @@ fn prepare_prompt(run: &RunArgs, options: &RunOptions) -> Result<String, RunErro
     Ok(prompt)
 }
 
+fn compose_prompt(prompt: String, instructions: Option<&str>) -> Result<String, RunError> {
+    let Some(instructions) = instructions else {
+        return Ok(prompt);
+    };
+    if prompt.len() > MAX_INPUT {
+        return Err(RunError::invalid("prompt must be at most 1 MiB"));
+    }
+    const SEPARATOR: &str = "\n\n";
+    if instructions.len() + SEPARATOR.len() + prompt.len() > MAX_INPUT {
+        return Err(RunError::invalid(
+            "combined instructions and prompt must be at most 1 MiB",
+        ));
+    }
+    Ok(format!("{instructions}{SEPARATOR}{prompt}"))
+}
+
 fn render(
     output: Output,
     result: &RunResult,
@@ -504,6 +530,9 @@ fn render(
                     "stdin: {} bytes (prompt omitted)",
                     invocation.stdin_bytes
                 )?;
+                if let Some(bytes) = invocation.instructions_bytes {
+                    writeln!(stdout, "instructions: {bytes} bytes")?;
+                }
             } else if result.error.is_none() {
                 write!(stdout, "{}", result.text)?;
                 if !result.text.ends_with('\n') {

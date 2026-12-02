@@ -50,9 +50,14 @@ empty. Neither accepts null. `--no-ephemeral` overrides profile true; final resu
 conflicts with ephemeral true. Native arguments after `--` replace the entire list;
 `--clear-native-args` clears it, while a bare `--` inherits it.
 
-`--prompt` and `--stdin` each replace the file prompt. `--request - --stdin` is
-invalid because both would consume stdin. Request cwd/schema paths use the
-caller's cwd, not the file directory. Native argument paths use provider rules.
+`--prompt` and `--stdin` each replace the file prompt. A request's
+`instructions` field supplies a non-blank UTF-8 string of at most 1 MiB.
+Due prepends it to the final prompt, including after `--editor`, with two
+newline bytes between the strings. The combined input must fit in 1 MiB.
+Use `--no-instructions` to omit it for one run.
+
+`--request - --stdin` is invalid because both would consume stdin. Request
+cwd/schema paths use the caller's cwd. Native argument paths use provider rules.
 Output, result file, correlation ID, binary, dry-run, and tracing controls
 are CLI-only. The request schema checks shape. `--dry-run` also checks the
 merged task, native conflicts, cwd, and schema JSON before preparing a plan.
@@ -226,6 +231,9 @@ errors after resolution identify the selected provider in the same envelope.
 Intake precedes tracing: errors may print plain stderr even with `--trace=json`,
 and no trace file is created when intake fails.
 Successful dry runs have `status: planned` and an `invocation`, with no provider execution.
+When instructions apply, the plan's `stdin_bytes` and the `prompt_ready` record's
+`prompt_bytes` cover the combined input. Both also report `instructions_bytes`
+for the instructions alone.
 
 A valid schema or successful execution does not verify artifacts or side effects.
 Check claimed changes and actions against the workspace or authorized external system.

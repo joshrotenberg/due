@@ -24,10 +24,11 @@ Before `run` or `spawn`, size the assignment and choose effort and a model tier:
 Start at the sized tier and raise effort or the tier after a failure, rather
 than starting high. The operator maps tiers to models. For `due run`, use
 one request file per tier. Pass its path with `--request FILE` or use the
-tier as a profile name, for example `--profile standard`. For `spawn`, use
-one entry per tier in a `due mcp --profiles` catalog. Without a mapping,
-set only `effort` (MCP `run` or `--effort`) and leave the model to the
-provider default. `spawn` without a catalog uses provider defaults.
+tier as a profile name, for example `--profile standard`. A profile can carry
+standing instructions for `due run`. For `spawn`, use one entry per tier in
+a `due mcp --profiles` catalog. Without a mapping, set only `effort` (MCP
+`run` or `--effort`) and leave the model to the provider default. `spawn`
+without a catalog uses provider defaults.
 Record the choice with the assignment so it can be compared with
 `provenance.requested`, `provenance.configured` and `provenance.cli` in
 the result.

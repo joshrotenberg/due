@@ -372,6 +372,11 @@
         "stdin_bytes": {
           "type": "integer",
           "minimum": 0
+        },
+        "instructions_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "UTF-8 bytes of applied request instructions, excluding the separator. stdin_bytes includes the full combined prompt."
         }
       },
       "description": "Only dry-run plans include invocation metadata. Prompt content is omitted."
