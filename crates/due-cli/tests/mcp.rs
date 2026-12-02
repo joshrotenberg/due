@@ -1995,7 +1995,7 @@ async fn spawn_reports_access_policy_and_filters_the_resident_environment() {
                     );
                     assert_eq!(
                         started["native_policy"],
-                        json!({"sandbox_mode":mode,"approval_policy":"never"})
+                        json!({"sandbox_mode":mode,"approval_policy":"never","mcp_servers_disabled":0})
                     );
                 } else {
                     assert!(!argv.contains(&"-c"));
