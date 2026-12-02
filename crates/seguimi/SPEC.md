@@ -8,7 +8,7 @@ repository.
 
 ## Status
 
-Updated with every change. Last updated 2026-12-02, after round 5f.
+Updated with every change. Last updated 2026-12-02, after round 5g.
 
 ### Verified live
 
@@ -54,6 +54,9 @@ On the round 4b build:
 - Round 5f regressions cover parser candidate selection, Stop and offline
   finding edits with inactive duplicates, complete late startup, ownership
   after registration, and compatibility with the installed depth reader.
+- Round 5g tests verify repaired rechecks, a single same-review JSON retry,
+  reply selection across fences and quoted prose, bounded restore attempts,
+  and lease release while slow cleanup continues.
 
 ### Does not work yet
 
@@ -77,8 +80,9 @@ On the round 4b build:
 | --- | --- |
 | Reviewer and session pairs | Live same-provider smoke tests for Claude follows Claude and Codex follows Codex, including the current recursion controls. |
 | One CLI installed | Live fallback with only Claude Code or only Codex on PATH. Both cases are covered with fake providers. |
-| Restart and resume | Live native resume for all four pairs and the full startup pass after a delayed Codex SessionStart. |
+| Restart and resume | Live native resume for all four pairs, the full startup pass after a delayed Codex SessionStart, and bounded restore and cleanup failures. |
 | Finding lifecycle | Live manual `reopen`, disputed finding delivery and reading recheck verdict history. |
+| Reviewer JSON | Live verification of repair and retry on the 5g build. Fake providers cover both paths. |
 | Delivery modes | Live Stop with ownership, pause and lease checks, plus `offer` and `quiet`. |
 | Other tools | Live `resume`, `unfollow` and `adopt`. |
 | Reviewer hooks | Hooks inside a real Codex reviewer under read access. |
@@ -245,7 +249,8 @@ configuration.
 Compact follower rows include id, state (`idle`, `reviewing`, `paused`,
 `error`, `inactive`), target provider, id and working directory, focus
 limited to 120 characters, counts, budget and the last review's reason,
-completion time and failure flag. `detail:true` adds reviewer selection
+completion time and failure flag. A failed restoration leaves the follower
+`inactive` with a `restore_error`. `detail:true` adds reviewer selection
 and provenance, settings, warnings, build identity, `owner`, `depth`,
 `restored`, `restored_at` and `leased_elsewhere`.
 
@@ -260,6 +265,9 @@ if its lease is free. If a live follower already has the same owner and
 target, the error names it and points to `follow` with `adopt` or to
 `unfollow`. With `restore = false`, activation of an existing inactive
 follower requires an explicit `resume` or `follow` with `adopt`.
+Both commands try the restore again after an automatic failure and return
+the current reason if it still fails. `adopt` immediately reports a held
+lease.
 
 After the startup pass, `finding get` can read any stored finding. The
 `ack`, `dismiss`, `resolve`, `reopen` and `note` actions edit an owned
@@ -407,31 +415,38 @@ the reviewer uses activity already in memory and the review records a note.
 
 ### Reply
 
-The reviewer returns a JSON array of findings, a finding object, or a
-wrapper with a `findings` or `items` array, directly or nested one level.
-The wrapper can include a `rechecks` array.
+The reviewer returns a JSON array of findings, a finding object, a
+wrapper with a `findings` or `items` array, or a recheck-only object.
+The findings wrapper can be nested one level and can carry rechecks.
 
-- A readable finding has a non-empty string `title` and at least one of
-  `severity`, `detail`, `description`, `details`, `evidence` or
-  `fingerprint`. When `detail` is absent, `description` or `details`
-  supplies it. Arrays are read item by item and warnings identify skipped
-  fields and available titles.
-- Candidates come from outside fences and from fences with an empty or
-  case-insensitive `json` info string. Other fenced languages are skipped.
-- A candidate bears findings when it yields a readable finding or a recheck
-  verdict. Choose the last findings-bearing fenced candidate, or the last
-  findings-bearing bare candidate if no fence yields one. An empty array
-  or a wrapper with an empty findings array and no rechecks means no
-  findings only when there is no findings-bearing candidate. Other values
-  do not qualify. If no candidate qualifies, the reply is a review error.
+- A readable finding has a non-empty string `title` and supporting
+  `severity`, `detail`, `evidence` or `fingerprint`. The aliases
+  `description` and `details` fill missing or null `detail`. Items supported
+  only by those aliases are accepted inside an array or wrapper. An
+  explicit fenced empty answer takes precedence over a candidate containing
+  only those items.
+- Candidates come from outside fences and from fences with an empty info
+  string or `json` as the first word, ignoring case. Other fenced
+  languages, including JSON5 and JSONC, are skipped.
+- Choose the last qualifying fenced candidate, or the last qualifying bare
+  candidate if none is fenced. A candidate qualifies when it has a readable
+  finding or recheck verdict. An empty array or a wrapper with an empty
+  findings array and no rechecks means no findings when there is no qualifying
+  answer. Unmatched quotes in prose do not consume following bare JSON.
 - Missing, non-string and unknown severities become `low`. Evidence is kept
   as locations when possible and as text otherwise.
 - Missing fingerprints come from the title. Cleaning appends a hash only
   for truncation. Deduplication recognizes the original value and the
   cleaned forms persisted by earlier builds.
 - Unreadable items are counted in `review.warnings`, with the rejected field
-  and the item's title when available. An unparseable reply records a review
-  error.
+  and the item's title when available. If only closing brackets, braces or
+  a quote are missing at the end, seguimi appends them, validates the result
+  and records a repair warning.
+- If the answer is still unreadable, seguimi asks the same reviewer for
+  valid JSON once within the same review and budget slot. The review records
+  `retried: true` and uses the second reply. If that reply fails, the error
+  distinguishes missing JSON from malformed JSON with a syntax reason, or
+  valid JSON with no readable findings or verdicts.
 
 Review timing uses Unix milliseconds in `started_at` and `completed_at`.
 Old records with `at` in seconds are converted on read. The store also writes
@@ -528,7 +543,8 @@ State lives in `SEGUIMI_STATE_DIR`, else `$XDG_STATE_HOME/seguimi`, else
   modification time and, on Unix, device and inode).
 - `followers/by-session/<provider>/<session>/`: hook index entries;
 - `followers/leases/`: exclusive OS locks held for each live follower's
-  lifetime, including reviewer cleanup;
+  lifetime and the bounded reviewer cleanup wait. If cleanup takes longer,
+  it continues without the lease;
 - a fixed set of reusable state-update lock files.
 
 Writes are atomic renames of files with mode 0600. Unreadable files are
@@ -537,16 +553,20 @@ worker options remain opaque JSON until resume. If the current Due version
 cannot decode those options, seguimi can still read the follower and its
 findings and open a fresh reviewer.
 
-The startup pass retries a missing nearest-host registration or a held
-exclusive lease with backoff for the first 30 seconds. A five-second timer
-continues retrying until the pass completes. Any tool or resource request
-during that window attempts the full pass first. The pass claims
-process-owned followers for matching registrations and applies the restore
-and auto-follow settings. Several registrations on the same host require
-explicit selection for automatic restore. Restore activates the most
-recently active saved follower per owner and target, using the existing id
-and pause state. Older duplicates and records owned by other sessions
-remain inactive in this server and may be adopted when their leases are free.
+The startup pass retries a missing nearest-host registration for the
+first 30 seconds. A five-second timer continues checking for registration,
+and tool or resource requests also attempt the pass while it is pending.
+Once registered, the pass claims process-owned followers for matching
+registrations and applies the restore and auto-follow settings. Several
+registrations on the same host require explicit selection for automatic
+restore. Restore activates the most recently active saved follower per
+owner and target, using the existing id and pause state. Each failed
+automatic restore gets at most three attempts with backoff. A follower
+that still fails stays inactive, with its reason in `followers`. Startup
+completes after all eligible followers are restored or skipped, and then
+requests and the timer stop attempting the pass. Older duplicates and
+records owned by other sessions remain inactive in this server and may
+be adopted when their leases are free.
 Auto-follow creates a follower when there is no matching live or saved
 definition. With `restore = false`, matching saved followers remain inactive
 until explicit `resume` or `follow` with `adopt`.

@@ -37,6 +37,8 @@ use crate::{
 };
 
 const STARTUP_WAIT: Duration = Duration::from_secs(30);
+const RESTORE_ATTEMPTS: u32 = 3;
+const RESTORE_BACKOFF: Duration = Duration::from_millis(250);
 const MAX_FOLLOWERS: usize = 16;
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
 
@@ -50,7 +52,7 @@ struct App {
     live: Mutex<LiveFollowers>,
     resources: resources::Subscriptions,
     startup_complete: AtomicBool,
-    startup_lock: tokio::sync::Mutex<HashSet<Uuid>>,
+    startup_lock: tokio::sync::Mutex<StartupAttempts>,
 }
 
 #[derive(Default)]
@@ -75,6 +77,35 @@ impl LiveFollowers {
             return Err("Follower limit reached. Unfollow a session first.".into());
         }
         Ok(())
+    }
+}
+
+#[derive(Default)]
+struct StartupAttempts {
+    logged_duplicates: HashSet<Uuid>,
+    followers: HashMap<Uuid, StartupAttempt>,
+    auto_follow: StartupAttempt,
+}
+
+#[derive(Default)]
+struct StartupAttempt {
+    failures: u32,
+    next: Option<Instant>,
+}
+
+impl StartupAttempt {
+    fn exhausted(&self) -> bool {
+        self.failures >= RESTORE_ATTEMPTS
+    }
+
+    fn waiting(&self) -> bool {
+        self.next.is_some_and(|next| Instant::now() < next)
+    }
+
+    fn fail(&mut self) -> bool {
+        self.failures += 1;
+        self.next = Some(Instant::now() + RESTORE_BACKOFF * 2_u32.pow(self.failures - 1));
+        !self.exhausted()
     }
 }
 
@@ -425,6 +456,7 @@ impl App {
             attempted_rechecks: Default::default(),
             paused: false,
             error: None,
+            restore_error: None,
             last_review: None,
             cursor: 0,
             findings: Default::default(),
@@ -531,7 +563,13 @@ impl App {
             let file = recovery_file(&target);
             target.transcript_path.clone_from(&file.path);
             let rotated = prior_path != file.path;
-            let history = History::restore(file, checkpoint, retargeted, rotated)?;
+            let history =
+                History::restore(file, checkpoint, retargeted, rotated).map_err(|error| {
+                    format!(
+                        "Could not restore transcript {}: {error}",
+                        target.transcript_path.display()
+                    )
+                })?;
             Ok::<_, crate::Error>((target, history))
         })
         .await??;
@@ -577,6 +615,7 @@ impl App {
             stored.reviewer = control.reviewer.clone();
             stored.reviewer_timeout = Some(control.timeout);
             stored.error = None;
+            stored.restore_error = None;
             Ok(Some(()))
         })?;
         if updated.is_none() {
@@ -1096,7 +1135,7 @@ impl App {
         {
             return Ok(StartupProgress::Complete);
         }
-        let mut logged_duplicates = self.startup_lock.lock().await;
+        let mut attempts = self.startup_lock.lock().await;
         let registrations = self.registrations()?;
         self.claim_process_followers(&registrations)?;
         if self.startup_complete.load(Ordering::Acquire) {
@@ -1105,7 +1144,7 @@ impl App {
         let Some(target) = Self::current(&registrations)? else {
             return Ok(StartupProgress::WaitingForRegistration);
         };
-        if !self.startup_pass(target, &mut logged_duplicates).await? {
+        if !self.startup_pass(target, &mut attempts).await? {
             return Ok(StartupProgress::WaitingForFollowers);
         }
         self.startup_complete.store(true, Ordering::Release);
@@ -1153,11 +1192,7 @@ impl App {
         }
     }
 
-    async fn startup_pass(
-        &self,
-        current: &Target,
-        logged_duplicates: &mut HashSet<Uuid>,
-    ) -> Result<bool> {
+    async fn startup_pass(&self, current: &Target, attempts: &mut StartupAttempts) -> Result<bool> {
         if !self.config.restore && !self.config.auto_follow {
             return Ok(true);
         }
@@ -1177,11 +1212,8 @@ impl App {
         for (_, definition) in saved {
             let id = definition.id;
             let key = &definition.target.key;
-            if self.reviewer_target(&definition.target)? {
-                continue;
-            }
             if !targets.insert((key.provider.as_str(), key.id.clone())) {
-                if logged_duplicates.insert(id) {
+                if attempts.logged_duplicates.insert(id) {
                     eprintln!("seguimi startup: left older duplicate {id} inactive");
                 }
                 continue;
@@ -1192,47 +1224,89 @@ impl App {
             {
                 continue;
             }
-            match self
-                .restore_one(id, &owner, current, key, Activation::Startup)
-                .await
-            {
-                Ok(true) => eprintln!("seguimi startup: restored follower {id}"),
-                Ok(false) => {
-                    eprintln!(
-                        "seguimi startup: skipped follower {id}: lease held or definition changed"
-                    );
-                    settled = false;
-                }
-                Err(error) => {
-                    eprintln!(
-                        "seguimi startup: skipped follower {id}: {}",
-                        bounded_redaction(&error.to_string(), 1024)
-                    );
-                    settled = false;
-                }
+            let attempt = attempts.followers.entry(id).or_default();
+            if attempt.exhausted() {
+                continue;
             }
+            if attempt.waiting() {
+                settled = false;
+                continue;
+            }
+            let result = match self.reviewer_target(&definition.target) {
+                Ok(true) => continue,
+                Ok(false) => {
+                    self.restore_one(id, &owner, current, key, Activation::Startup)
+                        .await
+                }
+                Err(error) => Err(error),
+            };
+            let reason = match result {
+                Ok(true) => {
+                    eprintln!("seguimi startup: restored follower {id}");
+                    continue;
+                }
+                Ok(false) => "lease held or definition changed".to_owned(),
+                Err(error) => bounded_redaction(&error.to_string(), 1024),
+            };
+            let retry = attempt.fail();
+            settled &= !retry;
+            if let Err(error) = self.store.update(id, true, |saved| {
+                if saved.owner.as_ref() == Some(&owner)
+                    && saved.target.key == *key
+                    && !self.store.is_leased(id)?
+                    && saved.restore_error.as_deref() != Some(reason.as_str())
+                {
+                    saved.restore_error = Some(reason.clone());
+                    Ok(Some(()))
+                } else {
+                    Ok(None)
+                }
+            }) {
+                log_startup_error(&error);
+            }
+            let next = if retry {
+                "will retry"
+            } else {
+                "left inactive after 3 attempts"
+            };
+            eprintln!("seguimi startup: skipped follower {id}: {reason} ({next})");
         }
+        let auto = &mut attempts.auto_follow;
         if self.config.auto_follow
+            && !auto.exhausted()
             && !targets.contains(&(current.key.provider.as_str(), current.key.id.clone()))
             && self
                 .live_target(&self.live.lock().unwrap(), &owner, &current.key)
                 .is_none()
             && (self.config.restore || !self.has_saved_target(Some(&owner), &current.key)?)
         {
-            match self
-                .start(
-                    Some(owner),
-                    current.clone(),
-                    self.config.defaults.clone(),
-                    true,
-                )
-                .await?
-            {
-                Some(id) => eprintln!("seguimi startup: started auto-follow follower {id}"),
-                None => {
-                    eprintln!("seguimi startup: a saved auto-follow definition appeared; retrying");
-                    settled = false;
-                }
+            if auto.waiting() {
+                settled = false;
+            } else {
+                let reason = match self
+                    .start(
+                        Some(owner),
+                        current.clone(),
+                        self.config.defaults.clone(),
+                        true,
+                    )
+                    .await
+                {
+                    Ok(Some(id)) => {
+                        eprintln!("seguimi startup: started auto-follow follower {id}");
+                        return Ok(settled);
+                    }
+                    Ok(None) => "a saved auto-follow definition appeared".to_owned(),
+                    Err(error) => bounded_redaction(&error.to_string(), 1024),
+                };
+                let retry = auto.fail();
+                settled &= !retry;
+                let next = if retry {
+                    "will retry"
+                } else {
+                    "stopped after 3 attempts"
+                };
+                eprintln!("seguimi startup: auto-follow skipped: {reason} ({next})");
             }
         }
         Ok(settled)
@@ -1334,6 +1408,9 @@ fn follower_document(
     serde_json::to_value(FollowerDocument {
         id: definition.id,
         state,
+        restore_error: (!active)
+            .then_some(definition.restore_error.as_deref())
+            .flatten(),
         target,
         focus: if detail {
             definition.settings.focus.clone()

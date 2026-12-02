@@ -337,14 +337,20 @@ Seguimi strips `[seguimi]` hook lines and Stop reasons from the activity and
 applies Due's redaction rules before sending it. The snapshot includes
 the tracked diff against HEAD, untracked paths, and the contents of small
 untracked UTF-8 text files. A missing working directory or unavailable diff
-leaves transcript review available. Seguimi reads bare JSON and blocks
-fenced with an empty or `json` info string. The last fenced candidate with
-a readable finding or recheck verdict wins, or the last bare candidate
-with one if none is fenced. Empty arrays cannot erase findings. A missing
-severity defaults to low, `description` or `details` can supply missing
-`detail`, irregular evidence is retained, and missing fingerprints
-come from titles. Fingerprints match earlier persisted cleanup forms.
-Skipped items name the rejected field in review warnings.
+leaves transcript review available. Seguimi reads bare JSON and fenced
+blocks with an empty info string or `json` as its first word. The last
+fenced answer with a readable finding or recheck verdict wins, including
+recheck-only replies. The last bare answer is the fallback. An explicit
+fenced empty answer takes precedence over arrays of findings supported
+only by descriptions. The `description` and `details` fields can supply
+missing or null `detail`. A missing severity defaults to low, irregular
+evidence is retained, and missing fingerprints come from titles.
+
+If only closing delimiters or a quote are missing, seguimi repairs the
+answer and records a warning. If the answer is still unreadable, seguimi
+asks the same reviewer once for valid JSON in the same budget slot. The
+review records `retried: true`. A second failure reports whether the
+reply lacked JSON or had a syntax or content error.
 
 Host registrations and follower state live under `SEGUIMI_STATE_DIR` or
 `$XDG_STATE_HOME/seguimi` (default `$HOME/.local/state/seguimi`). Atomic
@@ -360,18 +366,21 @@ secret shapes. Review prompts can still contain private project content.
 A new server restores the most recently active follower for each target
 owned by the same registered session. Older duplicates stay inactive.
 The original follower id, settings, findings, read cursor and pause state
-carry over. Every tool or resource request attempts the full startup pass
-while it is pending. After the first 30 seconds, a five-second timer also
-retries until the pass completes. A follower created before SessionStart
+carry over. Tool and resource requests attempt the startup pass while it
+is pending. After the first 30 seconds, a five-second timer also checks
+until the pass completes. Failed restores get up to three attempts with
+backoff. If a follower stays inactive, `followers` shows its
+`restore_error`. An explicit `resume` or `adopt` tries again. A follower created before SessionStart
 becomes session-owned when the server learns that its target registered.
 
 With restore enabled, `resume`, `review_now`, `configure` and `pause`
 can reactivate an owned inactive follower. If another follower is live for
 the same owner and target, the error names it and points to `follow` with
-`adopt` or to `unfollow`. Each live follower holds an exclusive lease,
-including during worker cleanup. Another server waits for the lease to
-become free before it can run or take over that follower. Shutdown allows
-five seconds for worker cleanup.
+`adopt` or to `unfollow`. Each live follower holds an exclusive lease.
+If another server holds it, `adopt` fails immediately and reports that the
+lease is held. The lease cannot outlast the bounded cleanup
+wait when a follower exits, even if the reviewer is still settling.
+Shutdown allows five seconds for worker cleanup.
 
 Followers owned by another session remain inactive in this server. If the
 lease is free, use `followers` to find the owner and `follow` with `adopt` to

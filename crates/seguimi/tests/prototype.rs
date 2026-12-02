@@ -46,7 +46,10 @@ impl Fixture {
             let fixture = include_str!("../../due-core/tests/fixtures/session-agent.sh").replace(
                 r#"*) finish completed "turn $count" ;;"#,
                 r#"*)
-      if [ -f "$DUE_SESSION_FIXTURE_DIR/review-reply" ]; then
+      if [[ "$line" == *"The previous reply was not valid JSON"* && -f "$DUE_SESSION_FIXTURE_DIR/review-retry-reply" ]]; then
+        IFS= read -r reply < "$DUE_SESSION_FIXTURE_DIR/review-retry-reply"
+        finish completed "$reply"
+      elif [ -f "$DUE_SESSION_FIXTURE_DIR/review-reply" ]; then
         IFS= read -r reply < "$DUE_SESSION_FIXTURE_DIR/review-reply"
         finish completed "$reply"
       elif [ ! -f "$DUE_SESSION_FIXTURE_DIR/hold-turn" ]; then
@@ -210,6 +213,15 @@ esac
 
     fn fixture_reply(&self, reply: &str) {
         self.provider_reply("codex", reply);
+    }
+
+    fn fixture_retry_reply(&self, reply: &str) {
+        let escaped = serde_json::to_string(reply).unwrap();
+        fs::write(
+            self.root().join("codex/review-retry-reply"),
+            format!("{}\n", &escaped[1..escaped.len() - 1]),
+        )
+        .unwrap();
     }
 
     fn provider_reply(&self, provider: &str, reply: &str) {
@@ -3473,7 +3485,7 @@ fn review_keeps_valid_items_and_includes_small_untracked_text() {
     wait_until(|| peer.follower(&id)["state"] == "error");
     assert_eq!(
         peer.follower(&id)["last_review"]["error"],
-        "reviewer reply contained no findings JSON"
+        "No JSON in reviewer reply"
     );
     assert!(peer.close().unwrap().success());
     fixture.assert_stopped("codex");
@@ -4392,4 +4404,155 @@ fn the_installed_server_record_reader_still_sees_a_bare_depth() {
     assert!(!stale.exists());
     assert!(peer.close().unwrap().success());
     assert!(!record.exists() && !limit.exists());
+}
+
+#[test]
+fn a_repaired_recheck_finishes_the_original_review_without_a_retry() {
+    let fixture = Fixture::new();
+    let (mut peer, id, _) = start_reviewed_follower(&fixture, false);
+    let finding = format!("{id}-1");
+    peer.tool("finding", json!({"id":finding,"action":"resolve"}));
+    fixture.fixture_reply(&format!(
+        r#"{{"rechecks":[{{"id":"{finding}","verdict":"confirmed"}}]"#
+    ));
+    peer.tool("review_now", json!({"id":id}));
+    wait_until(|| {
+        peer.tool("finding", json!({"id":finding,"action":"get"}))["rechecks"][0]["verdict"]
+            == "confirmed"
+    });
+    let view = peer.follower(&id);
+    assert_eq!(view["last_review"]["retried"], false);
+    assert!(view["last_review"]["error"].is_null());
+    assert!(
+        view["last_review"]["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("unclosed object")
+    );
+    assert_eq!(requests(&fixture.provider_log("codex"), "turn/start"), 2);
+    assert!(peer.close().unwrap().success());
+    fixture.assert_stopped("codex");
+}
+
+#[test]
+fn invalid_json_retries_once_in_the_same_review_and_budget_slot() {
+    let fixture = Fixture::new();
+    let transcript = fixture.transcript("claude");
+    fixture.fixture_reply("No structured response.");
+    fixture.fixture_retry_reply(r#"[{"title":"Retried result","severity":"high"}]"#);
+    let mut peer = Peer::start(&fixture, |_| {});
+    let id = peer.follow(
+        json!({"session":ID,"provider":"claude","reviews_per_hour":1,"capture_diff":false}),
+    );
+    append_provider_turn(
+        &fixture,
+        &transcript,
+        "claude",
+        "Review with one budget slot",
+    );
+    let view = peer.wait_reviews(&id, 1);
+    assert_eq!(view["last_review"]["retried"], true);
+    assert!(view["last_review"]["error"].is_null());
+    assert_eq!(view["budget"]["used"], 1);
+    let reply = peer.tool("finding", json!({"id":format!("{id}-1"),"action":"get"}));
+    assert_eq!(reply["title"], "Retried result");
+    let frames = fixture.provider_log("codex");
+    assert_eq!(requests(&frames, "thread/start"), 1);
+    let turns: Vec<_> = frames
+        .iter()
+        .filter(|entry| entry["method"] == "turn/start")
+        .collect();
+    assert_eq!(turns.len(), 2);
+    assert_eq!(
+        turns[0]["params"]["threadId"],
+        turns[1]["params"]["threadId"]
+    );
+    let retry = turns[1]["params"]["input"][0]["text"].as_str().unwrap();
+    assert!(
+        retry.contains("No JSON in reviewer reply")
+            && retry.contains("same answer as valid JSON only")
+    );
+    assert!(peer.close().unwrap().success());
+    fixture.assert_stopped("codex");
+}
+
+#[test]
+fn a_second_unreadable_reply_reports_its_syntax_error() {
+    let fixture = Fixture::new();
+    let transcript = fixture.transcript("claude");
+    fixture.fixture_reply("No structured response.");
+    fixture.fixture_retry_reply(r#"{"findings":[],"rechecks":[{"id":}]}"#);
+    let mut peer = Peer::start(&fixture, |_| {});
+    let id = peer.follow(json!({"session":ID,"provider":"claude","capture_diff":false}));
+    append_provider_turn(
+        &fixture,
+        &transcript,
+        "claude",
+        "Review with invalid responses",
+    );
+    wait_until(|| peer.follower(&id)["last_review"]["error"].is_string());
+    let view = peer.follower(&id);
+    let error = view["last_review"]["error"].as_str().unwrap();
+    assert!(
+        error.starts_with("Malformed JSON") && error.contains("expected value"),
+        "{error}"
+    );
+    assert_eq!(view["last_review"]["retried"], true);
+    assert_eq!(view["budget"]["used"], 1);
+    assert_eq!(requests(&fixture.provider_log("codex"), "turn/start"), 2);
+    assert!(peer.close().unwrap().success());
+    fixture.assert_stopped("codex");
+}
+
+#[test]
+fn startup_finishes_after_bounded_restore_failures_and_explicit_restore_tries_again() {
+    let fixture = Fixture::new();
+    seed_late_followers(&fixture);
+    let bad_path = fixture.transcript("codex");
+    fs::remove_file(&bad_path).unwrap();
+    fixture.hook("claude", "SessionStart");
+    let log = fixture.root().join("restore-errors.log");
+    let mut peer = Peer::start(&fixture, |command| {
+        command.stderr(fs::File::create(&log).unwrap());
+    });
+    wait_until(|| {
+        fs::read_to_string(&log)
+            .unwrap()
+            .contains("restore and auto-follow complete")
+    });
+    assert_eq!(peer.follower(ID)["state"], "idle");
+    let rows = peer.tool("followers", json!({}));
+    let failed = rows["followers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == OTHER)
+        .unwrap();
+    assert_eq!(failed["state"], "inactive");
+    assert!(
+        failed["restore_error"]
+            .as_str()
+            .unwrap()
+            .contains("Could not restore transcript")
+    );
+    for (tool, args) in [
+        ("resume", json!({"id":OTHER})),
+        ("follow", json!({"adopt":OTHER})),
+    ] {
+        let reply = peer.tool_reply(tool, args);
+        assert_eq!(reply["isError"], true);
+        assert!(reply.to_string().contains("Could not restore transcript"));
+    }
+    assert_eq!(
+        fs::read_to_string(&log)
+            .unwrap()
+            .matches(&format!("skipped follower {OTHER}"))
+            .count(),
+        3
+    );
+    fixture.transcript("codex");
+    assert_eq!(peer.tool("resume", json!({"id":OTHER}))["state"], "idle");
+    assert!(peer.follower(OTHER).get("restore_error").is_none());
+    assert!(peer.close().unwrap().success());
+    fixture.assert_no_provider();
 }

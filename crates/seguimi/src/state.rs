@@ -98,6 +98,8 @@ pub struct Definition {
     pub paused: bool,
     pub last_review: Option<Review>,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_error: Option<String>,
     pub cursor: usize,
     #[serde(deserialize_with = "records")]
     pub findings: BTreeMap<usize, Record>,
@@ -146,6 +148,9 @@ pub struct Review {
     pub transcript_note: Option<String>,
     /// CLI and reviewer provenance.
     pub provenance: Option<Value>,
+    /// Whether the reviewer was asked once to correct invalid JSON.
+    #[serde(default)]
+    pub retried: bool,
     /// Review failure, if any.
     pub error: Option<String>,
     #[serde(default)]
@@ -1275,6 +1280,7 @@ mod tests {
             paused: false,
             last_review: None,
             error: None,
+            restore_error: None,
             cursor: 0,
             findings: BTreeMap::new(),
             next_finding: 0,

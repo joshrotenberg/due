@@ -236,6 +236,9 @@ pub struct FollowerDocument<'a> {
     pub id: Uuid,
     /// Current follower state.
     pub state: &'static str,
+    /// Reason the saved follower could not be restored, when present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restore_error: Option<&'a str>,
     /// Target provider, session ID and working directory.
     pub target: FollowerTarget<'a>,
     /// Review focus limited to 120 characters in compact output.

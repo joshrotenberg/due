@@ -3,6 +3,7 @@ use std::{
     collections::{HashSet, VecDeque},
     ffi::OsStr,
     fs::OpenOptions,
+    future::Future,
     io::Read,
     path::{Component, Path, PathBuf},
     process::Stdio,
@@ -370,14 +371,10 @@ impl History {
         };
         match history.initialize(saved.as_ref()) {
             Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound && initial_limit.is_some() =>
+            {
                 history.baseline = false;
-                if saved.is_some() {
-                    history.transcript_note = Some(
-                        "Transcript disappeared at restart. Recovered from the bounded tail."
-                            .into(),
-                    );
-                }
             }
             Err(error) => return Err(error.into()),
         }
@@ -875,6 +872,7 @@ impl Task {
             resume_error: None,
             transcript_note,
             provenance: None,
+            retried: false,
             error: None,
             warnings: Vec::new(),
         };
@@ -977,36 +975,58 @@ impl Task {
                     .await?
             }
         };
-        let Some(snapshot) = started else {
+        let Some(mut snapshot) = started else {
             return Ok(None);
         };
-        let result = snapshot.result.ok_or("review finished without a result")?;
-        review.reviewer_session.clone_from(&result.session_id);
-        review.provenance = Some(serde_json::to_value(&result.provenance)?);
-        if !matches!(result.status, Status::Succeeded) {
-            review.error = Some(bounded_redaction(&run_error(&result).to_string(), 1024));
-            if let Err(error) = self.retire().await {
-                review
-                    .warnings
-                    .push(bounded_redaction(&error.to_string(), 1024));
+        loop {
+            let result = snapshot.result.ok_or("review finished without a result")?;
+            review.reviewer_session.clone_from(&result.session_id);
+            review.provenance = Some(serde_json::to_value(&result.provenance)?);
+            if !matches!(result.status, Status::Succeeded) {
+                review.error = Some(bounded_redaction(&run_error(&result).to_string(), 1024));
+                if let Err(error) = self.retire().await {
+                    review
+                        .warnings
+                        .push(bounded_redaction(&error.to_string(), 1024));
+                }
+                return Ok(Some((ReviewReply::default(), snapshot.saved_session)));
             }
-            return Ok(Some((ReviewReply::default(), snapshot.saved_session)));
-        }
-        let Some(reply) = findings::parse(&result.text) else {
-            review.error = Some("reviewer reply contained no findings JSON".into());
-            return Ok(Some((ReviewReply::default(), snapshot.saved_session)));
-        };
-        if reply.skipped > 0 {
-            review.warnings.push(format!(
-                "Skipped {} unreadable finding item(s).",
-                reply.skipped
-            ));
-            if reply.findings.is_empty() {
-                review.error = Some("reviewer reply had no readable finding items".into());
+            match findings::parse(&result.text) {
+                Ok(reply) => {
+                    if reply.skipped > 0 {
+                        review.warnings.push(format!(
+                            "Skipped {} unreadable finding item(s).",
+                            reply.skipped
+                        ));
+                    }
+                    review.warnings.extend(reply.warnings.iter().cloned());
+                    return Ok(Some((reply, snapshot.saved_session)));
+                }
+                Err(error) if review.retried => {
+                    review.error = Some(bounded_redaction(&error, 1024));
+                    return Ok(Some((ReviewReply::default(), snapshot.saved_session)));
+                }
+                Err(error) => {
+                    let reason = bounded_redaction(&error, 1024);
+                    let retry = format!(
+                        "The previous reply was not valid JSON for a review. Reason: {reason}. Return the same answer as valid JSON only, preserving any recheck verdicts."
+                    );
+                    review.retried = true;
+                    let Some(next) = self
+                        .assignment(
+                            control,
+                            Some(snapshot.session.into()),
+                            retry,
+                            Instant::now() + control.timeout,
+                        )
+                        .await?
+                    else {
+                        return Ok(None);
+                    };
+                    snapshot = next;
+                }
             }
-            review.warnings.extend(reply.warnings.iter().cloned());
         }
-        Ok(Some((reply, snapshot.saved_session)))
     }
 
     async fn resume(
@@ -1122,19 +1142,12 @@ impl Task {
         if session.is_none() && run.is_none() {
             return Ok(());
         }
-        let engine = self.engine.clone();
-        // Keep cleanup owned if the in-flight native call outlasts the
-        // control request or the tracker is stopped during reconfiguration.
-        let lease = self.lease.clone();
-        let cleanup = tokio::spawn(async move {
-            let _lease = lease;
-            settle(engine, session, run).await
-        });
-        tokio::time::timeout(SETTLE_LIMIT, cleanup)
-            .await
-            .map_err(|_| -> crate::Error {
-                "Reviewer release deadline exceeded. Cleanup is still pending.".into()
-            })??
+        settle_with_lease(
+            self.lease.clone(),
+            settle(self.engine.clone(), session, run),
+            SETTLE_LIMIT,
+        )
+        .await
     }
 }
 
@@ -1199,6 +1212,38 @@ fn known_findings(definition: &Definition) -> String {
         ));
     }
     prompt
+}
+
+async fn settle_with_lease(
+    lease: Lease,
+    cleanup: impl Future<Output = Result<()>> + Send + 'static,
+    limit: Duration,
+) -> Result<()> {
+    // Keep cleanup owned if reconfiguration is cancelled. After the deadline
+    // it continues settling the worker without blocking access to the follower.
+    let (send, receive) = oneshot::channel();
+    tokio::spawn(async move {
+        tokio::pin!(cleanup);
+        let finished = tokio::time::timeout(limit, &mut cleanup).await;
+        drop(lease);
+        match finished {
+            Ok(result) => {
+                let _ = send.send(result);
+            }
+            Err(_) => {
+                let _ = send.send(Err(
+                    "Reviewer release deadline exceeded. Cleanup is still pending.".into(),
+                ));
+                if let Err(error) = cleanup.await {
+                    eprintln!(
+                        "seguimi: reviewer cleanup failed: {}",
+                        bounded_redaction(&error.to_string(), 1024)
+                    );
+                }
+            }
+        }
+    });
+    receive.await?
 }
 
 async fn settle(
@@ -1456,4 +1501,38 @@ async fn git_output(
     let truncated = bytes.len() > limit;
     bytes.truncate(limit);
     Some((bytes, truncated))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cleanup_deadline_drops_the_lease_while_cleanup_is_pending() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let lease = Arc::new(file.reopen().unwrap());
+        lease.lock().unwrap();
+        let (finish, wait) = oneshot::channel();
+        let (completed, completion) = oneshot::channel();
+        let result = settle_with_lease(
+            lease,
+            async move {
+                wait.await?;
+                let _ = completed.send(());
+                Ok(())
+            },
+            Duration::from_millis(10),
+        )
+        .await;
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("deadline exceeded")
+        );
+        let probe = file.reopen().unwrap();
+        probe.try_lock().unwrap();
+        assert!(finish.send(()).is_ok(), "cleanup must still be running");
+        completion.await.unwrap();
+    }
 }

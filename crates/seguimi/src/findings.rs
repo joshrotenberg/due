@@ -422,17 +422,15 @@ pub struct ReviewReply {
     pub warnings: Vec<String>,
 }
 
-fn has_finding_fields(value: &serde_json::Value) -> bool {
-    [
-        "severity",
-        "detail",
-        "description",
-        "details",
-        "evidence",
-        "fingerprint",
-    ]
-    .iter()
-    .any(|key| value.get(key).is_some())
+const CORE_FIELDS: [&str; 4] = ["severity", "detail", "evidence", "fingerprint"];
+
+fn weak_finding(value: &serde_json::Value) -> bool {
+    ["description", "details"]
+        .iter()
+        .any(|key| value.get(key).is_some())
+        && !CORE_FIELDS
+            .iter()
+            .any(|key| value.get(key).is_some_and(|field| !field.is_null()))
 }
 
 fn wrapped(value: &serde_json::Value) -> Option<(&[serde_json::Value], &serde_json::Value)> {
@@ -459,35 +457,11 @@ fn fence(line: &str) -> Option<(u8, usize, &str)> {
     (width >= 3).then(|| (mark, width, body[width..].trim()))
 }
 
-pub fn parse(text: &str) -> Option<ReviewReply> {
-    let mut best = None;
-    let mut empty = false;
+pub fn parse(text: &str) -> Result<ReviewReply, String> {
+    let mut candidates = Candidates::default();
     let mut section = 0;
     let mut offset = 0;
     let mut block = None;
-
-    let mut scan = |text: &str, fenced: bool| {
-        use serde_json::Value;
-        let mut consumed = 0;
-        for (index, _) in text.match_indices(['[', '{', '"']) {
-            if index < consumed {
-                continue;
-            }
-            let mut stream =
-                serde_json::Deserializer::from_str(&text[index..]).into_iter::<Value>();
-            let Some(Ok(value)) = stream.next() else {
-                continue;
-            };
-            consumed = index + stream.byte_offset();
-            if let Some(reply) = candidate(&value) {
-                if reply.findings.is_empty() && reply.rechecks.is_empty() {
-                    empty = true;
-                } else if fenced || !best.as_ref().is_some_and(|(inside, _)| *inside) {
-                    best = Some((fenced, reply));
-                }
-            }
-        }
-    };
 
     for line in text.split_inclusive('\n') {
         let end = offset + line.len();
@@ -497,17 +471,19 @@ pub fn parse(text: &str) -> Option<ReviewReply> {
                     if mark == open && width >= minimum && info.is_empty() =>
                 {
                     if json {
-                        scan(&text[section..offset], true);
+                        candidates.scan(&text[section..offset], true);
                     }
                     section = end;
                     block = None;
                 }
                 None if mark != b'`' || !info.contains('`') => {
-                    scan(&text[section..offset], false);
+                    candidates.scan(&text[section..offset], false);
                     block = Some((
                         mark,
                         width,
-                        info.is_empty() || info.eq_ignore_ascii_case("json"),
+                        info.split_whitespace()
+                            .next()
+                            .is_none_or(|word| word.eq_ignore_ascii_case("json")),
                     ));
                     section = end;
                 }
@@ -517,27 +493,239 @@ pub fn parse(text: &str) -> Option<ReviewReply> {
         offset = end;
     }
     match block {
-        None => scan(&text[section..], false),
-        Some((_, _, true)) => scan(&text[section..], true),
+        None => candidates.scan(&text[section..], false),
+        Some((_, _, true)) => candidates.scan(&text[section..], true),
         Some((_, _, false)) => {}
     }
-    best.map(|(_, reply)| reply)
-        .or_else(|| empty.then(ReviewReply::default))
+    candidates.finish()
 }
 
-fn candidate(value: &serde_json::Value) -> Option<ReviewReply> {
+#[derive(Default)]
+struct Candidates {
+    strong: Option<((bool, usize), ReviewReply)>,
+    weak: Option<((bool, usize), ReviewReply)>,
+    empty: Option<ReviewReply>,
+    fenced_empty: bool,
+    saw_json: bool,
+    malformed: Option<(bool, String)>,
+    order: usize,
+}
+
+impl Candidates {
+    fn scan(&mut self, text: &str, fenced: bool) {
+        use serde_json::Value;
+        let mut consumed = 0;
+        for (index, mark) in text.match_indices(['[', '{', '"']) {
+            if index < consumed {
+                continue;
+            }
+            let rest = text[index..].trim_end_matches(['\r', '\n']);
+            if mark == "\""
+                && !text[..index]
+                    .chars()
+                    .next_back()
+                    .is_none_or(|ch| ch.is_whitespace() || matches!(ch, ':' | ',' | '[' | '{'))
+            {
+                continue;
+            }
+            let mut stream = serde_json::Deserializer::from_str(rest).into_iter::<Value>();
+            match stream.next() {
+                Some(Ok(value)) => {
+                    let length = stream.byte_offset();
+                    if value.is_string()
+                        && !rest[length..].chars().next().is_none_or(|ch| {
+                            ch.is_whitespace() || matches!(ch, ',' | ']' | '}' | ':')
+                        })
+                    {
+                        continue;
+                    }
+                    consumed = index + length;
+                    self.accept(&value, fenced, None);
+                }
+                Some(Err(error))
+                    if mark != "\""
+                        && (fenced || json_opener(rest) || text[..index].trim().is_empty()) =>
+                {
+                    let tail = JsonTail::scan(rest);
+                    consumed = index + tail.end;
+                    let problem = tail.unclosed().filter(|_| error.is_eof());
+                    if let Some(problem) = problem
+                        && let Some(value) = tail.repair(rest)
+                    {
+                        self.accept(&value, fenced, Some(problem));
+                    } else if fenced || !self.malformed.as_ref().is_some_and(|(inside, _)| *inside)
+                    {
+                        self.malformed = Some((
+                            fenced,
+                            problem.map_or_else(
+                                || error.to_string(),
+                                |reason| format!("{reason} ({error})"),
+                            ),
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn accept(&mut self, value: &serde_json::Value, fenced: bool, repair: Option<&str>) {
+        self.saw_json = true;
+        let Some((mut reply, weak)) = candidate(value) else {
+            return;
+        };
+        if let Some(problem) = repair {
+            reply
+                .warnings
+                .push(format!("Repaired reviewer JSON: {problem}."));
+        }
+        if reply.findings.is_empty() && reply.rechecks.is_empty() {
+            self.fenced_empty |= fenced && repair.is_none();
+            if self.empty.is_none() || repair.is_none() {
+                self.empty = Some(reply);
+            }
+            return;
+        }
+        self.order += 1;
+        let rank = (fenced, self.order);
+        let slot = if weak {
+            &mut self.weak
+        } else {
+            &mut self.strong
+        };
+        if slot.as_ref().is_none_or(|(previous, _)| rank > *previous) {
+            *slot = Some((rank, reply));
+        }
+    }
+
+    fn finish(self) -> Result<ReviewReply, String> {
+        let weak = if self.fenced_empty { None } else { self.weak };
+        if let Some((_, reply)) = self
+            .strong
+            .into_iter()
+            .chain(weak)
+            .max_by_key(|(rank, _)| *rank)
+        {
+            return Ok(reply);
+        }
+        if let Some(empty) = self.empty {
+            return Ok(empty);
+        }
+        Err(match self.malformed {
+            Some((_, reason)) => format!("Malformed JSON in reviewer reply: {reason}"),
+            None if self.saw_json => {
+                "JSON in reviewer reply contained no readable findings or recheck verdicts".into()
+            }
+            None => "No JSON in reviewer reply".into(),
+        })
+    }
+}
+
+fn json_opener(text: &str) -> bool {
+    let next = text[1..].trim_start().as_bytes().first().copied();
+    if text.starts_with('{') {
+        matches!(next, None | Some(b'"' | b'}'))
+    } else {
+        matches!(
+            next,
+            None | Some(b'"' | b'[' | b']' | b'{' | b'0'..=b'9' | b'-' | b't' | b'f' | b'n')
+        )
+    }
+}
+
+struct JsonTail {
+    end: usize,
+    closers: Vec<char>,
+    in_string: bool,
+    escaped: bool,
+    mismatch: bool,
+}
+
+impl JsonTail {
+    fn scan(text: &str) -> Self {
+        let mut tail = Self {
+            end: text.len(),
+            closers: Vec::new(),
+            in_string: false,
+            escaped: false,
+            mismatch: false,
+        };
+        for (index, byte) in text.bytes().enumerate() {
+            if tail.in_string {
+                if tail.escaped {
+                    tail.escaped = false;
+                } else if byte == b'\\' {
+                    tail.escaped = true;
+                } else if byte == b'"' {
+                    tail.in_string = false;
+                }
+                continue;
+            }
+            match byte {
+                b'"' => tail.in_string = true,
+                b'{' => tail.closers.push('}'),
+                b'[' => tail.closers.push(']'),
+                b'}' | b']' => {
+                    tail.mismatch = tail.closers.pop() != Some(char::from(byte));
+                    if tail.mismatch || tail.closers.is_empty() {
+                        tail.end = index + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        tail
+    }
+
+    fn unclosed(&self) -> Option<&'static str> {
+        if self.mismatch {
+            return None;
+        }
+        if self.in_string {
+            return Some("unclosed string at end of reply");
+        }
+        match self.closers.last() {
+            Some('}') => Some("unclosed object at end of reply"),
+            Some(']') => Some("unclosed array at end of reply"),
+            _ => None,
+        }
+    }
+
+    fn repair(&self, text: &str) -> Option<serde_json::Value> {
+        if self.escaped {
+            return None;
+        }
+        // Only append closers. Parsing the whole repaired value rejects
+        // missing fields, trailing commas and other syntax errors.
+        let mut repaired = text.to_owned();
+        if self.in_string {
+            repaired.push('"');
+        }
+        repaired.extend(self.closers.iter().rev());
+        serde_json::from_str(&repaired).ok()
+    }
+}
+
+fn candidate(value: &serde_json::Value) -> Option<(ReviewReply, bool)> {
     use serde_json::Value;
     let mut reply = ReviewReply::default();
-    let (items, rechecks) = if let Some((items, container)) = wrapped(value) {
+    let (items, rechecks, has_findings_array) = if let Some((items, container)) = wrapped(value) {
         (
             items,
             container.get("rechecks").or_else(|| value.get("rechecks")),
+            true,
         )
     } else if let Some(items) = value.as_array() {
-        (items.as_slice(), None)
+        (items.as_slice(), None, true)
+    } else if let Some(rechecks) = value.get("rechecks") {
+        (&[][..], Some(rechecks), false)
     } else {
+        if weak_finding(value) {
+            return None;
+        }
         reply.findings.push(parse_finding(value).ok()?);
-        return Some(reply);
+        return Some((reply, false));
     };
     if let Some(rechecks) = rechecks.and_then(Value::as_array) {
         reply.rechecks = rechecks
@@ -547,10 +735,15 @@ fn candidate(value: &serde_json::Value) -> Option<ReviewReply> {
             .take(32)
             .collect();
     }
+    let mut strong = !reply.rechecks.is_empty();
     for (index, item) in items.iter().enumerate() {
         match parse_finding(item) {
-            Ok(finding) if reply.findings.len() < 32 => reply.findings.push(finding),
-            Ok(_) => {}
+            Ok(finding) => {
+                strong |= !weak_finding(item);
+                if reply.findings.len() < 32 {
+                    reply.findings.push(finding);
+                }
+            }
             Err(reason) => {
                 reply.skipped += 1;
                 if reply.warnings.len() < 32 {
@@ -568,9 +761,10 @@ fn candidate(value: &serde_json::Value) -> Option<ReviewReply> {
             }
         }
     }
-    let empty = items.is_empty()
+    let empty = has_findings_array
+        && items.is_empty()
         && rechecks.is_none_or(|value| value.as_array().is_some_and(Vec::is_empty));
-    (empty || !reply.findings.is_empty() || !reply.rechecks.is_empty()).then_some(reply)
+    (empty || !reply.findings.is_empty() || !reply.rechecks.is_empty()).then_some((reply, !strong))
 }
 
 fn parse_finding(value: &serde_json::Value) -> Result<Finding, &'static str> {
@@ -594,7 +788,11 @@ fn parse_finding(value: &serde_json::Value) -> Result<Finding, &'static str> {
         .map(str::trim)
         .filter(|title| !title.is_empty())
         .ok_or("unreadable title field")?;
-    if !has_finding_fields(value) {
+    if !CORE_FIELDS
+        .iter()
+        .chain(["description", "details"].iter())
+        .any(|key| object.contains_key(*key))
+    {
         return Err("no severity, detail, evidence or fingerprint");
     }
     let mut evidence: Evidence =
@@ -602,9 +800,15 @@ fn parse_finding(value: &serde_json::Value) -> Result<Finding, &'static str> {
             .map_err(|_| "unreadable evidence field")?;
     let detail = match object
         .get("detail")
-        .or_else(|| object.get("description"))
-        .or_else(|| object.get("details"))
-    {
+        .filter(|value| !value.is_null())
+        .or_else(|| {
+            ["description", "details"]
+                .into_iter()
+                .filter_map(|name| object.get(name))
+                .find(|value| {
+                    !value.is_null() && !value.as_str().is_some_and(|text| text.trim().is_empty())
+                })
+        }) {
         None | Some(Value::Null) => String::new(),
         Some(Value::String(text)) => bounded_redaction(text, 1600),
         Some(other) => bounded_redaction(&other.to_string(), 1600),
@@ -766,7 +970,7 @@ mod tests {
         assert_only_real_finding(&format!(
             "```json\n[{FINDING}]\n```\n```python\nitems = []\nexample = {{\"title\":\"Python\",\"detail\":\"Ignored\"}}\n```"
         ));
-        assert!(parse("```python\nitems = []\n```").is_none());
+        assert!(parse("```python\nitems = []\n```").is_err());
     }
 
     #[test]
@@ -808,13 +1012,14 @@ mod tests {
     fn a_description_alone_is_valid_detail() {
         let reply = parse(r#"[{"title":"X","description":"Explanation"}]"#).unwrap();
         assert_eq!(reply.findings[0].detail, "Explanation");
-        let reply = parse(r#"{"title":"Y","details":"Other explanation"}"#).unwrap();
+        let reply =
+            parse(r#"[{"title":"Y","detail":null,"details":"Other explanation"}]"#).unwrap();
         assert_eq!(reply.findings[0].detail, "Other explanation");
     }
 
     #[test]
     fn no_json_is_a_review_error() {
-        assert!(parse("No JSON here.").is_none());
+        assert!(parse("No JSON here.").unwrap_err() == "No JSON in reviewer reply");
     }
 
     #[test]
@@ -829,12 +1034,67 @@ mod tests {
         let reply = parse(text).unwrap();
         assert!(reply.findings.is_empty());
         assert_eq!(reply.rechecks[0].id, "b");
-        assert!(parse(r#"{"findings":[],"rechecks":[{"id":"b","verdict":"pending"}]}"#).is_none());
+        assert!(parse(r#"{"findings":[],"rechecks":[{"id":"b","verdict":"pending"}]}"#).is_err());
         assert!(
             parse(r#"{"findings":[],"rechecks":[]}"#)
                 .unwrap()
                 .rechecks
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn closed_and_unterminated_json_fences_keep_the_answer() {
+        for input in [
+            format!(
+                "```json\n[{FINDING}]\n```\n{}",
+                r#"{"title":"Bare","severity":"high"}"#
+            ),
+            format!("```JSON title=x\r\n[{FINDING}]\r\n```\r\n"),
+            format!("````json\n```\n[{FINDING}]\n````"),
+            format!("```json\n[{FINDING}]"),
+        ] {
+            assert_only_real_finding(&input);
+        }
+        for language in ["json5", "jsonc", "python"] {
+            assert!(parse(&format!("```{language}\n[{FINDING}]\n```")).is_err());
+        }
+    }
+
+    #[test]
+    fn bare_json_survives_unmatched_quotes_in_prose() {
+        assert_only_real_finding(&format!(r#"The 5" case [{FINDING}]"#));
+        assert_only_real_finding(&format!(r#"The "unusual case [{FINDING}]"#));
+    }
+
+    #[test]
+    fn weak_schema_fragments_do_not_override_an_explicit_fenced_empty_answer() {
+        let schema = r#"{"title":"Finding","description":"A schema fragment"}"#;
+        assert!(parse(schema).is_err());
+        for reply in [
+            format!("{schema}\n```json\n[]\n```"),
+            format!("[{schema}]\n```json\n[]\n```"),
+            format!("```json\n`[]`\n```\n```json\n[{schema}]\n```"),
+        ] {
+            assert!(parse(&reply).unwrap().findings.is_empty());
+        }
+    }
+
+    #[test]
+    fn repairs_only_missing_closers() {
+        let truncated = r#"{"rechecks":[{"id":"x","verdict":"confirmed"}]"#;
+        let reply = parse(truncated).unwrap();
+        assert_eq!(reply.rechecks[0].id, "x");
+        assert!(reply.warnings[0].contains("unclosed object"));
+        let reply = parse("```json\n[{\"title\":\"Broken\",\"detail\":\"Text\n```").unwrap();
+        assert_eq!(reply.findings[0].detail, "Text");
+        assert!(reply.warnings[0].contains("unclosed string"));
+        let error = parse(r#"{"findings":[],"rechecks":[{"id":}]}"#).unwrap_err();
+        assert!(error.starts_with("Malformed JSON") && error.contains("expected value"));
+        assert!(
+            parse(r#"{"findings":[],"rechecks":"#)
+                .unwrap_err()
+                .contains("unclosed object")
         );
     }
 
@@ -948,9 +1208,6 @@ mod tests {
         assert!(derived("Same title").starts_with("title-"));
 
         // A finding still needs a title.
-        assert!(
-            parse(r#"[{"severity":"low","title":" ","fingerprint":"x"}]"#)
-                .is_none_or(|reply| reply.findings.is_empty())
-        );
+        assert!(parse(r#"[{"severity":"low","title":" ","fingerprint":"x"}]"#).is_err());
     }
 }
