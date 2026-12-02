@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, HashSet},
     fs::{self, File, OpenOptions, TryLockError},
-    io::{self, BufReader, Write},
+    io::{self, BufReader, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -72,7 +72,8 @@ pub struct Definition {
     pub settings: Settings,
     pub reviewer: ReviewerPlan,
     pub reviewer_timeout: Option<Duration>,
-    pub saved_session: Option<SavedSession>,
+    pub saved_session: Option<SavedReviewer>,
+    pub activated_at: Option<u64>,
     pub transcript: Option<Checkpoint>,
     #[serde(default, skip_serializing_if = "HashSet::is_empty")]
     pub attempted_rechecks: HashSet<Uuid>,
@@ -114,10 +115,91 @@ pub enum ReviewerStart {
     FreshAfterRestart,
 }
 
+#[derive(Debug, Deserialize, Serialize)]
+pub struct SavedReviewer {
+    native_id: String,
+    worker: Value,
+}
+
+impl SavedReviewer {
+    pub fn capture(saved: SavedSession) -> serde_json::Result<Self> {
+        Ok(Self {
+            native_id: saved.native_id,
+            worker: serde_json::to_value(saved.worker)?,
+        })
+    }
+
+    pub fn for_resume(&self) -> Option<SavedSession> {
+        let worker = serde_json::from_value(self.worker.clone()).ok()?;
+        Some(SavedSession::new(self.native_id.clone(), worker))
+    }
+
+    pub fn cwd(&self) -> Option<&Path> {
+        self.worker.get("cwd")?.as_str().map(Path::new)
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Checkpoint {
     pub position: u64,
     pub file: FileIdentity,
+    prefix_hash: Option<u64>,
+}
+
+impl Checkpoint {
+    pub fn read(file: &due_session::SessionFile, position: u64) -> io::Result<Self> {
+        const HASH_LIMIT: usize = 4096;
+        let start = position.saturating_sub(HASH_LIMIT as u64);
+        let (identity, bytes) = if file.compressed {
+            // Archived checkpoints are at the end of the decompressed stream.
+            let identity = FileIdentity::read(&file.path)?;
+            let (tail, tail_start) = due_session::transcript_tail(file, HASH_LIMIT)?;
+            let end = position
+                .checked_sub(tail_start)
+                .filter(|end| *end <= tail.len() as u64)
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "archive checkpoint is outside its tail",
+                    )
+                })?;
+            (
+                identity,
+                tail[start.saturating_sub(tail_start) as usize..end as usize].to_vec(),
+            )
+        } else {
+            let mut options = OpenOptions::new();
+            options.read(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.custom_flags(libc::O_NONBLOCK);
+            }
+            let mut source = options.open(&file.path)?;
+            let identity = FileIdentity::from_metadata(source.metadata()?)?;
+            source.seek(SeekFrom::Start(start))?;
+            let mut bytes = vec![0; (position - start) as usize];
+            source.read_exact(&mut bytes)?;
+            (identity, bytes)
+        };
+        // FNV-1a is stable across Rust and seguimi releases. This detects edits,
+        // and is not intended to authenticate transcript contents.
+        let prefix_hash = bytes.iter().fold(0xcbf29ce484222325_u64, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+        });
+        Ok(Self {
+            position,
+            file: identity,
+            prefix_hash: Some(prefix_hash),
+        })
+    }
+
+    pub fn same_prefix(&self, file: &due_session::SessionFile) -> io::Result<bool> {
+        match self.prefix_hash {
+            Some(saved) => Ok(Self::read(file, self.position)?.prefix_hash == Some(saved)),
+            None => Ok(true),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -130,7 +212,10 @@ pub struct FileIdentity {
 
 impl FileIdentity {
     pub fn read(path: &Path) -> io::Result<Self> {
-        let metadata = path.metadata()?;
+        Self::from_metadata(path.metadata()?)
+    }
+
+    fn from_metadata(metadata: fs::Metadata) -> io::Result<Self> {
         if !metadata.is_file() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -152,12 +237,15 @@ impl FileIdentity {
         })
     }
 
+    pub fn same_file(&self, saved: &Self) -> bool {
+        self.device == saved.device && self.inode == saved.inode
+    }
+
     pub fn continues(&self, saved: &Checkpoint, compressed: bool) -> bool {
         if compressed {
             return self == &saved.file;
         }
-        self.device == saved.file.device
-            && self.inode == saved.file.inode
+        self.same_file(&saved.file)
             && self.size >= saved.position
             && self.size >= saved.file.size
             && (self.size > saved.file.size && self.modified_at >= saved.file.modified_at
@@ -480,19 +568,6 @@ impl Store {
         Ok(lock(&path, false)?.map(Arc::new))
     }
 
-    pub fn is_leased(&self, id: Uuid) -> Result<bool> {
-        let file = match File::open(self.lease_path(id)) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(error.into()),
-        };
-        match file.try_lock_shared() {
-            Ok(()) => Ok(false),
-            Err(TryLockError::WouldBlock) => Ok(true),
-            Err(TryLockError::Error(error)) => Err(error.into()),
-        }
-    }
-
     pub fn lock_auto_follow(&self) -> Result<File> {
         fs::create_dir_all(self.followers())?;
         lock_briefly(&self.followers().join("auto-follow.lock"))
@@ -561,6 +636,23 @@ impl Store {
 
     pub fn get_readable(&self, id: Uuid) -> Option<Definition> {
         read_logged(&self.path(id))
+    }
+
+    pub fn last_active(&self, definition: &Definition) -> u64 {
+        definition
+            .activated_at
+            .into_iter()
+            .chain(definition.last_review.iter().map(|review| {
+                review
+                    .completed_at
+                    .unwrap_or_else(|| review.at.saturating_mul(1000))
+            }))
+            .max()
+            .or_else(|| {
+                let modified = self.path(definition.id).metadata().ok()?.modified().ok()?;
+                Some(modified.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64)
+            })
+            .unwrap_or_default()
     }
 
     pub fn ids(&self) -> Result<Vec<Uuid>> {
@@ -799,6 +891,7 @@ mod tests {
                 .0,
             reviewer_timeout: None,
             saved_session: None,
+            activated_at: None,
             transcript: None,
             attempted_rechecks: Default::default(),
             paused: false,

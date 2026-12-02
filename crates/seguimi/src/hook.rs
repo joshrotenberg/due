@@ -148,6 +148,7 @@ fn stop(store: &Store, key: &SessionKey) -> Result<Option<Value>> {
         for (&index, record) in &definition.findings {
             let severity = record.finding.severity;
             if record.status() == Status::New
+                && record.is_from_current_target(key)
                 && severity >= definition.settings.block_severity
                 && best.is_none_or(|(previous, _)| severity > previous)
             {
@@ -163,6 +164,7 @@ fn stop(store: &Store, key: &SessionKey) -> Result<Option<Value>> {
         }
         let Some(record) = definition.findings.get_mut(&id.index).filter(|record| {
             record.status() == Status::New
+                && record.is_from_current_target(key)
                 && record.finding.severity >= definition.settings.block_severity
         }) else {
             return Ok(None);
@@ -180,7 +182,7 @@ fn deliver(store: &Store, key: &SessionKey, event: &str) -> Result<Option<Value>
             MAX_CONTEXT_BYTES.saturating_sub(notes.len() + usize::from(!notes.is_empty()));
         let Some(note) = store.update(id, false, |definition| {
             Ok((definition.target.key == *key)
-                .then(|| note_for(definition, remaining))
+                .then(|| note_for(definition, key, remaining))
                 .flatten())
         })?
         else {
@@ -198,7 +200,7 @@ fn deliver(store: &Store, key: &SessionKey, event: &str) -> Result<Option<Value>
     }))
 }
 
-fn note_for(definition: &mut Definition, limit: usize) -> Option<String> {
+fn note_for(definition: &mut Definition, key: &SessionKey, limit: usize) -> Option<String> {
     let settings = &definition.settings;
     let follower = definition.id;
     match settings.delivery {
@@ -210,6 +212,7 @@ fn note_for(definition: &mut Definition, limit: usize) -> Option<String> {
                 .iter_mut()
                 .filter(|(_, record)| {
                     record.status() == Status::New
+                        && record.is_from_current_target(key)
                         && record.finding.severity >= settings.min_severity
                 })
                 .take(settings.notes_per_delivery)
@@ -237,6 +240,7 @@ fn note_for(definition: &mut Definition, limit: usize) -> Option<String> {
                 .filter(|(index, record)| {
                     unread.contains(index)
                         && record.status() == Status::New
+                        && record.is_from_current_target(key)
                         && !record.offered
                         && record.finding.severity >= settings.min_severity
                 })

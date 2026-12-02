@@ -83,8 +83,8 @@ Run the following commands from the directory you want the host to work in.
 
 | Tool | Arguments and behavior |
 | --- | --- |
-| `follow` | `{}` selects the current session. Pass `{"session":"SESSION_ID","provider":"codex"}` to select a session explicitly. A unique ID prefix also works. Pass `{"adopt":"FOLLOWER_ID"}` to reactivate an inactive follower under your registered session. Add `session` and optionally `provider` to retarget it. Pass per-follower settings as additional fields. |
-| `followers` | Lists targets, reviewer settings, last review provenance and finding counts. States are `idle`, `reviewing`, `paused`, `error` and `inactive`. Only live followers count toward the follower limit. Inactive entries show their `owner` for adoption. Restored and adopted entries include `restored: true` and `restored_at` in Unix milliseconds. |
+| `follow` | `{}` selects the current session. The result can suggest inactive followers in the same working directory. Pass `{"session":"SESSION_ID","provider":"codex"}` to select a session explicitly. A unique ID prefix also works. Pass `{"adopt":"FOLLOWER_ID"}` to reactivate an inactive follower under your registered session. Add `session` and optionally `provider` to retarget it. Pass per-follower settings as additional fields. |
+| `followers` | Lists targets, reviewer settings, last review provenance and finding counts. States are `idle`, `reviewing`, `paused`, `error` and `inactive`. Only live followers count toward the follower limit. Inactive entries show their `owner` and whether they are `leased_elsewhere`. Restored and adopted entries include `restored: true` and `restored_at` in Unix milliseconds. |
 | `updates` | `{"id":"FOLLOWER_ID","after":0,"limit":10}` pages through new and reopened findings. Omit `after` to start at the shared read cursor. Each entry has a resource URI and a `new` or `seen` marker relative to the cursor. A finding appears at most once per page. Pages that start at or before the shared cursor advance it when there is progress. |
 | `finding` | Pass the finding `id` and an `action` of `get`, `ack`, `dismiss`, `resolve`, `reopen` or `note`. Pass `text` for `note`. The tool returns the current finding document. |
 | `review_now` | Pass `id` to queue a review outside the automatic schedule. A paused follower or an exhausted hourly budget rejects the request. A first manual review can use the latest existing turn. A resolution qualifies as a change until its first recheck. |
@@ -169,10 +169,11 @@ capture_diff = true
 # correctness = "reviewer.json"
 ```
 
-- `restore` and `auto_follow` wait up to two seconds for a single nearest-host
-  registration. When the host has several active registrations, startup logs
-  the candidates. Use explicit session selection or adoption in that case.
-  Auto-follow skips a target already followed by this owner.
+- `restore` and `auto_follow` retry missing nearest-host registrations and
+  held follower leases with backoff for up to 30 seconds. Startup logs each
+  skip and its outcome. When the host has several active registrations,
+  startup logs the candidates. Use explicit session selection or adoption in
+  that case.
 - `reviewer` accepts `auto`, `claude` or `codex`. Auto uses the profile's
   provider if present and otherwise uses the other provider. `effort` accepts
   `low`, `medium` or `high`.
@@ -233,7 +234,8 @@ secret shapes. Review prompts can still contain private project content.
 
 ## Restart and adoption
 
-A new server restores followers owned by the same registered session.
+A new server restores the most recently active follower for each target
+owned by the same registered session. Older duplicates stay inactive.
 The original follower id, settings, findings, read cursor and pause state
 carry over. Each live follower holds an exclusive lease in the state
 directory, including during worker cleanup. Another server cannot restore,
@@ -243,17 +245,30 @@ worker cleanup.
 Followers owned by another session remain inactive in this server. If the
 lease is free, use `followers` to find the owner and `follow` with `adopt` to
 take over a follower. Pass the new `session` when continuing in another
-transcript. Earlier findings retain their original session. Set
-`restore = false` or `SEGUIMI_RESTORE=false` to leave saved followers
-inactive until adoption.
+transcript. The `auto` reviewer is resolved against the new target provider.
+A change of reviewer provider or working directory starts a fresh reviewer.
+Earlier findings retain their original session and stay out of the new
+session's hook notifications and Stop decisions.
 
-Seguimi saves the last reviewed byte and transcript identity. It catches up
-from that byte in the same file, within the 512 KiB tail limit. A replaced,
-truncated, rotated or retargeted transcript starts from the bounded tail.
-The next review records transcript recovery in `transcript_note`.
+Set `restore = false` or `SEGUIMI_RESTORE=false` to disable general restore.
+With `auto_follow = true`, the current target still gets its newest saved
+follower or a new one if no saved definition exists. A follower already live
+in this server is reused.
+
+Seguimi saves the last reviewed byte, transcript identity, and a hash of
+up to 4 KiB before the checkpoint. It catches up within the 512 KiB tail
+limit. A replaced, rewritten, truncated, rotated, or retargeted transcript
+starts from the bounded tail. An older definition without a checkpoint
+starts at the current end. The next review records transcript recovery in
+`transcript_note`. If the transcript disappears before checkpointing, the
+review uses activity already in memory.
 Compressed archives must be streamed to find their tail.
 
 The next review resumes the saved native conversation when available. A
-fresh reviewer after restart receives a compact list of existing findings.
+fresh reviewer after restart receives up to 50 of the newest open findings
+within 16 KiB, including acknowledged findings, and the number omitted.
+Incompatible saved worker options take the fresh path and leave the
+follower and findings readable. A failed review preserves the saved
+reviewer for the next attempt.
 Look in `last_review` for `reviewer_start` (`resumed`, `fresh_after_restart`,
 or `fresh` when first opened) and `resume_error` if native resume failed.

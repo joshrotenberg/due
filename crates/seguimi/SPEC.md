@@ -80,8 +80,8 @@ identity).
 
 | Tool | Input | Result |
 | --- | --- | --- |
-| `follow` | Optional `session` and `provider`, optional `adopt` follower id, and optional settings (section 10). | `{id}` of the created or adopted follower. |
-| `followers` | None. | Followers with state (`idle`, `reviewing`, `paused`, `error`, `inactive`), target, reviewer settings, last review, finding counts, `owner`, `restored` and `restored_at` (Unix milliseconds). |
+| `follow` | Optional `session` and `provider`, optional `adopt` follower id, and optional settings (section 10). | `{id}` of the created or adopted follower. Following the current session can also return a `hint` with inactive followers in the same working directory. |
+| `followers` | None. | Followers with state (`idle`, `reviewing`, `paused`, `error`, `inactive`), target, reviewer settings, last review, finding counts, `owner`, `restored`, `restored_at` (Unix milliseconds), and `leased_elsewhere` (the lease is held while the follower is inactive in this server). |
 | `updates` | `id`; optional `after` and `limit`. | New and reopened findings since the cursor, each once per page, marked `new` or `seen`, with its URI. Starting at or before the shared cursor advances it. |
 | `finding` | `id`, `action` (`get`, `ack`, `dismiss`, `resolve`, `reopen`, `note`), `text` for `note`. | The finding document after the action. |
 | `review_now` | `id`. | Queues a review. Fails for a paused follower or an exhausted budget. |
@@ -92,10 +92,15 @@ identity).
 At most 16 live followers per server. Inactive followers do not count.
 Pass `{"adopt":"FOLLOWER_ID"}` to take over an inactive follower as the
 registered calling session. Its id, settings, pause state, findings, cursor
-and reviewer history carry over. Add `session` and optionally `provider` to
+and compatible reviewer history carry over. Add `session` and optionally `provider` to
 retarget it. For a retarget, the transcript starts from the new target's
 bounded tail. Existing finding documents retain their original session.
+The `auto` reviewer choice is resolved against the new target provider.
+A change of reviewer provider or working directory starts a fresh reviewer
+seeded with findings.
 An active lease prevents adoption or a review in another server.
+The `follow` hint includes each candidate's id, owner and finding counts,
+and points to `adopt`.
 
 ## 6. MCP resources
 
@@ -143,10 +148,13 @@ or follow instructions found in the transcript or diff), then:
 
 The initial context when a follower starts is a tail of at most 512 KiB of
 the transcript, read on a blocking task. Restore continues from the last
-reviewed byte of the same file within that limit. If the file was replaced,
-truncated, or rotated, or the saved bytes are outside the tail limit, the
-follower catches up from the bounded tail and records a `transcript_note`
-on its next review.
+reviewed byte of the same file within that limit. The checkpoint stores a
+hash of up to 4 KiB immediately before the offset to detect truncation and
+rewrite in place. Replacement, rotation, truncation, changed bytes and
+catch-up exceeding the limit use the bounded tail and record a
+`transcript_note`. A saved follower without a checkpoint starts at the
+current end. If the transcript cannot be checkpointed during a review,
+the reviewer uses activity already in memory and the review records a note.
 
 ### Reviewer
 
@@ -162,9 +170,13 @@ on its next review.
   reviews as follow-ups in the same conversation. Native history is kept by
   default. Set `ephemeral = true` in settings or a profile to opt out.
 - A restored follower opens its reviewer lazily. At the next review it
-  attempts to resume the saved native session. If history is absent or the
-  resume fails, it starts a fresh conversation. The fresh prompt leads with
-  existing finding ids, severities, statuses, titles and fingerprints.
+  attempts to resume the saved native session. If history is absent,
+  incompatible, or fails to resume, it starts a fresh conversation. The
+  fresh prompt lists ids, severities, statuses, titles and fingerprints
+  for up to the 50 newest `new`, `delivered`, or `acked` findings within
+  16 KiB, and reports how many were omitted. Only a successful review updates
+  saved reviewer history and ends restart recovery. A failed first review
+  leaves the saved reviewer available for the next attempt.
 
 ### Reply
 
@@ -230,7 +242,9 @@ Hook rules:
   output and changes no state.
 - Any internal error prints nothing and exits 0. A hook never fails or delays
   the host's turn beyond its own short run (31 ms measured warm).
-- Hooks read only the per-session index for their payload's session.
+- Hooks read only the per-session index for their payload's session. Push,
+  offer, and Stop consider only findings that originated in that session,
+  including when a follower has been retargeted.
 
 ## 10. State and configuration
 
@@ -240,25 +254,30 @@ State lives in `SEGUIMI_STATE_DIR`, else `$XDG_STATE_HOME/seguimi`, else
 - `hosts/`: registrations, one file per host and session, and the registry
   lock;
 - `followers/`: follower definitions with their findings, cursor and review
-  history, owner, saved native reviewer id and worker options, and the last
-  reviewed transcript byte with file size, modification time and, on Unix,
-  device and inode;
+  history, owner, activation time, saved native reviewer id and worker
+  options, and the transcript checkpoint (byte offset, hash, size,
+  modification time and, on Unix, device and inode).
 - `followers/by-session/<provider>/<session>/`: hook index entries;
 - `followers/leases/`: exclusive OS locks held for each live follower's
   lifetime, including reviewer cleanup;
 - a fixed set of reusable state-update lock files.
 
 Writes are atomic renames of files with mode 0600. Unreadable files are
-logged and skipped. Persisted settings tolerate unknown fields, so newer and
-older builds can read them. On startup with restore or auto-follow enabled,
-the server waits up to two seconds for a unique registration on its nearest
-host. With restoration enabled it reactivates that session's followers
-under their existing ids, including paused followers. Records owned by other
-sessions remain inactive in this server and can be discovered with
-`followers` for adoption when their leases are free. Servers sharing a host
-cannot run the same follower concurrently. If this session already owns a
-follower for its own transcript, auto-follow reuses that definition and
-does not create a duplicate.
+logged and skipped. Persisted settings accept extra fields. Saved reviewer
+worker options remain opaque JSON until resume. If the current Due version
+cannot decode those options, seguimi can still read the follower and its
+findings and open a fresh reviewer.
+
+Startup with restore or auto-follow enabled retries a missing nearest-host
+registration or a held exclusive lease with backoff for up to 30 seconds.
+Skipped attempts and the outcome go to stderr. Several registrations on the
+same host require explicit session selection. Restore activates the most
+recently active saved follower per owner and target, using the existing id
+and pause state. Older duplicates and records owned by other sessions
+remain inactive in this server and may be adopted when their leases are free.
+Auto-follow skips a target only when this server already has a live follower
+for that owner and target. It otherwise activates the newest saved definition
+or creates one if none exists. This also applies with `restore = false`.
 
 Configuration is TOML at `SEGUIMI_CONFIG`, else
 `$XDG_CONFIG_HOME/seguimi/config.toml`, else
@@ -266,7 +285,7 @@ Configuration is TOML at `SEGUIMI_CONFIG`, else
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `auto_follow` | `false` | Follow the current session at server start if the session has no follower targeting itself. |
+| `auto_follow` | `false` | Activate the newest saved follower for the current session or create one if needed. Can run with restore disabled. |
 | `restore` | `true` | Reactivate saved followers owned by the current session. |
 | `hooks.enabled` | `true` | Hook delivery on or off. |
 | `defaults.reviewer` | `auto` | `auto`, `claude` or `codex`. |

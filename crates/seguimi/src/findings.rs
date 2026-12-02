@@ -211,6 +211,12 @@ impl Record {
         self.origin_session.get_or_insert_with(|| session.clone());
     }
 
+    pub fn is_from_current_target(&self, target: &SessionKey) -> bool {
+        self.origin_session
+            .as_ref()
+            .is_none_or(|origin| origin == target)
+    }
+
     pub fn document(&self, id: Id, session: &SessionKey) -> serde_json::Value {
         let finding = &self.finding;
         let session = self.origin_session.as_ref().unwrap_or(session);

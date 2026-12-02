@@ -2,7 +2,7 @@
 mod resources;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
@@ -12,7 +12,7 @@ use due_core::{Engine, Limits};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::time::{Instant, sleep};
+use tokio::time::{Instant, sleep_until, timeout_at};
 use tower_mcp::{
     CallToolResult, McpRouter, ProtocolSupport, StdioTransport, ToolBuilder,
     extract::{Json, State},
@@ -22,14 +22,14 @@ use uuid::Uuid;
 
 use crate::{
     Result,
-    config::{self, Config, Patch, Settings},
+    config::{self, Config, Patch, Reviewer, Settings},
     findings::{Id, Status, bounded_redaction},
     follower::{Control, HISTORY_LIMIT, History, Live},
     process,
     state::{Definition, Lease, Owner, Registration, SessionKey, Store, Target},
 };
 
-const REGISTRATION_WAIT: Duration = Duration::from_secs(2);
+const STARTUP_WAIT: Duration = Duration::from_secs(30);
 const MAX_FOLLOWERS: usize = 16;
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
 
@@ -196,11 +196,43 @@ impl App {
         let target = Self::target(&registrations, input.session.as_deref(), provider).await?;
         let owner = self.owner_for(&registrations, &target);
         let settings = self.config.defaults.clone().patched(input.patch)?;
+        let hint = if input.session.is_none() {
+            self.adoption_hint(&target)?
+        } else {
+            None
+        };
         let id = self
             .start(owner, target, settings, false)
             .await?
             .expect("explicit follow creates a follower");
-        Ok(json!({"id": id}))
+        let mut result = json!({"id": id});
+        if let Some(hint) = hint {
+            result["hint"] = hint;
+        }
+        Ok(result)
+    }
+
+    fn adoption_hint(&self, target: &Target) -> Result<Option<Value>> {
+        let Some(cwd) = &target.cwd else {
+            return Ok(None);
+        };
+        let mut candidates = Vec::new();
+        for id in self.store.ids()? {
+            if let Some(definition) = self.store.get_readable(id)
+                && definition.target.cwd.as_ref() == Some(cwd)
+                && self.store.try_lease(id)?.is_some()
+            {
+                candidates.push(json!({
+                    "id": id,
+                    "owner": definition.owner,
+                    "findings": finding_counts(&definition),
+                }));
+            }
+        }
+        Ok((!candidates.is_empty()).then(|| json!({
+            "message": "Inactive followers share this working directory. Use follow with adopt to take one over.",
+            "followers": candidates,
+        })))
     }
 
     async fn target(
@@ -245,7 +277,7 @@ impl App {
         }
     }
 
-    fn has_target(&self, owner: Option<&Owner>, target: &SessionKey) -> Result<bool> {
+    fn has_saved_target(&self, owner: Option<&Owner>, target: &SessionKey) -> Result<bool> {
         Ok(self.store.ids()?.into_iter().any(|id| {
             self.store
                 .get_readable(id)
@@ -265,7 +297,7 @@ impl App {
         let history = tokio::task::spawn_blocking(move || History::open(file)).await??;
         let _startup_lock = if automatic {
             let lock = self.store.lock_auto_follow()?;
-            if self.has_target(owner.as_ref(), &target.key)? {
+            if self.has_saved_target(owner.as_ref(), &target.key)? {
                 return Ok(None);
             }
             Some(lock)
@@ -283,6 +315,7 @@ impl App {
             reviewer: control.reviewer.clone(),
             reviewer_timeout: Some(control.timeout),
             saved_session: None,
+            activated_at: Some(crate::state::now_ms()),
             transcript: None,
             attempted_rechecks: Default::default(),
             paused: false,
@@ -346,7 +379,7 @@ impl App {
             return Err("Adopting requires a registered owner session.".into());
         };
         let control = self.patch_control(&definition, &target, patch)?;
-        self.activate_saved(&definition, lease, owner, target, control)
+        self.activate_saved(&definition, lease, owner, target, control, false)
             .await?;
         Ok(json!({"id": id}))
     }
@@ -358,6 +391,7 @@ impl App {
         owner: Owner,
         target: Target,
         control: Control,
+        automatic: bool,
     ) -> Result<()> {
         let retargeted = definition.target.key != target.key;
         let checkpoint = if retargeted {
@@ -365,15 +399,20 @@ impl App {
         } else {
             definition.transcript.clone()
         };
+        let prior_path = definition.target.transcript_path.clone();
         let (target, history) = tokio::task::spawn_blocking(move || {
             let mut target = target;
             let file = recovery_file(&target);
             target.transcript_path.clone_from(&file.path);
-            let history = History::restore(file, checkpoint, retargeted)?;
+            let rotated = prior_path != file.path;
+            let history = History::restore(file, checkpoint, retargeted, rotated)?;
             Ok::<_, crate::Error>((target, history))
         })
         .await??;
         let mut live = self.live.lock().unwrap();
+        if automatic && self.has_live_target(&live, &owner, &target.key) {
+            return Ok(());
+        }
         live.admit()?;
         let id = definition.id;
         let restored_at = crate::state::now_ms();
@@ -389,12 +428,16 @@ impl App {
             }
             stored.target = target;
             stored.settings = control.settings.clone();
-            if stored.reviewer != control.reviewer {
+            if stored.reviewer != control.reviewer
+                || stored
+                    .saved_session
+                    .as_ref()
+                    .and_then(|saved| saved.cwd())
+                    .is_some_and(|cwd| cwd != control.worker.cwd)
+            {
                 stored.saved_session = None;
-            } else if retargeted && let Some(saved) = &mut stored.saved_session {
-                // A deliberately selected target can have a different workspace.
-                saved.worker.cwd.clone_from(&control.worker.cwd);
             }
+            stored.activated_at = Some(restored_at);
             stored.reviewer = control.reviewer.clone();
             stored.reviewer_timeout = Some(control.timeout);
             stored.error = None;
@@ -451,7 +494,10 @@ impl App {
     ) -> Result<Control> {
         let changes_reviewer = patch.changes_reviewer();
         let settings = definition.settings.clone().patched(patch)?;
-        if changes_reviewer {
+        if changes_reviewer
+            || matches!(settings.reviewer, Reviewer::Auto)
+                && definition.target.key.provider != target.key.provider
+        {
             self.control(target, settings, definition.paused)
         } else {
             self.saved_control(definition, target, settings)
@@ -488,7 +534,7 @@ impl App {
             };
             let worker = live.followers.get(&id);
             let local = worker.is_some_and(Live::active);
-            let leased_elsewhere = !local && self.store.is_leased(id)?;
+            let leased_elsewhere = !local && self.store.try_lease(id)?.is_none();
             let owned = self.owns(current.as_ref(), &definition);
             if !owned && leased_elsewhere {
                 continue;
@@ -712,53 +758,133 @@ impl App {
         Ok(json!({"id": id, "removed": true}))
     }
 
-    async fn startup(&self) -> Result<()> {
-        let deadline = Instant::now() + REGISTRATION_WAIT;
-        let target = loop {
-            let registrations = self.registrations()?;
-            if let Some(target) = Self::current(&registrations)? {
-                break target.clone();
-            }
-            if Instant::now() >= deadline {
-                return Err(missing_registration());
-            }
-            sleep(Duration::from_millis(50)).await;
-        };
-        let owner = Owner::Session(target.key.clone());
-        if self.config.restore {
-            for id in self.store.ids()? {
-                if !self
-                    .store
-                    .get_readable(id)
-                    .is_some_and(|item| item.owner.as_ref() == Some(&owner))
-                {
-                    continue;
-                }
-                if let Err(error) = self.restore_one(id, &owner, &target).await {
-                    eprintln!(
-                        "seguimi restore {id}: {}",
-                        bounded_redaction(&error.to_string(), 1024)
-                    );
-                }
-            }
-        }
-        if self.config.auto_follow && !self.has_target(Some(&owner), &target.key)? {
-            self.start(Some(owner), target, self.config.defaults.clone(), true)
-                .await?;
-        }
-        Ok(())
+    fn has_live_target(&self, live: &LiveFollowers, owner: &Owner, target: &SessionKey) -> bool {
+        live.followers.iter().any(|(&id, follower)| {
+            follower.active()
+                && self.store.get_readable(id).is_some_and(|definition| {
+                    definition.owner.as_ref() == Some(owner) && definition.target.key == *target
+                })
+        })
     }
 
-    async fn restore_one(&self, id: Uuid, owner: &Owner, current: &Target) -> Result<()> {
+    async fn startup(&self) -> Result<()> {
+        let deadline = Instant::now() + STARTUP_WAIT;
+        let mut delay = Duration::from_millis(50);
+        let mut logged_duplicates = HashSet::new();
+        loop {
+            let registrations = self.registrations()?;
+            let pending = match Self::current(&registrations)? {
+                Some(target) => {
+                    if timeout_at(deadline, self.startup_pass(target, &mut logged_duplicates))
+                        .await
+                        .map_err(|_| "Timed out after 30 seconds settling pending followers.")??
+                    {
+                        eprintln!("seguimi startup: restore and auto-follow complete");
+                        return Ok(());
+                    }
+                    "waiting for pending followers"
+                }
+                None => "waiting for the nearest host's session registration",
+            };
+            if Instant::now() >= deadline {
+                return Err(format!("Timed out after 30 seconds {pending}.").into());
+            }
+            eprintln!("seguimi startup: {pending}; retrying");
+            sleep_until((Instant::now() + delay).min(deadline)).await;
+            delay = (delay * 2).min(Duration::from_secs(1));
+        }
+    }
+
+    async fn startup_pass(
+        &self,
+        current: &Target,
+        logged_duplicates: &mut HashSet<Uuid>,
+    ) -> Result<bool> {
+        let owner = Owner::Session(current.key.clone());
+        let mut saved: Vec<_> = self
+            .store
+            .ids()?
+            .into_iter()
+            .filter_map(|id| self.store.get_readable(id))
+            .filter(|item| {
+                item.owner.as_ref() == Some(&owner)
+                    && (self.config.restore
+                        || self.config.auto_follow && item.target.key == current.key)
+            })
+            .map(|item| (self.store.last_active(&item), item))
+            .collect();
+        saved.sort_unstable_by_key(|(at, item)| std::cmp::Reverse((*at, item.id)));
+
+        let mut settled = true;
+        let mut targets = HashSet::new();
+        for (_, definition) in saved {
+            let id = definition.id;
+            let key = &definition.target.key;
+            if !targets.insert((key.provider.as_str(), key.id.clone())) {
+                if logged_duplicates.insert(id) {
+                    eprintln!("seguimi startup: left older duplicate {id} inactive");
+                }
+                continue;
+            }
+            if self.has_live_target(&self.live.lock().unwrap(), &owner, key) {
+                continue;
+            }
+            match self.restore_one(id, &owner, current, key).await {
+                Ok(true) => eprintln!("seguimi startup: restored follower {id}"),
+                Ok(false) => {
+                    eprintln!(
+                        "seguimi startup: skipped follower {id}: lease held or definition changed"
+                    );
+                    settled = false;
+                }
+                Err(error) => {
+                    eprintln!(
+                        "seguimi startup: skipped follower {id}: {}",
+                        bounded_redaction(&error.to_string(), 1024)
+                    );
+                    settled = false;
+                }
+            }
+        }
+        if self.config.auto_follow
+            && !targets.contains(&(current.key.provider.as_str(), current.key.id.clone()))
+            && !self.has_live_target(&self.live.lock().unwrap(), &owner, &current.key)
+        {
+            match self
+                .start(
+                    Some(owner),
+                    current.clone(),
+                    self.config.defaults.clone(),
+                    true,
+                )
+                .await?
+            {
+                Some(id) => eprintln!("seguimi startup: started auto-follow follower {id}"),
+                None => {
+                    eprintln!("seguimi startup: a saved auto-follow definition appeared; retrying");
+                    settled = false;
+                }
+            }
+        }
+        Ok(settled)
+    }
+
+    async fn restore_one(
+        &self,
+        id: Uuid,
+        owner: &Owner,
+        current: &Target,
+        key: &SessionKey,
+    ) -> Result<bool> {
         let Some(lease) = self.store.try_lease(id)? else {
-            return Ok(());
+            return Ok(false);
         };
         let Some(definition) = self
             .store
             .get_readable(id)
-            .filter(|item| item.owner.as_ref() == Some(owner))
+            .filter(|item| item.owner.as_ref() == Some(owner) && item.target.key == *key)
         else {
-            return Ok(());
+            return Ok(false);
         };
         let target = if definition.target.key == current.key {
             current.clone()
@@ -766,8 +892,9 @@ impl App {
             definition.target.clone()
         };
         let control = self.saved_control(&definition, &target, definition.settings.clone())?;
-        self.activate_saved(&definition, lease, owner.clone(), target, control)
-            .await
+        self.activate_saved(&definition, lease, owner.clone(), target, control, true)
+            .await?;
+        Ok(true)
     }
 
     async fn shutdown(&self) -> Result<()> {
@@ -811,7 +938,6 @@ fn follower_document(definition: &Definition, worker: Option<&Live>) -> Value {
     } else {
         "idle"
     };
-    let findings = &definition.findings;
     json!({
         "id": definition.id,
         "paused": definition.paused,
@@ -825,11 +951,15 @@ fn follower_document(definition: &Definition, worker: Option<&Live>) -> Value {
         "last_review": definition.last_review,
         "reviewer": definition.reviewer,
         "settings": definition.settings,
-        "findings": {
-            "total": findings.len(),
-            "new": definition.unread_count(),
-            "open": findings.values().filter(|record| record.open()).count(),
-        }
+        "findings": finding_counts(definition),
+    })
+}
+
+fn finding_counts(definition: &Definition) -> Value {
+    json!({
+        "total": definition.findings.len(),
+        "new": definition.unread_count(),
+        "open": definition.findings.values().filter(|record| record.open()).count(),
     })
 }
 
