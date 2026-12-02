@@ -299,6 +299,8 @@ pub struct FollowerDetail {
 
 #[derive(Serialize, JsonSchema)]
 pub struct FollowersPage<'a> {
+    /// Server version and build, as `seguimi --version` prints it.
+    pub version: &'static str,
     /// Followers in scope for the requesting server.
     pub followers: Vec<FollowerDocument<'a>>,
     /// Server build, present in the detailed view.

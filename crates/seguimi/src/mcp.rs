@@ -654,7 +654,8 @@ impl App {
                 followers.push(self.describe_follower(&definition, worker, input.detail)?);
             }
         }
-        let mut output = json!({"followers": followers});
+        // Always present and short, so a caller can tell which build answered.
+        let mut output = json!({"version": build_label(), "followers": followers});
         if input.detail {
             output["build"] = build_info();
         }
@@ -1302,7 +1303,17 @@ fn build_commit() -> &'static str {
 }
 
 fn build_info() -> Value {
-    json!({"version": VERSION, "commit": build_commit()})
+    json!({"version": VERSION, "commit": build_commit(), "tree": env!("SEGUIMI_BUILD_TREE")})
+}
+
+/// The same text `seguimi --version` prints after the name.
+fn build_label() -> &'static str {
+    concat!(
+        env!("CARGO_PKG_VERSION"),
+        " (",
+        env!("SEGUIMI_BUILD_LABEL"),
+        ")"
+    )
 }
 
 fn server_router() -> McpRouter {

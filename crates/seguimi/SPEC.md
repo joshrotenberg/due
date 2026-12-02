@@ -285,10 +285,16 @@ The follower document and `followers` report the same per-status counts.
 slot has an expiry. Budget usage is local to the running follower and
 starts at zero on activation. A zero limit disables admission.
 
-The follower resource and detailed `followers` expose `build.version` and `build.commit`. Initialize reports the
-commit in `serverInfo.version` build metadata and in the description.
-A build can take its commit from `SEGUIMI_BUILD_COMMIT` or `GITHUB_SHA`.
-Without a supplied hash it reports `unknown`.
+Every build records its source revision. `seguimi --version` prints the
+version, the first 12 characters of the commit and whether the working tree
+was `clean` or `dirty`, for example `seguimi 0.1.0 (81243eda3c9b, clean)`.
+Every `followers` result carries the same text in `version`, so a session can
+tell which build answered. The follower resource and detailed `followers`
+also expose `build.version`, `build.commit` and `build.tree`, and initialize
+reports the commit in `serverInfo.version` and in the description. The build
+script reads the revision from Git. `SEGUIMI_BUILD_COMMIT` or `GITHUB_SHA`
+supplies it for a build without Git metadata; with neither, the build reports
+`unknown`.
 
 ## 7. Review workflow
 

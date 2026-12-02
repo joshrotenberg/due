@@ -128,10 +128,14 @@ read cursor. The `budget` object shows the hourly `limit`, reviews `used` and
 `next_available_at` in Unix milliseconds. A refused review reports when one
 becomes available.
 
-The detailed follower view and its resource also report a build version and commit. MCP initialization includes
-the commit in the server version metadata and description. To stamp a
-local build, supply `SEGUIMI_BUILD_COMMIT` when running Cargo. CI can use
-`GITHUB_SHA`. An unstamped build reports `unknown`.
+`seguimi --version` prints the version, the commit and whether the tree was
+clean, for example `seguimi 0.1.0 (81243eda3c9b, clean)`. Every `followers`
+result carries the same text in `version`. The detailed follower view and its
+resource also report `build.version`, `build.commit` and `build.tree`, and MCP
+initialization includes the commit in the server version and description.
+The build script reads the revision from Git. For a build without Git
+metadata, supply `SEGUIMI_BUILD_COMMIT` or `GITHUB_SHA`; otherwise it reports
+`unknown`.
 
 | Resource URI | JSON document |
 | --- | --- |
