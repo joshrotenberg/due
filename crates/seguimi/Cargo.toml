@@ -1,0 +1,24 @@
+[package]
+name = "seguimi"
+version = "0.1.0"
+description = "Resident session reviews for Claude Code and Codex"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+clap = { workspace = true, features = ["derive"] }
+due-core = { workspace = true, features = ["resident"] }
+due-session.workspace = true
+schemars.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "signal", "sync", "time"] }
+toml.workspace = true
+tower-mcp = { workspace = true, features = ["stateless"] }
+uuid = { workspace = true, features = ["serde", "v4"] }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

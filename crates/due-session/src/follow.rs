@@ -182,7 +182,7 @@ impl Follow {
 
     /// As [`Follow::open`], with the events of what the file held already.
     /// What the follower gives afterwards carries straight on from them.
-    pub(crate) fn open_with(
+    pub fn open_with(
         file: &SessionFile,
         from: Option<u64>,
         quiet_after: Duration,

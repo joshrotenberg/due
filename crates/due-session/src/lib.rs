@@ -36,7 +36,10 @@ mod wait;
 
 pub use events::record_timestamp_ns;
 pub use events::{Counts, Event};
-pub use files::{NoSession, Roots, SessionFile, all, codex, find, find_active, find_new_codex_tui};
+pub use files::{
+    NoSession, Roots, SessionFile, all, codex, find, find_active, find_by_provider,
+    find_new_codex_tui,
+};
 pub use follow::{Follow, Item, replay};
 pub use holder::{
     Host, Live, Machine, Pilot, at_prompt, claude_live, codex_live, composer_line, pilots,
@@ -47,8 +50,8 @@ pub use last::{
 pub use provider::{Provider, UnknownProvider};
 pub use query_error::SessionError;
 pub use status::{
-    Driver, Holders, LIST_FIELDS, Origin, Query, Refusal, State, Status, Unread, sessions,
-    status_of, status_of_checked,
+    Driver, Holders, LIST_FIELDS, Origin, Query, Refusal, State, Status, Unread, session_cwd,
+    sessions, status_of, status_of_checked,
 };
 pub use turn::{End, Turn, end_of, turn_at_end};
 pub use wait::{Wait, Waited};

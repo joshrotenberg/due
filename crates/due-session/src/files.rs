@@ -119,6 +119,29 @@ fn codex_id(stem: &str) -> Option<&str> {
 }
 
 impl SessionFile {
+    /// Use the identity supplied by a host alongside its transcript path.
+    pub fn with_identity(
+        provider: Provider,
+        id: impl Into<String>,
+        path: impl Into<PathBuf>,
+    ) -> Self {
+        let path = path.into();
+        let compressed = provider == Provider::Codex
+            && path.extension().is_some_and(|extension| extension == "zst");
+        let archived = provider == Provider::Codex
+            && path
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|directory| directory == "archived_sessions");
+        Self {
+            provider,
+            id: id.into(),
+            path,
+            compressed,
+            archived,
+        }
+    }
+
     /// Reads the provider and the id from a path. `None` when the name is
     /// not that of a session file.
     pub fn from_path(path: impl Into<PathBuf>) -> Option<Self> {
@@ -139,18 +162,7 @@ impl SessionFile {
         if id.is_empty() {
             return None;
         }
-        let archived = provider == Provider::Codex
-            && path
-                .parent()
-                .and_then(Path::file_name)
-                .is_some_and(|directory| directory == "archived_sessions");
-        Some(SessionFile {
-            provider,
-            id: id.to_owned(),
-            path,
-            compressed,
-            archived,
-        })
+        Some(Self::with_identity(provider, id.to_owned(), path))
     }
 
     /// The time in a Codex file name, when the file was started. `None`
@@ -359,6 +371,20 @@ impl std::error::Error for NoSession {}
 /// Returns an error if the ID identifies no session or more than one session.
 pub fn find(roots: &Roots, id: &str) -> Result<SessionFile, NoSession> {
     find_in(all(roots), id)
+}
+
+/// Resolve an id or unique prefix within one provider, including archived files.
+pub fn find_by_provider(
+    roots: &Roots,
+    provider: Provider,
+    id: &str,
+) -> Result<SessionFile, NoSession> {
+    find_in(
+        all(roots)
+            .into_iter()
+            .filter(|file| file.provider == provider),
+        id,
+    )
 }
 
 /// Resolve an id or unique prefix among one provider's plain, active files.

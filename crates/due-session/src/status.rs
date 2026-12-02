@@ -557,6 +557,14 @@ fn finish(
     }
 }
 
+/// The working directory recorded by the provider, without probing for holders.
+pub fn session_cwd(file: &SessionFile) -> io::Result<Option<String>> {
+    match file.provider {
+        Provider::Codex => Ok(marks(file)?.cwd),
+        Provider::Claude => Ok(end_of(file)?.cwd),
+    }
+}
+
 /// The status of one session file.
 pub fn status_of(file: &SessionFile, holders: &Holders, now: SystemTime) -> io::Result<Status> {
     let read = read_file(file.clone(), None)?;
