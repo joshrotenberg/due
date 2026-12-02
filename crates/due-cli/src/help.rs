@@ -121,7 +121,8 @@ LEARN MORE:
   due skills show overview # Choose a workflow and get started
   due skills show use-cases # Decide whether Due fits and pick a pattern
   due skills show run # Prepare and verify one-shot assignments
-  due skills show profiles # Reuse JSON defaults and supply assignments
+  due skills show configure # Define profiles, access and plugin options
+  due skills show requests # Reuse JSON defaults and supply assignments
   due skills show contracts # Interpret results and structured answers
   due skills show observe # Monitor and summarize progress
 "#,
@@ -332,7 +333,7 @@ PROFILES AND RESUME:
   it. --request - reads JSON from stdin and conflicts with --stdin.
   --profile NAME loads NAME.json and conflicts with --request. Use
   --profile=NAME when the name starts with a hyphen.
-  See `due skills show profiles` for examples and resident-session differences.
+  See `due skills show requests` for examples and resident-session differences.
 
 ACCESS:
   --access read permits file reads and commands. --access edit also permits
@@ -473,7 +474,8 @@ OUTPUT AND EXIT CODES:
 
 LEARN MORE:
   due skills show run # Assignment scope, execution and verification
-  due skills show profiles # Configuration, precedence and paths
+  due skills show requests # Configuration, precedence and paths
+  due skills show configure # Build a profile set and check it
   due skills show contracts # Result fields, schemas and typed failures
   due skills show observe # Progress, trace delivery and cancellation"#;
 
@@ -550,7 +552,7 @@ OUTPUT AND EXIT CODES:
 
 LEARN MORE:
   due skills show rpc # Wire contract, parameters and permission shapes
-  due skills show profiles # Reuse JSON worker configuration
+  due skills show requests # Reuse JSON worker configuration
   due schema result # Normalized turn result fields"#;
 
 pub const SKILLS: &str = r#"GETTING STARTED:
@@ -561,13 +563,14 @@ EXAMPLES:
     due skills # List installed guides (same as list)
     due skills list --output json # Discover names and descriptions as JSON
     due skills show overview # Choose a workflow and find examples
-    due skills show profiles # Configure reusable JSON worker defaults
+    due skills show configure # Define profiles, access and plugin options
     due skills show contracts --output json
 
 GUIDES:
   delegate    One assignment, the CLI run guide and resident worker tools
   sessions    Local session history and live turns
   setup       Plugin installation and client setup
+  configure   Request profiles, access, environment and plugin options
   work-loop   Suggested workflow for larger orders
   Other skills and references depend on build features. Use list --all for
   reference paths. Legacy names such as run, profiles and session still work.
@@ -619,9 +622,9 @@ pub const PLUGIN: &str = r#"EXAMPLES:
     due plugin uninstall # Remove the plugin and its package
 
 SCOPE:
-  The plugin bundles the delegate, sessions, setup and work-loop skills, plus
-  recall and pilot in builds with those features. The commands manage a local
-  package and its registration through each selected host CLI.
+  The plugin bundles the delegate, sessions, setup, configure and work-loop
+  skills, plus recall and pilot in builds with those features. The commands
+  manage a local package and its registration through each selected host CLI.
   They do not install or remove Due or provider binaries, manage credentials,
   or start a model turn. --host both|claude|codex selects hosts and defaults
   to both. --install-dir, --claude-bin and --codex-bin apply to every
@@ -651,7 +654,8 @@ pub const PLUGIN_INSTALL: &str = r#"EXAMPLES:
 
 WHAT SETUP DOES:
   The binary embeds the manifests and the skills enabled in this build:
-  delegate, sessions, setup and work-loop, plus recall and pilot where built.
+  delegate, sessions, setup, configure and work-loop, plus recall and pilot
+  where built.
   Apply refreshes the managed package and registers it through each selected
   host CLI. Existing matching marketplace registrations are retained.
   Keep the package directory in place and due on the host's PATH. The caller
@@ -850,7 +854,7 @@ OUTPUT AND EXIT CODES:
   argument error.
 
 LEARN MORE:
-  due skills show profiles
+  due skills show requests
   due skills show contracts
   due skills show observe"#;
 

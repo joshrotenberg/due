@@ -1,25 +1,42 @@
 ---
-description: Read when reusing provider settings or checking which permissions a profile grants.
+description: Read when writing a request file or named profile, checking precedence, or checking which permissions a profile grants.
 ---
 
-# Write and reuse JSON profiles
+# Write and reuse request files and profiles
 
-A profile is a version-1 JSON file you own. Use it in a one-shot run or a raw
-RPC resident session:
+A request file is a version-1 JSON file you own. A named profile is the same
+file saved as `NAME.json` in the profile directory. Use either in a one-shot
+run or a raw RPC resident session:
 
 - `due run --profile NAME` loads `NAME.json` from the selected profile directory.
 - `due run --request FILE` takes an explicit path.
 - `session.open` takes `"request": "FILE"` in a raw `due rpc` client.
 
-For named profiles, Due checks `DUE_PROFILES_DIR`, then
-`$XDG_CONFIG_HOME/due/profiles`, then `$HOME/.config/due/profiles`, and uses
-the first configured location. The selected base variable must be absolute.
-Set `DUE_PROFILES_DIR` if none is set. Names use 1 to 64 ASCII letters,
-digits, underscores or hyphens. Use `--profile=NAME` for a leading hyphen.
-Due follows symlinks and requires regular files. Use `due run --list-profiles`
-to see the selected directory and its names. Listing accepts only `--output`.
-`--profile` and `--request` conflict.
-Relative `cwd` and `schema` paths resolve from the caller's working directory.
+## Named profiles
+
+Due checks `DUE_PROFILES_DIR`, then `$XDG_CONFIG_HOME/due/profiles`, then
+`$HOME/.config/due/profiles`, and uses the first configured location, even
+if the directory does not exist. The selected base variable must be
+absolute; a relative or empty value fails with `invalid_input`. Set
+`DUE_PROFILES_DIR` if none is set. Due has no other configuration store.
+
+Names use 1 to 64 ASCII letters, digits, underscores or hyphens, without the
+`.json` extension. Use `--profile=NAME` for a leading hyphen. Due follows
+symlinks and requires regular files. `--profile` and `--request` conflict and
+share the same schema, merge rules and validation. A missing profile exits 2
+and reports the attempted filename and up to 20 available names.
+
+```sh
+due run --list-profiles
+due run --list-profiles --output json
+```
+
+The listing prints the selected directory, then sorted names one per line.
+JSON output is `{"dir": "...", "profiles": [...]}`. A missing or empty
+directory gives an empty list. Listing accepts only `--output` and starts no
+provider. A selected profile appears as `invocation.profile` in the JSON
+dry-run plan, `profile: NAME` in the text plan, and `profile` on the
+`run_started` trace record.
 
 Omit permission options to use the provider's ordinary user, project and
 managed settings for the worker. Profiles do not copy the calling session's
@@ -73,10 +90,19 @@ file, then the default. Omission inherits; nothing is merged key by key inside
 | `due run` | CLI flags (`--provider`, `--model`, `--effort`, `--access`, `--cwd`, `--timeout`, `--schema`, `--resume`, `--prompt`/`--stdin`) | Remove the field or use null where accepted; `--no-ephemeral` overrides `ephemeral: true`; `--clear-native-args` empties the list |
 | `due rpc` | Named parameters of `session.open` | Pass `null` for `model`, `effort`, `cwd`, `timeout`, `resume`; `"ephemeral": false`; `"native_args": []` |
 
-Due prepends `instructions` to the final prompt, with a blank line between
-them. The combined input must fit in 1 MiB. With `--editor`, only the request
-`prompt` is shown initially, and the instructions are added after editing.
-Use `--no-instructions` to skip them for one run.
+## Standing instructions
+
+`instructions` holds guidance shared by every task run with the profile.
+Due prepends it to the final prompt, with a blank line between them. The
+combined input must fit in 1 MiB. With `--editor`, only the request `prompt`
+is shown initially, and the instructions are added after editing. Use
+`--no-instructions` to skip them for one run. The JSON dry-run plan and the
+`prompt_ready` trace record report `instructions_bytes` when instructions
+apply, and `stdin_bytes` or `prompt_bytes` count the complete input. Due does
+not copy the text into results or traces, but provider output can quote it.
+RPC session profiles reject the field.
+
+## Other overrides
 
 Set `resume_check` with or without a `resume` ID in the profile.
 `--resume-check` and `--no-resume-check` both override it and require a resume
@@ -167,6 +193,23 @@ For a one-shot review, save the following profile as `review.json`.
 Use `due run --request review.json --access edit -p 'Fix the parser.'` to allow
 working-directory edits. To clear the policy, remove `access` from the file.
 The command line can switch between the two modes.
+
+Saved as `review.json` in the profile directory, an illustrative profile
+with standing instructions and a deadline:
+
+```json
+{
+  "schema_version": 1,
+  "provider": "codex",
+  "effort": "medium",
+  "access": "read",
+  "timeout": "20m",
+  "instructions": "Do not change files. Report each finding with its file and line."
+}
+```
+
+`due run --profile review --stdin --dry-run --output json < task.txt` shows
+the merge, with `invocation.profile` and `instructions_bytes` in the plan.
 
 Codex workspace profile with no extra writable roots, no network and no default
 temporary grants. It uses keys accepted by both `due run` and `due rpc`:
@@ -261,9 +304,10 @@ before a one-shot run; there is no dry run for `session.open`.
 
 1. Start from `{"schema_version":1,"provider":"..."}` and add only what you need.
 2. If the assignment needs explicit permission settings, use `native_args`.
-3. Preview a `due run` merge with `--dry-run --output json`.
+3. Compare the file with `due schema request`, then preview a `due run` merge
+   with `--dry-run --output json`.
 4. Check required restrictions with a harmless probe on the actual surface,
    including its cwd and hooks. Resident sessions reject some options that
-   `due run` accepts. See the native permissions section of
-   `delegate/references/run.md`.
+   `due run` accepts. See `configure/references/providers.md` and the native
+   permissions section of `delegate/references/run.md`.
 5. See `delegate/references/run.md` and `setup/references/rpc.md` (RPC builds).

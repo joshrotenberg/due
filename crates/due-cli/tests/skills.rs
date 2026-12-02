@@ -26,6 +26,7 @@ fn capture(command: &mut Command) -> Output {
 
 // Expected public routes are independent of the production catalog.
 const ENTRIES: &[&str] = &[
+    "configure",
     "delegate",
     "sessions",
     "setup",
@@ -36,9 +37,11 @@ const ENTRIES: &[&str] = &[
     "recall",
 ];
 const REFERENCES: &[(&str, &str)] = &[
+    ("configure", "environment"),
+    ("configure", "providers"),
+    ("configure", "requests"),
     ("delegate", "contracts"),
     ("delegate", "observe"),
-    ("delegate", "profiles"),
     ("delegate", "resident"),
     ("delegate", "run"),
     ("delegate", "use-cases"),
@@ -357,12 +360,22 @@ fn show_returns_complete_canonical_documents_in_text_and_json() {
             }
         }
     }
-    let alias = standalone.run(&["skills", "show", "session"]);
-    success(&alias);
-    assert_eq!(
-        alias.stdout,
-        standalone.run(&["skills", "show", "sessions"]).stdout
-    );
+    for (alias, name) in [("session", "sessions"), ("profiles", "requests")] {
+        let output = standalone.run(&["skills", "show", alias]);
+        success(&output);
+        assert_eq!(
+            output.stdout,
+            standalone.run(&["skills", "show", name]).stdout
+        );
+    }
+    let moved = standalone.run(&[
+        "skills",
+        "show",
+        "delegate/references/profiles.md",
+        "--output",
+        "json",
+    ]);
+    assert_eq!(envelope(&moved, 2)["error"]["kind"], "invalid_input");
     standalone.assert_no_files_written();
 }
 
@@ -464,7 +477,7 @@ fn recall_is_absent_without_the_feature() {
 #[test]
 fn standalone_profile_guide_matches_the_workspace_example() {
     let standalone = Standalone::new();
-    let output = standalone.run(&["skills", "show", "profiles"]);
+    let output = standalone.run(&["skills", "show", "requests"]);
     success(&output);
     let guide = String::from_utf8(output.stdout).unwrap();
     let embedded: Value = guide

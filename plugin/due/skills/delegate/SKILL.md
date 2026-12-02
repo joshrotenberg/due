@@ -25,7 +25,8 @@ Start at the sized tier and raise effort or the tier after a failure, rather
 than starting high. The operator maps tiers to models. For `due run`, use
 one request file per tier. Pass its path with `--request FILE` or use the
 tier as a profile name, for example `--profile standard`. A profile can carry
-standing instructions for `due run`. For `spawn`, use one entry per tier in
+standing instructions for `due run`. `configure/SKILL.md` builds a profile
+set with the user. For `spawn`, use one entry per tier in
 a `due mcp --profiles` catalog. Without a mapping, set only `effort` (MCP
 `run` or `--effort`) and leave the model to the provider default. `spawn`
 without a catalog uses provider defaults.
@@ -85,7 +86,8 @@ over MCP.
 - `delegate/references/run.md` covers CLI flags, saved sessions and execution limits.
 - `delegate/references/resident.md` shows where to find an approval token and how to
   reply for each provider.
-- `delegate/references/profiles.md` covers reusable settings and overrides.
+- `configure/references/requests.md` covers request files, named profiles and
+  overrides. `configure/SKILL.md` covers access, environment and plugin options.
 - `delegate/references/contracts.md` describes structured answers and typed failures.
 - `delegate/references/observe.md` covers progress traces and cancellation.
 - `delegate/references/use-cases.md` compares session lifecycles and assignment types.

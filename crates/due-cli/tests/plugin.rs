@@ -1968,23 +1968,20 @@ fn previous_two_skill_package() -> Fixture {
     f
 }
 
+// Disabled paths include files of an earlier layout, so every build has some.
 #[cfg(unix)]
 #[test]
-#[cfg_attr(
-    all(
-        feature = "mcp-stdio",
-        feature = "recall",
-        feature = "pilot",
-        feature = "rpc"
-    ),
-    ignore = "this build includes every skill file, so there is no larger package to downgrade"
-)]
-fn reinstall_removes_skill_files_from_a_larger_build() {
+fn reinstall_removes_skill_files_from_a_larger_build_or_an_earlier_layout() {
     let f = Fixture::new();
     report(&f.run(&[]), 0, "installed");
     let paths: Vec<_> = due_skills::disabled_paths()
         .map(|p| f.install.join(p))
         .collect();
+    assert!(
+        paths
+            .iter()
+            .any(|p| p.ends_with("delegate/references/profiles.md"))
+    );
     for path in &paths {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, "previously installed").unwrap();

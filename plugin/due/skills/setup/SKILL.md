@@ -37,4 +37,5 @@ over MCP.
 For direct client setup, read `setup/references/mcp.md` (MCP builds) or
 `setup/references/repl.md` (Unix MCP builds). To drive a raw JSON-RPC session,
 read `setup/references/rpc.md` (RPC builds). For troubleshooting, see
-`setup/references/overview.md`.
+`setup/references/overview.md`. To choose plugin options, profiles, access
+and environment settings for workers, follow `configure/SKILL.md`.

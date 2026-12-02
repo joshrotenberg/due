@@ -9,7 +9,7 @@ contract per turn: each resident turn's `turn_finished` result uses the
 vocabulary below (`status`, `text`, `session_id`, `error`, `usage`), with
 `run_id` set to the Due turn ID, and RPC-level errors are JSON-RPC codes
 documented in `setup/references/rpc.md` (RPC builds). For request and profile files
-shared by `due run` and `due rpc`, see `delegate/references/profiles.md`.
+shared by `due run` and `due rpc`, see `configure/references/requests.md`.
 
 `due schema request`, `due schema result`, and `due schema trace` export the
 installed contracts as JSON Schema without a provider or network.

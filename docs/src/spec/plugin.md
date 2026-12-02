@@ -15,19 +15,23 @@ checkout, a provider or a network connection.
 
 | Skill | Kind | Files |
 | --- | --- | --- |
-| `delegate` | tool | `SKILL.md`, and `references/` with `run`, `profiles`, `contracts`, `observe`, `use-cases`, `resident` |
+| `delegate` | tool | `SKILL.md`, and `references/` with `run`, `contracts`, `observe`, `use-cases`, `resident` |
 | `sessions` | tool | `SKILL.md` |
 | `recall` | tool | `SKILL.md`. Only in builds with Recall. |
 | `pilot` | tool | `SKILL.md`. Only in builds with Pilot. |
 | `setup` | tool | `SKILL.md`, and `references/` with `overview`, plus `mcp`, `repl` and `rpc` in builds that have those commands |
+| `configure` | tool | `SKILL.md`, and `references/` with `requests`, `environment`, `providers` |
 | `work-loop` | example | `SKILL.md` |
 
 A file whose command is not in the build MUST NOT be installed or listed.
+An update MUST remove a skill file that an earlier release installed and
+the current build does not ship, such as `delegate/references/profiles.md`,
+which moved to `configure/references/requests.md`.
 
 | Access | Behavior |
 | --- | --- |
 | `due skills` or `due skills list` | Lists entry skills with kind and description. `--all` adds reference files. |
-| `due skills show NAME` | Prints one file verbatim. NAME is an entry name, a reference path with or without `.md`, or a legacy guide name such as `run`, `session` or `mcp`. |
+| `due skills show NAME` | Prints one file verbatim. NAME is an entry name, a reference path with or without `.md`, or a legacy guide name such as `run`, `session`, `profiles` or `mcp`. |
 | `--output json` | A document with `schema_version: 1` and `cli_version`. `list` adds the skills metadata. `show` adds the file content. |
 | Unknown name | Kind `invalid_input`, exit code 2. JSON mode prints a versioned error document. |
 | MCP | Each entry skill is listed as `due/NAME` with its reference files, readable as `skill://due/NAME/...` resources. |

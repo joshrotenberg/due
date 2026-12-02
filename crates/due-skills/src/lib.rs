@@ -74,7 +74,6 @@ macro_rules! file {
 const FILES: &[SkillFile] = &[
     file!("delegate", "SKILL.md", "tool"),
     file!("delegate", "references/run.md", "reference"),
-    file!("delegate", "references/profiles.md", "reference"),
     file!("delegate", "references/contracts.md", "reference"),
     file!("delegate", "references/observe.md", "reference"),
     file!("delegate", "references/use-cases.md", "reference"),
@@ -117,18 +116,30 @@ const FILES: &[SkillFile] = &[
         "RPC builds"
     ),
     file!("setup", "references/overview.md", "reference"),
+    file!("configure", "SKILL.md", "tool"),
+    file!("configure", "references/requests.md", "reference"),
+    file!("configure", "references/environment.md", "reference"),
+    file!("configure", "references/providers.md", "reference"),
     file!("work-loop", "SKILL.md", "example"),
 ];
+
+// Files an earlier release installed. An update removes them like disabled files.
+const REMOVED: &[&str] = &["plugin/due/skills/delegate/references/profiles.md"];
+
+// Short names of moved files that `find` still resolves.
+const ALIASES: &[(&str, &str)] = &[("session", "sessions"), ("profiles", "requests")];
 
 pub fn files() -> impl Iterator<Item = &'static SkillFile> {
     FILES.iter().filter(|file| file.content.is_some())
 }
 
+/// Package paths this build does not ship, including files of earlier layouts.
 pub fn disabled_paths() -> impl Iterator<Item = &'static str> {
     FILES
         .iter()
         .filter(|file| file.content.is_none())
         .map(|file| file.package_path)
+        .chain(REMOVED.iter().copied())
 }
 
 pub fn entries() -> impl Iterator<Item = &'static SkillFile> {
@@ -136,7 +147,10 @@ pub fn entries() -> impl Iterator<Item = &'static SkillFile> {
 }
 
 pub fn find(name: &str) -> Option<&'static SkillFile> {
-    let name = if name == "session" { "sessions" } else { name };
+    let name = ALIASES
+        .iter()
+        .find_map(|&(alias, target)| (alias == name).then_some(target))
+        .unwrap_or(name);
     files().find(|f| {
         f.name() == name || f.path() == name || f.path().strip_suffix(".md") == Some(name)
     })
