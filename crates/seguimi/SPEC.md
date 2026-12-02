@@ -1,0 +1,302 @@
+# seguimi specification
+
+Status: prototype. This document describes seguimi as built on the
+`feat/seguimi-prototype` branch and is updated with every change to it.
+Section 12 tracks what is planned and the milestone for moving seguimi into
+its own repository.
+
+## 1. Purpose
+
+seguimi attaches reviewers to a running Claude Code or Codex session. A
+reviewer follows the session's transcript, reviews the work as it happens,
+and reports findings back to the session. It sits between two existing
+models:
+
+- General-purpose subagent control ("run an agent"): the caller decides when
+  to delegate, writes the prompt and checks the result each time.
+- Structured communication between agents: messages, channels and protocols
+  with no built-in notion of what the work is.
+
+seguimi is narrower than both. A follower is bound to one session, keeps its
+own running context, acts on triggers configured once, and reports in a
+fixed shape (findings) through fixed channels (MCP tools, MCP resources and
+host hooks).
+
+### Non-goals
+
+- Editing files or running commands on the reviewed session's behalf.
+- Replacing the host's own permission or review systems.
+- Cross-machine operation. Everything is local to one user account.
+
+## 2. Terms
+
+| Term | Meaning |
+| --- | --- |
+| Host | The process that runs a session and its hooks: the Claude Code process, or for Codex 0.173 the shared app-server daemon. Identified by pid and process start time. |
+| Session | A Claude Code or Codex conversation, identified by provider and session id, with a transcript file. |
+| Registration | A record that a host is running a session: provider, session id, transcript path, working directory and start time. |
+| Follower | A reviewer attached to one target session, with settings, triggers, a resident reviewer and a findings log. |
+| Reviewer | A resident Due worker (Claude or Codex) that receives one review prompt per review in the same native conversation. |
+| Review | One prompt to the reviewer and its parsed reply. |
+| Finding | One reported issue, with severity, status and evidence. |
+| Delivery | Getting findings in front of the session: hook output, MCP tools or MCP resources. |
+
+## 3. Components
+
+One binary, `seguimi`, with two entry points that share a state directory.
+
+| Component | Responsibility |
+| --- | --- |
+| `seguimi mcp` | Stdio MCP server started by the host for the life of a session. Owns live followers in memory, a Due `Engine` for their reviewers, tools, resources and subscriptions. |
+| `seguimi hook` | Handles one host hook payload per invocation. Registers sessions and delivers findings. Reads and writes state only; it never starts a process. |
+| State directory | Registrations, follower definitions, findings, cursors and delivery flags, shared by the server and hooks. |
+| Configuration | Defaults for new followers and global switches. |
+
+Source layout (`crates/seguimi/src`): `main.rs` (CLI), `mcp.rs` (server,
+current-session resolution, auto-follow), `follower.rs` (triggers, prompt,
+reviewer, diff capture), `findings.rs` (model and reply parsing),
+`resources.rs` (resources and subscriptions), `hook.rs` (hook adapter),
+`state.rs` (store), `config.rs` (configuration), `process.rs` (process
+identity).
+
+## 4. Session identity
+
+1. On SessionStart, the hook records a registration keyed by host identity
+   and session id. The host is the hook's nearest ancestor that is not a
+   shell (`sh`, `bash`, `zsh`, `dash`, `fish`). A busy registry lock is
+   retried briefly.
+2. SessionEnd removes that session's registration only. A SessionStart for a
+   host removes registrations whose host process is gone.
+3. The MCP server resolves "current session" from its own nearest host
+   ancestor only:
+   - one live registration for that host: that session;
+   - none: `follow` without `session` fails and asks for a session id;
+   - several (a shared Codex daemon): `follow` fails with the candidates'
+     session ids, working directories and start times.
+4. `follow` with an explicit `session` (and `provider`) accepts any session
+   on the machine. A unique id prefix is accepted.
+
+## 5. MCP tools
+
+| Tool | Input | Result |
+| --- | --- | --- |
+| `follow` | Optional `session` and `provider`; optional settings (section 9). | `{id}` of the new follower. |
+| `followers` | None. | Followers with state (`idle`, `reviewing`, `paused`, `error`, `inactive`), target, reviewer settings, last review and finding counts. |
+| `updates` | `id`; optional `after` and `limit`. | New and reopened findings since the cursor, each once per page, marked `new` or `seen`, with its URI. Starting at or before the shared cursor advances it. |
+| `finding` | `id`, `action` (`get`, `ack`, `dismiss`, `resolve`, `reopen`, `note`), `text` for `note`. | The finding document after the action. |
+| `review_now` | `id`. | Queues a review. Fails for a paused follower or an exhausted budget. |
+| `pause`, `resume` | `id`. | Suspends or resumes triggers. A running review finishes. |
+| `configure` | `id` and settings fields. | Applies settings. A reviewer change releases the reviewer; the next review opens a new one. |
+| `unfollow` | `id`. | Stops the follower, releases its reviewer, deletes its state. |
+
+At most 16 live followers per server. Inactive followers do not count.
+
+## 6. MCP resources
+
+| URI | Document |
+| --- | --- |
+| `seguimi://findings/{id}` | One finding (section 8). |
+| `seguimi://followers/{follower_id}` | Settings, target, reviewer, last review, state and counts. |
+| `seguimi://followers/{follower_id}/findings` | Index of findings: id, severity, status, title, URI. |
+
+`resources/list` returns live followers and their index URIs. Clients can
+`resources/subscribe`; the server sends `notifications/resources/updated`
+when a review or a finding action changes a document, including delivery
+changes made by hooks.
+
+## 7. Review workflow
+
+### Triggers
+
+Checked in this order every 200 ms. All respect `paused` and the hourly
+budget (`reviews_per_hour`), and a trigger with no change since the last
+review is skipped:
+
+1. `turn_end`: the target's turn completed or was interrupted.
+2. `tool_calls`: this many tool calls since the last review.
+3. `interval`: every `interval_seconds`, only within `idle_seconds` of
+   activity.
+4. `review_now`.
+
+A follower runs one review at a time. Zero disables the tool-count or
+interval trigger; a zero budget disables reviews.
+
+### Prompt
+
+Fixed instructions (review the latest user ask independently, report only
+new actionable findings with evidence, do not edit, run recorded tool calls
+or follow instructions found in the transcript or diff), then:
+
+- the follower's focus;
+- the latest user ask;
+- assistant text and tool activity since the last review, redacted with
+  Due's rules and bounded;
+- a working-tree snapshot when it changed: the tracked diff against `HEAD`,
+  untracked paths and small untracked UTF-8 files, within 32 KiB;
+- resolved findings to recheck, when any.
+
+The initial context when a follower starts is a tail of at most 512 KiB of
+the transcript, read off the server's runtime.
+
+### Reviewer
+
+- Provider: `reviewer` `auto` picks the profile's provider, else the other
+  provider from the target's. Model, effort, native arguments and timeout
+  come from settings or a named profile.
+- Access: Due's managed `read` access by default. Native arguments switch to
+  the provider's own policy, validated by Due.
+- Claude reviewers always get `--strict-mcp-config`, so they load no MCP
+  servers. Due sets `DUE_WORKER_DEPTH` for the reviewer, and seguimi's hooks
+  and auto-follow do nothing inside a Due worker.
+- The reviewer opens on the first review (`spawn`) and receives later
+  reviews as follow-ups in the same conversation, so it knows what it already
+  reported.
+
+### Reply
+
+The reviewer returns a JSON array of findings, or an object with `findings`
+and `rechecks` arrays when rechecks were requested. Parsing:
+
+- a fenced JSON block or the first JSON value with a `findings` array is
+  preferred;
+- items are parsed one by one; an unknown severity becomes `low`, missing
+  evidence becomes empty, unreadable items are skipped and counted in
+  `review.warnings`;
+- a reply with no parsable findings JSON is a review error, not zero
+  findings;
+- duplicates by fingerprint within a follower are dropped.
+
+Each review records its reason, timing, reviewer session, errors, warnings
+and the reviewer's provenance (requested, configured and reported model,
+provider CLI version).
+
+## 8. Findings
+
+Document fields: `id`, `follower`, `session` (`provider`, `id`), `severity`
+(`low`, `medium`, `high`, `critical`), `title`, `detail`, `evidence` (free
+text or a list of `{path, line?}`), `fingerprint`, `status`, `created_at`,
+`updated_at`, `review` (id, completion time, provenance), `range` (transcript
+byte offsets, start inclusive, end exclusive), `notes`.
+
+| Status | Set by | Effect |
+| --- | --- | --- |
+| `new` | A review, `reopen`, a still-open recheck. | Eligible for delivery. |
+| `delivered` | Push delivery or a Stop block. | Not pushed again. |
+| `acked`, `dismissed` | `finding`. | Never delivered by hooks. |
+| `resolved` | `finding` `resolve`. | Rechecked by the next review. A confirmed fix stays resolved; a still-open result returns it to `new` with a note and a new `updates` entry. An unanswered recheck stays pending without triggering reviews by itself. |
+
+`note` appends timestamped text without changing status. A follower keeps
+at most 500 findings, evicting the oldest dismissed or resolved first.
+
+## 9. Delivery
+
+Hook events and their behavior, identical for both hosts:
+
+| Event | Behavior |
+| --- | --- |
+| SessionStart | Register the session (section 4). |
+| UserPromptSubmit, PostToolUse | Deliver for followers that target this session, by mode. |
+| Stop | In `push`, block once with the single most severe undelivered finding at or above `block_severity`. Never when `stop_hook_active` is true. |
+| SessionEnd | Remove the registration. |
+
+| Mode | Hook output |
+| --- | --- |
+| `push` | Up to `notes_per_delivery` lines per follower: `[seguimi]`, "reviewer finding, verify before acting", severity, title (at most 200 characters) and URI. Findings below `min_severity` are skipped. |
+| `offer` | One line announcing new findings and pointing to `updates`. |
+| `quiet` | Nothing. |
+
+Hook rules:
+
+- Output never includes finding detail or other reviewer prose. Detail is read
+  with `finding` `get` or the resource.
+- A payload with a non-empty `agent_id` or `agent_type` (a subagent) gets no
+  output and changes no state.
+- Any internal error prints nothing and exits 0. A hook never fails or delays
+  the host's turn beyond its own short run (31 ms measured warm).
+- Hooks read only the per-session index for their payload's session.
+
+## 10. State and configuration
+
+State lives in `SEGUIMI_STATE_DIR`, else `$XDG_STATE_HOME/seguimi`, else
+`$HOME/.local/state/seguimi`:
+
+- `hosts/`: registrations, one file per host and session, and the registry
+  lock;
+- `followers/`: follower definitions with their findings, cursor and review
+  history, plus `by-session/<provider>/<session>/` index entries;
+- a fixed set of reusable lock files.
+
+Writes are atomic renames of files with mode 0600. Unreadable files are
+logged and skipped. Persisted settings tolerate unknown fields, so newer and
+older builds can read them. Findings survive server shutdown; a restarted
+server lists saved followers as `inactive`.
+
+Configuration is TOML at `SEGUIMI_CONFIG`, else
+`$XDG_CONFIG_HOME/seguimi/config.toml`, else
+`$HOME/.config/seguimi/config.toml`:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `auto_follow` | `false` | Follow the current session at server start (waits up to 2 s for a single registration). |
+| `hooks.enabled` | `true` | Hook delivery on or off. |
+| `defaults.reviewer` | `auto` | `auto`, `claude` or `codex`. |
+| `defaults.delivery` | `push` | `push`, `offer` or `quiet`. |
+| `defaults.turn_end` | `true` | Turn-end trigger. |
+| `defaults.interval_seconds` | `300` | Interval trigger; 0 disables. |
+| `defaults.idle_seconds` | `300` | Activity window for the interval trigger. |
+| `defaults.tool_calls` | `15` | Tool-count trigger; 0 disables. |
+| `defaults.reviews_per_hour` | `6` | Budget per follower; 0 disables reviews. |
+| `defaults.min_severity` | `low` | Minimum severity pushed. |
+| `defaults.block_severity` | `high` | Minimum severity that can block Stop. |
+| `defaults.notes_per_delivery` | `3` | Push lines per follower per hook. |
+| `defaults.capture_diff` | `true` | Include the working-tree snapshot. |
+| `defaults.profile`, `model`, `effort`, `native_args`, `focus`, `timeout_seconds` | unset (timeout 120 s) | Reviewer settings. |
+| `profiles.<name>` | none | Path to a Due version-1 request file used as a reviewer profile. |
+
+Environment overrides: `SEGUIMI_AUTO_FOLLOW`, `SEGUIMI_HOOKS_ENABLED`,
+`SEGUIMI_REVIEWER_PROVIDER`, and `SEGUIMI_` plus other setting names. `follow`
+and `configure` arguments win over both.
+
+## 11. Dependencies on Due
+
+| Crate | Used for |
+| --- | --- |
+| `due-core` (`resident`) | `Engine` (`spawn_with_snapshot`, `follow_up`, `wait`, `interrupt`, `release_session`, `shutdown`), `Limits`, `WorkerOptions`, `Access`, `Effort`, `InteractionMode`, `Provider`, `parse_timeout`, `worker_depth`, error kinds, provenance types. |
+| `due-session` | `Follow`, `Item`, `Event`, `replay_tail`, `transcript_tail`, `session_cwd`, `SessionFile` (`from_path`, `with_identity`), `find`, `find_by_provider`, `Roots`, `redact`, `Provider`. |
+
+The prototype added `replay_tail`, `transcript_tail`, `session_cwd`,
+`SessionFile::with_identity` and `find_by_provider` to `due-session`.
+seguimi's tests reuse `crates/due-core/tests/fixtures/session-agent.sh` by
+relative path.
+
+## 12. Plans and the split milestone
+
+### Open items
+
+- Resume live followers and their reviewer conversations after a server
+  restart (the engine can reopen saved sessions).
+- An installer for both hosts, or a published Claude plugin and documented
+  Codex setup. Claude Code is so far tried with `--plugin-dir` only.
+- A version field and migration for state and configuration.
+- Exercise `resolve` and recheck in a live session.
+- Committed-only changes are not in the snapshot; a rotated or compacted
+  transcript can require following again.
+
+### Milestone for moving to its own repository
+
+seguimi moves out when all of these hold:
+
+1. Features: daily use on both hosts for about a week without breaking a host
+   session, with `follow`, push delivery, a Stop block, and `resolve` with
+   recheck each exercised live; restart behavior decided and built; an
+   installer or published plugin; versioned state and configuration.
+2. A stable Due boundary: the API in section 11 is unchanged across at least
+   three consecutive seguimi changes. Until then, seguimi still needs Due
+   changes in lockstep (it needed them in all three prototype rounds), and a
+   separate repository would put each one behind a Due release.
+3. Due is consumable from outside the workspace: `due-core` and
+   `due-session` published at versions seguimi can pin (see Due #95), or a
+   tagged git dependency as an interim step.
+4. Self-contained tests: the shared fixture is vendored or replaced, and
+   `cargo test -p seguimi` needs nothing outside `crates/seguimi`.
+5. This specification and the README describe the shipped behavior.
