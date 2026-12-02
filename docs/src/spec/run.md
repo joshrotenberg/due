@@ -145,7 +145,8 @@ even when the original document fails schema validation.
 
 ## Resolution and precedence
 
-After parsing, each field is resolved once. Rows apply top to bottom.
+After parsing, each field is resolved once. Rows apply top to bottom, except
+that request `instructions` are validated before prompt sources are read.
 
 | Field | Resolution |
 | --- | --- |
@@ -172,11 +173,14 @@ model or effort option. Due does not read provider configuration to learn it.
   MUST NOT appear in the provider's arguments.
 - With `--stdin`, native arguments are validated before stdin is read.
 - Applied instructions MUST contain a non-whitespace character and be at most
-  1 MiB of UTF-8. Due MUST preserve both strings and insert exactly two
+  1 MiB of UTF-8 less 3 bytes, leaving room for the separator and a prompt.
+  Due MUST preserve both strings and insert exactly two
   newline bytes between them. The combined text MUST fit within 1 MiB.
   A size error MUST identify the oversized part or the combined text.
   Due reports only byte counts in plans and prompt trace metadata and MUST
-  omit the instruction text from its diagnostics.
+  NOT add the instruction text to its own results, traces or diagnostics.
+  Provider output can still quote it: the answer, and provider stderr that
+  Due reports as diagnostics.
 
 ### Editor
 
@@ -223,7 +227,7 @@ violations the reported one is otherwise unspecified.
 | Stage | Checks | Side effects by the end of the stage |
 | --- | --- | --- |
 | 0. Result file reservation | If requested, the path is created exclusively as an empty file before intake. The parent directory must exist. Failure reports `invalid_input` through the normal intake output channels. | The reserved file exists. |
-| 1. Intake | First, the optional correlation ID must contain 1 to 256 UTF-8 bytes with no control characters. Then the request file must be readable, well formed and version 1, with valid `env` names. Provider and prompt are present after merging. A prompt from `--prompt` or the request is not blank. Applied instructions are non-blank and at most 1 MiB. `model` and `resume` are not empty. `resume` conflicts with `ephemeral`. `--resume-check` and `--no-resume-check` each require a resume ID. Merged request `effort`, `access`, `env_mode`, `timeout` and `resume_check` parse. `net`, an explicit `env_mode`, and pass-through names require an access mode, and the merged names pass the `net` exclusions. | A request given as `-` has been read from stdin. |
+| 1. Intake | First, the optional correlation ID must contain 1 to 256 UTF-8 bytes with no control characters. Then the request file must be readable, well formed and version 1, with valid `env` names. Provider and prompt are present after merging. A prompt from `--prompt` or the request is not blank. Applied instructions are non-blank and at most 1 MiB less 3 bytes. `model` and `resume` are not empty. `resume` conflicts with `ephemeral`. `--resume-check` and `--no-resume-check` each require a resume ID. Merged request `effort`, `access`, `env_mode`, `timeout` and `resume_check` parse. `net`, an explicit `env_mode`, and pass-through names require an access mode, and the merged names pass the `net` exclusions. | A request given as `-` has been read from stdin. |
 | 2. Trace setup | `--trace-detail` and `--trace-interval` have a sink. The trace file is created. A creation failure is kind `io`. | The trace file exists. |
 | 3. Native options | The [native argument policy](#native-argument-policy). | None. |
 | 4. Prompt | With `--stdin`, stdin is read to its end. With `--editor`, the editor runs after a full plan of stages 3, 5, 6 and 7 with a placeholder prompt. The prompt is not blank. When instructions apply, Due checks the prompt and combined sizes before composing the input. | Stdin has been consumed, or the editor has run. |

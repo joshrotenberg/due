@@ -772,7 +772,12 @@ fn request_checks_instruction_and_prompt_byte_limits() {
         (
             "é".repeat(LIMIT / 2 + 1),
             "p".into(),
-            Some("instructions must be at most 1 MiB"),
+            Some("instructions must leave room for a prompt within 1 MiB"),
+        ),
+        (
+            "i".repeat(LIMIT - 2),
+            "p".into(),
+            Some("instructions must leave room for a prompt within 1 MiB"),
         ),
         (
             "i".into(),
@@ -780,8 +785,8 @@ fn request_checks_instruction_and_prompt_byte_limits() {
             Some("prompt must be at most 1 MiB"),
         ),
         (
-            "é".repeat(LIMIT / 2 - 1),
-            "p".into(),
+            "i".repeat(LIMIT - 3),
+            "pp".into(),
             Some("combined instructions and prompt must be at most 1 MiB"),
         ),
         ("i".repeat(LIMIT - 3), "p".into(), None),

@@ -75,7 +75,7 @@ and effort.
 | --- | --- |
 | `provider` | `claude` or `codex`; may be omitted but cannot be null. |
 | `prompt` | Non-whitespace literal string; may be omitted but cannot be null. |
-| `instructions` | Optional non-blank string of at most 1 MiB of UTF-8 for `due run`. RPC session profiles reject this field. |
+| `instructions` | Optional non-blank string for `due run`, at most 1 MiB of UTF-8 less 3 bytes, so the separator and a prompt still fit. RPC session profiles reject this field. |
 | `model` | Nonempty native model string; omitted or null keeps the provider default. |
 | `effort` | `low`, `medium`, `high`, or null. |
 | `access` | `read` or `edit`, for `due run` only. Remove the field from the profile to clear it. |
@@ -131,7 +131,8 @@ shows the request prompt as its initial text and Due adds the instructions
 after editing. Use `--no-instructions` to skip them for one run.
 The JSON dry-run plan and `prompt_ready` trace record report
 `instructions_bytes` when instructions are applied. The plan's `stdin_bytes`
-and the trace's `prompt_bytes` count the complete input.
+and the trace's `prompt_bytes` count the complete input. Due does not copy the
+instruction text into results or traces, but provider output can quote it.
 
 Request `cwd` and `schema` paths resolve from the caller's directory, not the
 request file's directory. Native argument paths follow the native CLI's rules.

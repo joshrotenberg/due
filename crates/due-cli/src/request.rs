@@ -123,8 +123,11 @@ pub fn resolve(
         request.instructions
     };
     if let Some(instructions) = &instructions {
-        if instructions.len() > MAX_INPUT {
-            return Err(RunError::invalid("instructions must be at most 1 MiB"));
+        // Leave room for the two-byte separator and a one-byte prompt.
+        if instructions.len() > MAX_INPUT - 3 {
+            return Err(RunError::invalid(
+                "instructions must leave room for a prompt within 1 MiB",
+            ));
         }
         if instructions.trim().is_empty() {
             return Err(RunError::invalid("instructions must not be blank"));
