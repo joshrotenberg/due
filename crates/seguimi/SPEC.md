@@ -1,9 +1,58 @@
 # seguimi specification
 
 Status: prototype. This document describes seguimi as built on the
-`feat/seguimi-prototype` branch and is updated with every change to it.
-Section 12 tracks what is planned and the milestone for moving seguimi into
-its own repository.
+`feat/seguimi-prototype` branch and is updated with every change to it. The
+Status section lists what does not work yet and what is untested. Section 12
+tracks planned rounds and the milestone for moving seguimi into its own
+repository.
+
+## Status
+
+Updated with every change. Last updated 2026-12-02, after round 4b.
+
+### Verified live
+
+- Codex 0.173 as host, on macOS: the hooks register the session under the
+  shared app-server daemon, `follow {}` resolves it, a resident Claude
+  reviewer runs turn-end reviews, and findings are pushed into the session
+  and marked delivered.
+- CI (Linux and macOS) passed for rounds 1 to 3 with fake providers. Rounds 4
+  and 4b have passed locally only.
+
+### Does not work yet
+
+| Gap | Plan |
+| --- | --- |
+| A Codex reviewer starts its own `seguimi mcp` and can see seguimi's tools, because Codex does not pass the worker-depth variable to MCP servers. | Round 5 |
+| Nothing limits following a reviewer's own session. There is no depth. | Round 5 |
+| Reviewers see seguimi's own `[seguimi]` hook lines in the activity they review. | Round 5 |
+| On a Codex daemon with several registered sessions, automatic restore and `follow {}` cannot pick a session. `follow` lists candidates; restore needs `adopt`. | Open |
+| No installer. Codex is set up by hand; Claude Code only through `--plugin-dir`. | Open |
+| State and configuration are unversioned JSON with no migrations. | Round 6 |
+| Findings and delivery belong to one session. Sharing across sessions is not built. | Round 6 schema, tools later |
+| Only the `review` behavior exists. No assignments, notes, `ask` or journal. | Round 7 |
+| The working-tree snapshot omits committed-only changes. | Open |
+| Activity older than the 512 KiB transcript tail is skipped on catch-up. | Open |
+| A transcript rewritten outside the sampled 4 KiB before the saved position can go undetected. | Open |
+| Windows is not supported: process identity is Unix only. | Open |
+
+### Not tested yet
+
+| Area | What is missing |
+| --- | --- |
+| Claude Code as host | Nothing has run live: plugin loading, hooks, current-session resolution, push delivery, Stop blocking. |
+| Reviewer and session pairs | Live: only Claude follows Codex. Codex follows Claude, Claude follows Claude and Codex follows Codex have not run. Automated tests mostly use a Codex reviewer on a Claude session. |
+| One CLI installed | `reviewer = auto` picks the other provider and probably fails when it is missing. Unverified. |
+| Restart and resume | Not run live. The installed build predates rounds 4 and 4b. |
+| Finding lifecycle | Live: `resolve` with recheck, `ack`, `dismiss`, `reopen` and `note`. |
+| Delivery modes | Live: a Stop block, `offer` and `quiet`. Only `push` lines have been seen. |
+| Other tools | Live: `review_now`, `pause`, `resume`, `configure`, `unfollow` and `adopt`. |
+| Resources | Whether Codex or Claude Code surface seguimi's resources and subscriptions to the agent. |
+| Subagents | The `agent_id` and `agent_type` hook fields are unverified against current Claude Code and Codex payloads. |
+| ChatGPT desktop app | Its Codex starts `seguimi mcp` from the shared configuration. Behavior there is unknown. |
+| Long sessions | Hook latency and state growth with many findings. The 31 ms hook was measured with almost empty state. |
+| Cost | Review spend under the default triggers and budget in daily use. |
+| Linux | Nothing has run live on Linux. |
 
 ## 1. Purpose
 
@@ -381,14 +430,6 @@ lands.
 - `journal` keeps one living summary of the session.
 - Followers stay read-only. Read or edit access for followers may come
   later.
-
-### Open items
-
-- An installer for both hosts, or a published Claude plugin and documented
-  Codex setup. Claude Code is so far tried with `--plugin-dir` only.
-- A version field and migration for state and configuration.
-- Exercise `resolve` and recheck in a live session.
-- The working-tree snapshot omits committed-only changes.
 
 ### Milestone for moving to its own repository
 
