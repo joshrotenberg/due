@@ -102,7 +102,7 @@ A request may hold a complete task or partial defaults. Explicit flags replace
 file values; omission inherits them. Native options after `--` replace the whole
 profile list, including permission settings; `--clear-native-args` empties it.
 `--no-ephemeral` overrides profile true. `cwd` and answer-schema paths resolve
-from the caller directory, not the profile directory. Read `delegate/references/profiles.md` for fields, path rules and complete Claude/Codex examples.
+from the caller directory, not the profile directory. Read `configure/references/requests.md` for fields, path rules and complete Claude/Codex examples.
 
 `--request -` reads a JSON request from stdin and cannot share it with `--stdin`:
 
@@ -321,6 +321,9 @@ worker-writable roots when those files define policy.
 
 Ctrl-C, SIGTERM and SIGHUP request cancellation and cleanup. An execution timeout
 exits 124; handled cancellation exits 130. Cleanup can extend past a deadline.
+On Linux and macOS the one-shot JSON result can report observed surviving
+processes under `cleanup`. Due sends no signals based on the report. `clean`
+means no tracked survivor was seen, and between-sample detachment can be missed.
 SIGKILL cannot be handled and may leave provider/tool processes. Cancellation
 and failure do not roll back edits; preserve results and inspect partial effects
 before an authorized follow-up. Due does not automatically retry.
@@ -331,6 +334,6 @@ credentials; check the provider in the normal host context. Interactive login
 belongs to the user. Never copy credentials or change global policy to fix a run.
 
 Use `due run --help` for every option and its examples. See
-`delegate/references/profiles.md` for reusable settings,
+`configure/references/requests.md` for reusable settings,
 `delegate/references/contracts.md` for results and
 `delegate/references/observe.md` for traces.

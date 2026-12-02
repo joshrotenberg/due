@@ -36,7 +36,7 @@ points to the guide that holds the mechanics; it does not repeat them.
 | Context-heavy specialist | Several turns building on what the worker already read | `due run --resume ID`, or a resident session; `delegate/references/run.md`, `delegate/references/resident.md`, `setup/references/rpc.md` (RPC builds) |
 | Independent assignments | Several unrelated tasks at once | Concurrent MCP `run` calls, resident workers with `spawn`, or separate `due run` processes |
 | Structured extraction or transformation | Output another step consumes | `due run --schema FILE --output json`; `delegate/references/contracts.md` |
-| Embedding in a caller | A program or pipeline uses Due as a step | `--output json` and exit codes, profiles, or `due rpc`; `delegate/references/contracts.md`, `delegate/references/profiles.md`, `setup/references/rpc.md` (RPC builds) |
+| Embedding in a caller | A program or pipeline uses Due as a step | `--output json` and exit codes, profiles, or `due rpc`; `delegate/references/contracts.md`, `configure/references/requests.md`, `setup/references/rpc.md` (RPC builds) |
 
 Use `due skills list --all` to see the files included in this build. Reduced builds support one-shot assignments and saved-context
 follow-ups with `due run` and `--resume`; live resident supervision requires a
@@ -143,7 +143,7 @@ free-form findings into a typed review verdict. Read `delegate/references/contra
 A shell script, CI job or program can call `due run --output json` and branch
 on the exit code and `status`, keeping each result even when a run fails.
 Versioned JSON profiles carry provider and native settings between calls
-(`delegate/references/profiles.md`). A program that needs to hold a session and react
+(`configure/references/requests.md`). A program that needs to hold a session and react
 to streamed items can speak the stdio JSON-RPC protocol directly. See
 `setup/references/rpc.md` (RPC builds). Observe progress with traces (`delegate/references/observe.md`).
 

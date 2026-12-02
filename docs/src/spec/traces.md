@@ -36,7 +36,7 @@ except `run_error` has these fields:
 | `seq` | integer | Starts at 1 and increases by 1 per record. |
 | `timestamp_ms` | integer | Wall-clock time in milliseconds since the Unix epoch. |
 | `elapsed_ms` | integer | Monotonic time since `run_started`. |
-| `idle_ms` | integer | Time since the last record that counts as activity. Every event except `heartbeat` and the three warning events counts. |
+| `idle_ms` | integer | Time since the last record that counts as activity. Every event except `heartbeat`, `cleanup`, and the three warning events counts. |
 | `activities_started`, `activities_completed`, `activities_failed`, `messages` | integer | Running counters, including this record. |
 | `dropped_records` | integer | Records dropped so far because the queue was full. |
 | `session_id` | string | Present once the provider's session ID is known. |
@@ -50,8 +50,8 @@ replaced by the literal `redacted`.
 
 | Event | When | Additional fields |
 | --- | --- | --- |
-| `run_started` | Tracing begins, after any prompt editing. | `resumed`, `ephemeral`, `dry_run` booleans. `timeout_ms` when a deadline is set. `correlation_id` when a valid caller label was supplied. |
-| `prompt_ready` | The prompt has been read. | `prompt_bytes`. |
+| `run_started` | Tracing begins, after any prompt editing. | `resumed`, `ephemeral`, `dry_run` booleans. `timeout_ms` when a deadline is set. `correlation_id` when a valid caller label was supplied. `profile` when a named profile was used. |
+| `prompt_ready` | The provider prompt is ready. | `prompt_bytes` counts the full input, including any instructions and separator. `instructions_bytes` counts the instructions alone and is present only when they apply. |
 | `env_warning` | A requested variable is not set, or a cloud sign-in hint exists. | `message`. |
 | `settings_warning` | A Claude settings file was skipped. | `message`. |
 | `network_enabled` | `net` is on. | `message`, the [network warning](access.md#launch-warnings). |
@@ -69,6 +69,7 @@ replaced by the literal `redacted`.
 | `turn_failed` | The provider reported failure for the turn. | none |
 | `cancel_requested` | Cancellation was observed. | none |
 | `heartbeat` | Each heartbeat period. | `state: "waiting"`. |
+| `cleanup` | After the one-shot wrapper settles, if a provider started. | `state`, `tracked`, `tracking_truncated`, `leftovers`, and `leftovers_truncated`, as in the [cleanup result](results.md#process-cleanup). |
 | `run_finished` | The execution outcome is known. | `scope: "execution"`, `status`, `exit_code`, `duration_ms`. On failure `error_kind` and `provider_exit_code`. `usage` and `cost_usd` when known. |
 
 Ordering: `run_started` is first and `run_finished` is last. A dry run emits
@@ -133,6 +134,7 @@ These lines can carry a path or a caller-supplied value without
 `--trace-detail`:
 
 - `run_started` carries the caller's explicit `correlation_id` label.
+- `cleanup` can contain kernel short process names without arguments.
 - `settings_warning` names the Claude settings file that was skipped, by its
   full path.
 - The [notices outside the run sequence](#notices-outside-the-run-sequence)

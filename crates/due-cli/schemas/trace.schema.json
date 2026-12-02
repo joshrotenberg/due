@@ -60,6 +60,11 @@
       "type": "integer",
       "minimum": 0
     },
+    "instructions_bytes": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "UTF-8 bytes of applied request instructions, excluding the separator. prompt_bytes includes the full combined prompt."
+    },
     "activity_duration_ms": {
       "type": "integer",
       "minimum": 0
@@ -118,6 +123,7 @@
         "activity_detail",
         "message_completed",
         "heartbeat",
+        "cleanup",
         "run_finished",
         "run_error"
       ]
@@ -148,6 +154,12 @@
     },
     "dry_run": {
       "type": "boolean"
+    },
+    "profile": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9_-]+$"
     },
     "activity": {
       "enum": [
@@ -206,8 +218,29 @@
       "description": "Opt-in content excerpt, capped at 240 UTF-8 bytes after terminal-control escaping. Absent by default. Excerpts may contain sensitive provider content."
     },
     "state": {
-      "const": "waiting"
+      "enum": ["waiting", "clean", "leftovers", "unavailable"]
     },
+    "tracked": { "type": "integer", "minimum": 0, "maximum": 4096 },
+    "tracking_truncated": { "type": "boolean" },
+    "leftovers": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["pid", "pgid", "name", "verified"],
+        "properties": {
+          "pid": { "type": "integer", "minimum": 1 },
+          "pgid": { "type": "integer", "minimum": 1, "description": "Last observed process group when identity is unverified." },
+          "name": { "type": ["string", "null"], "description": "Kernel short process name without arguments, or null when identity is unverified." },
+          "verified": { "type": "boolean", "description": "False when the PID still exists but Due could not verify its start time." }
+        },
+        "if": { "properties": { "verified": { "const": true } } },
+        "then": { "properties": { "name": { "type": "string" } } },
+        "else": { "properties": { "name": { "type": "null" } } }
+      }
+    },
+    "leftovers_truncated": { "type": "boolean" },
     "scope": {
       "const": "execution"
     },
@@ -343,6 +376,7 @@
           "messages",
           "pgid",
           "pid",
+          "profile",
           "provider",
           "resumed",
           "run_id",
@@ -372,6 +406,7 @@
           "elapsed_ms",
           "event",
           "idle_ms",
+          "instructions_bytes",
           "messages",
           "pgid",
           "pid",
@@ -412,6 +447,23 @@
           "seq",
           "session_id",
           "timestamp_ms"
+        ]
+      }
+    },
+    {
+      "required": ["pid", "state", "tracked", "tracking_truncated", "leftovers", "leftovers_truncated"],
+      "properties": {
+        "event": { "const": "cleanup" },
+        "state": {
+          "enum": ["clean", "leftovers", "unavailable"],
+          "description": "Clean means no tracked survivor was observed. See tracking_truncated for limits on observation."
+        }
+      },
+      "propertyNames": {
+        "enum": [
+          "schema_version", "event", "provider", "run_id", "seq", "timestamp_ms", "elapsed_ms", "idle_ms",
+          "activities_started", "activities_completed", "activities_failed", "messages", "dropped_records",
+          "pid", "pgid", "session_id", "state", "tracked", "tracking_truncated", "leftovers", "leftovers_truncated"
         ]
       }
     },
@@ -794,7 +846,8 @@
       "properties": {
         "event": {
           "const": "heartbeat"
-        }
+        },
+        "state": { "const": "waiting" }
       },
       "propertyNames": {
         "enum": [

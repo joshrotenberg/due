@@ -64,6 +64,7 @@ SHOULD ignore unknown fields. New optional fields MAY be added within
 | `run_id` | string | When tracing was initialized | The UUID shared with the trace records. |
 | `correlation_id` | string | When the CLI was given a valid label | The caller's `--correlation-id`, also included in `run_started` when traced. |
 | `trace` | object | When tracing was initialized | [Trace delivery summary](traces.md#loss-accounting). |
+| `cleanup` | object | When a one-shot run started a provider | [Process cleanup report](#process-cleanup). |
 | `permission_denials` | object | When any were reported | See [permission denials](#permission-denials). |
 | `provider` | `"claude"`, `"codex"` or null | Always | Null only for an [intake rejection](run.md#validation). |
 | `provenance` | object | Always | See [provenance](#provenance). |
@@ -78,7 +79,7 @@ SHOULD ignore unknown fields. New optional fields MAY be added within
 | `cost_usd` | number or null | Always | Provider-reported cost. |
 | `duration_ms` | integer | Always | Elapsed time as measured by the surface that ran the turn, excluding prompt editing. The CLI and the MCP `run` tool measure it. A result returned directly by the library [execute](library.md#operations) operation carries 0. |
 | `error` | object or null | Always | See [errors](#errors). Non-null exactly when the status is `failed`, `timed_out` or `cancelled`. |
-| `invocation` | object | Exactly when the status is `planned` | `binary`, `cwd`, `args`, `stdin_bytes`, and `env`. |
+| `invocation` | object | Exactly when the status is `planned` | `binary`, `cwd`, `args`, `stdin_bytes` (full input, including any instructions and separator), `env`, `instructions_bytes` when instructions were applied (instructions alone), and `profile` when a named profile was used. |
 | `access` | string | Always | `read`, `edit` or `inherit`. |
 | `net` | boolean | When `access` is `read` or `edit` | The network opt-in. |
 | `net_note` | string | When the provider has one | See [networking](access.md#networking). |
@@ -93,6 +94,28 @@ replacement character when serialized.
 
 Current behavior (non-normative): an intake rejection reports `access:
 "inherit"` and no `env`, because nothing was resolved.
+
+## Process cleanup
+
+| Field | Meaning |
+| --- | --- |
+| `state` | `clean` if no tracked survivor was seen, `leftovers` if one or more survivors were observed or suspected, or `unavailable` if process observation failed, timed out, or is unsupported. |
+| `tracked` | Count of distinct process identities tracked so far, capped at 4096. |
+| `tracking_truncated` | True when the tracking or process listing limit was reached. Each listing visits at most 16,384 entries. |
+| `leftovers` | Up to 32 observed or suspected survivors. Each has `pid`, `pgid`, `name`, and `verified`. |
+| `leftovers_truncated` | True when more than 32 tracked survivors were seen. |
+
+The final listing can discover additional processes. If a tracked PID still
+exists and Due cannot read its start time, the entry has `verified: false`,
+`name: null`, and the last observed `pgid`. Verified entries carry the
+kernel's short process name without arguments.
+
+`clean` means no tracked survivor was seen. Check `tracking_truncated` for
+observation limits. A process that starts and detaches between samples can be
+missed. Due reports empty `leftovers` when observation is unavailable,
+including when final observation takes longer than two seconds. Cleanup
+reporting leaves the status and exit code unchanged.
+See [cleanup guarantees](lifecycle.md#cleanup-guarantees).
 
 ## Status
 

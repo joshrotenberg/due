@@ -38,6 +38,10 @@ Available fields include native `session_id`, child `pid`/Unix `pgid`,
 byte counts, and `idle_ms`.
 `run_started` carries `correlation_id` when you supply `--correlation-id TEXT`.
 The result carries the same caller label.
+After the provider settles, `cleanup` carries the fields from the
+[result's cleanup report](results.md#process-cleanup). It can include the
+kernel's short names of surviving processes even without `--trace-detail`.
+This record leaves the `idle_ms` activity clock running.
 `run_finished` includes status, exit code, error kind, usage, and available cost.
 Its `scope: "execution"` describes the normalized execution outcome before final
 result delivery. A later stdout or result-file write failure makes Due exit 1.

@@ -1,4 +1,4 @@
-use super::FILES;
+use super::{ALIASES, FILES, REMOVED};
 use regex::Regex;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -8,14 +8,38 @@ use std::{
 
 #[test]
 fn reference_names_are_unique_across_the_tree() {
-    // Both entry names and reference stems share the CLI's short-name namespace.
-    let mut names = BTreeSet::from(["session"]);
+    // Entry names, reference stems and aliases share the CLI's short-name namespace.
+    let mut names: BTreeSet<_> = ALIASES.iter().map(|&(alias, _)| alias).collect();
     for file in FILES {
         assert!(
             names.insert(file.name()),
             "duplicate name at {}",
             file.path()
         );
+    }
+}
+
+#[test]
+fn aliases_resolve_to_their_targets() {
+    for &(alias, target) in ALIASES {
+        let file = FILES.iter().find(|f| f.name() == target).unwrap();
+        if file.content.is_some() {
+            assert_eq!(super::find(alias).unwrap().path(), file.path());
+        }
+    }
+}
+
+#[test]
+fn removed_paths_are_gone_from_the_source_tree_and_still_managed() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for &path in REMOVED {
+        assert!(path.starts_with("plugin/due/skills/"), "{path}");
+        assert!(
+            !root.join(path).exists(),
+            "{path} is still in the source tree"
+        );
+        assert!(FILES.iter().all(|f| f.package_path != path), "{path}");
+        assert!(super::disabled_paths().any(|p| p == path), "{path}");
     }
 }
 
@@ -31,7 +55,7 @@ fn all_skill_cross_references_resolve() {
     let names = FILES
         .iter()
         .map(|f| f.name())
-        .chain(["session"])
+        .chain(ALIASES.iter().map(|&(alias, _)| alias))
         .collect::<Vec<_>>()
         .join("|");
     let named_guide = Regex::new(&format!(

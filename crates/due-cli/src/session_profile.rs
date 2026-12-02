@@ -78,6 +78,11 @@ impl OpenInput {
         if profile.prompt.is_some() {
             return Err("request profile contains prompt; supply prompts with turn.start".into());
         }
+        if profile.instructions.is_some() {
+            return Err(
+                "request profile contains instructions, which are supported only by due run".into(),
+            );
+        }
         if profile.access.is_some() {
             return Err(
                 "request profile contains access, which is supported only by due run".into(),

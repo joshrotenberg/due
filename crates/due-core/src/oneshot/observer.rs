@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-use crate::result::InvocationEnv;
+use crate::result::{Cleanup, InvocationEnv};
 
 /// Categories describe observed native activity, not equal units of work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -58,6 +58,8 @@ pub trait RunObserver: Send + Sync + 'static {
     fn network_enabled(&self) {}
     /// Reports the child PID and its process group, when available.
     fn spawned(&self, _pid: u32, _pgid: Option<u32>) {}
+    /// Reports process observations after the one-shot wrapper settles.
+    fn cleanup(&self, _cleanup: &Cleanup) {}
     /// Reports a native session ID observed during the run.
     fn session(&self, _id: &str) {}
     /// Reports a lifecycle event identified by a static label.

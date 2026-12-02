@@ -3,7 +3,7 @@
 use std::{io, path::PathBuf};
 
 use clap::ValueEnum;
-use due_core::oneshot::validate_env_names;
+use due_core::{oneshot::validate_env_names, types::MAX_INPUT};
 use serde::{Deserialize, Deserializer, de};
 
 use crate::{
@@ -21,6 +21,8 @@ pub(crate) struct Request {
     pub(crate) provider: Option<String>,
     #[serde(default, deserialize_with = "present_string")]
     pub(crate) prompt: Option<String>,
+    #[serde(default, deserialize_with = "present_string")]
+    pub(crate) instructions: Option<String>,
     pub(crate) model: Option<String>,
     pub(crate) effort: Option<String>,
     #[serde(default, deserialize_with = "present_string")]
@@ -56,6 +58,10 @@ fn env_names<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, 
 }
 
 fn read_request(input: &RunCommand) -> Result<Request, RunError> {
+    if let Some(name) = &input.profile {
+        let (path, source) = crate::profiles::read(name)?;
+        return decode_from(&source, &format!("profile file {}", path.display()));
+    }
     let Some(path) = &input.request else {
         return Ok(Request::default());
     };
@@ -77,8 +83,12 @@ fn read_request(input: &RunCommand) -> Result<Request, RunError> {
 
 /// Parse the existing versioned profile before any caller-specific overlay.
 pub(crate) fn decode(source: &str) -> Result<Request, RunError> {
+    decode_from(source, "--request")
+}
+
+fn decode_from(source: &str, label: &str) -> Result<Request, RunError> {
     let request: Request = serde_json::from_str(source)
-        .map_err(|error| RunError::invalid(format!("invalid --request JSON: {error}")))?;
+        .map_err(|error| RunError::invalid(format!("invalid {label} JSON: {error}")))?;
     if request.schema_version != 1 {
         return Err(RunError::invalid(format!(
             "unsupported request schema_version {}; expected 1",
@@ -107,6 +117,22 @@ pub fn resolve(
             .map_err(|error| RunError::invalid(format!("invalid request provider: {error}")))?,
     };
     *known_provider = Some(provider);
+    let instructions = if input.no_instructions {
+        None
+    } else {
+        request.instructions
+    };
+    if let Some(instructions) = &instructions {
+        // Leave room for the two-byte separator and a one-byte prompt.
+        if instructions.len() > MAX_INPUT - 3 {
+            return Err(RunError::invalid(
+                "instructions must leave room for a prompt within 1 MiB",
+            ));
+        }
+        if instructions.trim().is_empty() {
+            return Err(RunError::invalid("instructions must not be blank"));
+        }
+    }
     let prompt = if input.editor {
         PromptSource::Editor(request.prompt)
     } else if input.stdin {
@@ -206,8 +232,10 @@ pub fn resolve(
         input.native_args
     };
     Ok(RunArgs {
+        profile: input.profile,
         provider,
         prompt,
+        instructions,
         model,
         effort,
         access,

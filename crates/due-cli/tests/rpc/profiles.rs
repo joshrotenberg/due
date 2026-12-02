@@ -232,6 +232,23 @@ fn profile_structure_and_task_fields_are_rejected_before_native_launch() {
 }
 
 #[test]
+fn resident_profiles_reject_instructions_before_launch() {
+    let mut client = Client::new(false);
+    let request = profile(
+        &client,
+        json!({"schema_version":1, "provider":"codex", "instructions":"Private rules"}),
+    );
+    let reply = client.call("session.open", options(&client, &request));
+    assert_eq!(reply["error"]["code"], -32602);
+    assert_eq!(
+        reply["error"]["message"],
+        "Invalid params: request profile contains instructions, which are supported only by due run"
+    );
+    assert!(!client.dir.path().join("pid").exists());
+    client.eof();
+}
+
+#[test]
 fn resident_profiles_reject_run_access_before_launch() {
     let mut client = Client::new(false);
     let request = profile(

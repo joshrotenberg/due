@@ -9,7 +9,7 @@ contract per turn: each resident turn's `turn_finished` result uses the
 vocabulary below (`status`, `text`, `session_id`, `error`, `usage`), with
 `run_id` set to the Due turn ID, and RPC-level errors are JSON-RPC codes
 documented in `setup/references/rpc.md` (RPC builds). For request and profile files
-shared by `due run` and `due rpc`, see `delegate/references/profiles.md`.
+shared by `due run` and `due rpc`, see `configure/references/requests.md`.
 
 `due schema request`, `due schema result`, and `due schema trace` export the
 installed contracts as JSON Schema without a provider or network.
@@ -50,9 +50,14 @@ empty. Neither accepts null. `--no-ephemeral` overrides profile true; final resu
 conflicts with ephemeral true. Native arguments after `--` replace the entire list;
 `--clear-native-args` clears it, while a bare `--` inherits it.
 
-`--prompt` and `--stdin` each replace the file prompt. `--request - --stdin` is
-invalid because both would consume stdin. Request cwd/schema paths use the
-caller's cwd, not the file directory. Native argument paths use provider rules.
+`--prompt` and `--stdin` each replace the file prompt. A request's
+`instructions` field supplies a non-blank UTF-8 string of at most 1 MiB.
+Due prepends it to the final prompt, including after `--editor`, with two
+newline bytes between the strings. The combined input must fit in 1 MiB.
+Use `--no-instructions` to omit it for one run.
+
+`--request - --stdin` is invalid because both would consume stdin. Request
+cwd/schema paths use the caller's cwd. Native argument paths use provider rules.
 Output, result file, correlation ID, binary, dry-run, and tracing controls
 are CLI-only. The request schema checks shape. `--dry-run` also checks the
 merged task, native conflicts, cwd, and schema JSON before preparing a plan.
@@ -163,6 +168,17 @@ validate constraints, convert incompatible schemas, repair answers, or retry.
 - `usage` holds nullable native counters; cache accounting differs by provider.
   Do not infer missing totals. `cost_usd` is available Claude cost, otherwise null.
 - `duration_ms` includes Due input, setup, execution, and cleanup time.
+- `cleanup` appears after a one-shot provider starts. Its state is `clean`
+  when no tracked survivor was seen, `leftovers` when one was seen, or
+  `unavailable` when listing failed, timed out, or is unsupported. `tracked` counts up to
+  4096 process identities and `tracking_truncated` flags a tracking or listing
+  limit. `leftovers` contains up to 32 entries with `pid`, `pgid`, `name`,
+  and `verified`. If Due cannot confirm a still-existing PID's start time,
+  it reports `verified: false`, `name: null`, and the last observed `pgid`.
+  `leftovers_truncated` flags additional candidates. Final observation can
+  find new survivors and waits at most two seconds after the wrapper returns.
+  Processes can detach between samples and escape observation. The report
+  leaves status and exit code unchanged.
 - `resume_check` describes a resumed run's local session check, including on
   dry runs. Its `outcome` is `clear`, `refused`, `not_found`, `unavailable`,
   or `skipped`. Refusals add `reason`, `state`, and `holder` when known.
@@ -215,6 +231,9 @@ errors after resolution identify the selected provider in the same envelope.
 Intake precedes tracing: errors may print plain stderr even with `--trace=json`,
 and no trace file is created when intake fails.
 Successful dry runs have `status: planned` and an `invocation`, with no provider execution.
+When instructions apply, the plan's `stdin_bytes` and the `prompt_ready` record's
+`prompt_bytes` cover the combined input. Both also report `instructions_bytes`
+for the instructions alone.
 
 A valid schema or successful execution does not verify artifacts or side effects.
 Check claimed changes and actions against the workspace or authorized external system.

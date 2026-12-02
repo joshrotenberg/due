@@ -48,10 +48,13 @@ result and the start of a trace to your caller's records.
 | Option | Behavior |
 | --- | --- |
 | `--request FILE\|-` | Read a versioned JSON request or partial profile; explicit CLI values override it. |
+| `--profile NAME` | Load a [named request profile](profiles.md#named-profiles). Conflicts with `--request`. |
+| `--list-profiles` | Print the selected profile directory and available names. Accepts only `--output`. |
 | `--provider claude\|codex` | Select the native CLI; required after merging request and flags. |
 | `-p, --prompt TEXT` | Prompt text, replacing any profile prompt. |
 | `--stdin` | Read the entire UTF-8 prompt, replacing any profile prompt. Conflicts with `--request -`. |
 | `--editor` | Edit the prompt on a controlling terminal on Unix. Starts with the profile prompt if supplied. |
+| `--no-instructions` | Skip standing instructions from the request or profile for this run. |
 | `--model ID` | Native model name/alias. Omitted values inherit the profile, then the provider default. |
 | `--effort low\|medium\|high` | Native effort level. Support and computation vary by provider/model. |
 | `--access read\|edit` | Apply the provider's isolated sandbox policy for this run. Omission inherits the profile, then native defaults. |
@@ -81,6 +84,9 @@ result and the start of a trace to your caller's records.
 Prompts from `--prompt`, `--stdin`, `--editor`, or a request file must be at most 1 MiB.
 Larger prompts are rejected as invalid input (exit status 2).
 Choose at most one of `--prompt`, `--stdin`, and `--editor`.
+A request or profile can supply standing `instructions`. Due prepends them
+with a blank line between the instructions and the final prompt. The 1 MiB
+limit includes both strings and the separator.
 
 Prompts always travel to the child through stdin. A prompt supplied on Due's own
 command line is still visible in Due's argv. Use `--stdin` or `--editor` when that matters.
@@ -96,7 +102,9 @@ directory. `--cwd` applies to the provider. Run Due in the foreground of
 the controlling terminal. The editor opens a private `due-prompt.md` file
 using that terminal for all three streams, even when Due's stdout is
 redirected or `--request -` reads from stdin.
-Markdown headings and trailing newlines are preserved.
+Markdown headings and trailing newlines are preserved. Due adds request
+instructions after editing, so the editor and any saved prompt file contain
+only the assignment.
 
 Without a controlling terminal, use `-p` or `--stdin`. Saving empty or
 whitespace-only text or exiting the editor with an error ends the run with
@@ -371,8 +379,11 @@ period. They then force-stop the remaining owned process group and reap the dire
 child before Due returns. Shutdown may extend beyond the execution deadline.
 Native interruption lets the CLI clean up tool processes in separate groups;
 forced group termination alone cannot reach those processes. Cleanup of escaped
-processes still depends on native cooperation. Other platforms use the wrappers'
-available process cleanup. Due performs no automatic retries.
+processes still depends on native cooperation. On Linux and macOS, the
+[cleanup report](results.md#process-cleanup) lists surviving processes that Due
+observed. Due sends no signals based on this report. `clean` means no tracked
+survivor was seen. A process that starts and detaches between samples can escape
+observation. Due performs no automatic retries.
 
 Handled signals during the provider turn produce a cancelled result and exit
 130 after cleanup. Timeouts exit 124.

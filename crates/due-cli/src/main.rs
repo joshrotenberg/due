@@ -8,6 +8,7 @@ mod mcp;
 #[cfg(feature = "pilot")]
 mod pilot;
 mod plugin;
+mod profiles;
 #[cfg(feature = "recall")]
 mod recall;
 #[cfg(all(unix, feature = "mcp-stdio"))]
@@ -31,6 +32,7 @@ use std::{
 };
 
 use due_core::oneshot::{self, RunObserver, RunOptions};
+use due_core::types::MAX_INPUT;
 
 use cli::{Command, Output, PromptSource, Provider, RunArgs, RunCommand, TraceFormat};
 use result::{RunError, RunResult};
@@ -63,6 +65,9 @@ async fn main() -> ExitCode {
 }
 
 async fn run_command(mut input: RunCommand) -> ExitCode {
+    if input.list_profiles {
+        return list_profiles(input.output);
+    }
     let mut start = Instant::now();
     let reservation = input
         .result_file
@@ -172,12 +177,20 @@ async fn run_command(mut input: RunCommand) -> ExitCode {
     };
     progress.started(&run, output.correlation_id.as_deref());
     let editor_failed = editor_prompt.as_ref().is_some_and(Result::is_err);
-    let mut result = match editor_prompt.unwrap_or_else(|| {
-        prepare_prompt(&run, &options)
-            .map_err(|error| Box::new(RunResult::new(run.provider).fail(error)))
-    }) {
+    let instructions = run.instructions.as_deref();
+    let instructions_bytes = instructions.map(str::len);
+    let prompt = editor_prompt
+        .unwrap_or_else(|| {
+            prepare_prompt(&run, &options)
+                .map_err(|error| Box::new(RunResult::new(run.provider).fail(error)))
+        })
+        .and_then(|prompt| {
+            compose_prompt(prompt, instructions)
+                .map_err(|error| Box::new(RunResult::new(run.provider).fail(error)))
+        });
+    let mut result = match prompt {
         Ok(prompt) => {
-            progress.prompt_ready(prompt.len());
+            progress.prompt_ready(prompt.len(), instructions_bytes);
             let period = run.trace_interval.unwrap_or(Duration::from_secs(5));
             // Input may have blocked since duration parsing. Check again at the
             // actual scheduling boundary instead of overflowing Instant::add.
@@ -234,12 +247,12 @@ async fn run_command(mut input: RunCommand) -> ExitCode {
         .with_schema_requested(run.schema.is_some());
     result.duration_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
     result.run_id = progress.run_id().map(str::to_owned);
-    if let Some(env) = result
-        .invocation
-        .as_ref()
-        .and_then(|plan| plan.env.as_ref())
-    {
-        progress.environment_warnings(env, false);
+    if let Some(plan) = &mut result.invocation {
+        plan.profile = run.profile;
+        plan.instructions_bytes = instructions_bytes;
+        if let Some(env) = &plan.env {
+            progress.environment_warnings(env, false);
+        }
     }
     progress.finished(&result);
     if let Some(guard) = guard {
@@ -260,6 +273,56 @@ async fn run_command(mut input: RunCommand) -> ExitCode {
         file.save(editor_json);
     }
     exit
+}
+
+fn list_profiles(format: Output) -> ExitCode {
+    let listing = profiles::directory().and_then(|dir| {
+        let names = profiles::list(&dir).map_err(|error| {
+            RunError::invalid(format!(
+                "cannot list profiles in {}: {error}",
+                dir.display()
+            ))
+        })?;
+        Ok((dir, names))
+    });
+    let (dir, names) = match listing {
+        Ok(listing) => listing,
+        Err(error) => {
+            let output = RunOutput {
+                format,
+                reservation: None,
+                correlation_id: None,
+                trace_json: false,
+            };
+            return finish_output(&output, &mut RunResult::rejected(error), true);
+        }
+    };
+    let write_listing = || -> io::Result<()> {
+        let mut stdout = io::stdout().lock();
+        match format {
+            Output::Text => {
+                writeln!(stdout, "{}", dir.display())?;
+                for name in names {
+                    writeln!(stdout, "{name}")?;
+                }
+            }
+            Output::Json => {
+                let listing = serde_json::json!({"dir": dir.to_string_lossy(), "profiles": names});
+                serde_json::to_writer(&mut stdout, &listing)?;
+                writeln!(stdout)?;
+            }
+        }
+        stdout.flush()
+    };
+    match write_listing() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            if error.kind() != io::ErrorKind::BrokenPipe {
+                editor::write_stderr_notice(format!("due: failed to write output: {error}"));
+            }
+            ExitCode::from(1)
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -398,6 +461,22 @@ fn prepare_prompt(run: &RunArgs, options: &RunOptions) -> Result<String, RunErro
     Ok(prompt)
 }
 
+fn compose_prompt(prompt: String, instructions: Option<&str>) -> Result<String, RunError> {
+    let Some(instructions) = instructions else {
+        return Ok(prompt);
+    };
+    if prompt.len() > MAX_INPUT {
+        return Err(RunError::invalid("prompt must be at most 1 MiB"));
+    }
+    const SEPARATOR: &str = "\n\n";
+    if instructions.len() + SEPARATOR.len() + prompt.len() > MAX_INPUT {
+        return Err(RunError::invalid(
+            "combined instructions and prompt must be at most 1 MiB",
+        ));
+    }
+    Ok(format!("{instructions}{SEPARATOR}{prompt}"))
+}
+
 fn render(
     output: Output,
     result: &RunResult,
@@ -410,6 +489,9 @@ fn render(
         Output::Text => {
             if let Some(invocation) = &result.invocation {
                 writeln!(stdout, "cwd: {}", invocation.cwd.display())?;
+                if let Some(profile) = &invocation.profile {
+                    writeln!(stdout, "profile: {profile}")?;
+                }
                 if let Some(access) = result.access {
                     writeln!(stdout, "access: {}", access.as_str())?;
                 }
@@ -448,6 +530,9 @@ fn render(
                     "stdin: {} bytes (prompt omitted)",
                     invocation.stdin_bytes
                 )?;
+                if let Some(bytes) = invocation.instructions_bytes {
+                    writeln!(stdout, "instructions: {bytes} bytes")?;
+                }
             } else if result.error.is_none() {
                 write!(stdout, "{}", result.text)?;
                 if !result.text.ends_with('\n') {

@@ -226,6 +226,9 @@ impl Progress {
             fields.insert("resumed".into(), json!(args.resume.is_some()));
             fields.insert("ephemeral".into(), json!(args.ephemeral));
             fields.insert("dry_run".into(), json!(args.dry_run));
+            if let Some(profile) = &args.profile {
+                fields.insert("profile".into(), json!(profile));
+            }
             if let Some(correlation_id) = correlation_id {
                 fields.insert("correlation_id".into(), json!(correlation_id));
             }
@@ -235,9 +238,12 @@ impl Progress {
         });
     }
 
-    pub fn prompt_ready(&self, bytes: usize) {
+    pub fn prompt_ready(&self, bytes: usize, instructions_bytes: Option<usize>) {
         self.emit("prompt_ready", true, |_, fields| {
             fields.insert("prompt_bytes".into(), json!(bytes));
+            if let Some(bytes) = instructions_bytes {
+                fields.insert("instructions_bytes".into(), json!(bytes));
+            }
         });
     }
 
@@ -616,6 +622,14 @@ impl RunObserver for Progress {
         self.emit("process_started", true, |state, _| {
             state.pid = Some(pid);
             state.pgid = pgid;
+        });
+    }
+
+    fn cleanup(&self, cleanup: &due_core::result::Cleanup) {
+        self.emit("cleanup", false, |_, fields| {
+            if let Value::Object(cleanup) = json!(cleanup) {
+                fields.extend(cleanup);
+            }
         });
     }
 

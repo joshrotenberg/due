@@ -12,6 +12,8 @@ use tempfile::TempDir;
 
 #[path = "request/editor.rs"]
 mod editor;
+#[path = "request/profiles.rs"]
+mod profiles;
 
 struct Fixture {
     root: TempDir,
@@ -35,6 +37,12 @@ impl Fixture {
     }
 
     fn command(&self, mode: &str) -> Command {
+        let mut command = self.run_command(mode);
+        command.args(["--binary", "bin/fake-provider"]);
+        command
+    }
+
+    fn run_command(&self, mode: &str) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_due"));
         command
             .env_clear()
@@ -45,7 +53,7 @@ impl Fixture {
             )
             .env("HOME", self.root.path().join("home"))
             .env("TMPDIR", self.root.path())
-            .args(["run", "--binary", "bin/fake-provider"])
+            .arg("run")
             .current_dir(self.root.path())
             .env("DUE_TEST_DIR", self.root.path().join("capture"))
             .env("DUE_TEST_PROVIDER", self.provider)
@@ -121,7 +129,12 @@ fn result(output: &Output, exit: i32, status: &str) -> Value {
 }
 
 fn stable_result(mut result: Value) -> Value {
-    result.as_object_mut().unwrap().remove("duration_ms");
+    let object = result.as_object_mut().unwrap();
+    object.remove("duration_ms");
+    // How many short-lived fixture processes a sample catches depends on timing.
+    if let Some(cleanup) = object.get_mut("cleanup").and_then(Value::as_object_mut) {
+        cleanup.remove("tracked");
+    }
     result
 }
 
@@ -676,8 +689,10 @@ fn partial_profile_inherits_values_and_can_explicitly_clear_native_args() {
 fn file_profile_prompt_can_be_replaced_from_stdin() {
     for provider in ["claude", "codex"] {
         let fixture = Fixture::new(provider);
-        let path = fixture
-            .request(&json!({"schema_version":1,"provider":provider,"prompt":"profile text"}));
+        let path = fixture.request(&json!({
+            "schema_version": 1, "provider": provider, "prompt": "profile text",
+            "instructions": "Standing instructions"
+        }));
         let mut child = fixture
             .command("success")
             .arg("--request")
@@ -693,8 +708,118 @@ fn file_profile_prompt_can_be_replaced_from_stdin() {
             .write_all(b"actual stdin prompt\n")
             .unwrap();
         result(&finish(child), 0, "succeeded");
-        assert_eq!(fixture.capture("stdin"), b"actual stdin prompt\n");
+        assert_eq!(
+            fixture.capture("stdin"),
+            b"Standing instructions\n\nactual stdin prompt\n"
+        );
     }
+}
+
+#[test]
+fn prompt_override_keeps_instructions_unless_cleared() {
+    let fixture = Fixture::new("codex");
+    for (instructions, clear, expected) in [
+        (Some("Private rules"), false, "Private rules\n\nReplacement"),
+        (Some("Private rules"), true, "Replacement"),
+        (None, true, "Replacement"),
+    ] {
+        let mut request = json!({"schema_version": 1, "provider": "codex", "prompt": "Default"});
+        if let Some(instructions) = instructions {
+            request["instructions"] = json!(instructions);
+        }
+        let mut command = fixture.command("success");
+        command
+            .arg("--request")
+            .arg(fixture.request(&request))
+            .args([
+                "--prompt",
+                "Replacement",
+                "--output",
+                "json",
+                "--trace=json",
+            ]);
+        if clear {
+            command.arg("--no-instructions");
+        }
+        let output = run(&mut command);
+        let value = result(&output, 0, "succeeded");
+        assert!(value.get("invocation").is_none());
+        assert_eq!(fixture.capture("stdin"), expected.as_bytes());
+        let trace = String::from_utf8(output.stderr).unwrap();
+        let ready = trace
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|record| record["event"] == "prompt_ready")
+            .unwrap();
+        assert_eq!(ready["prompt_bytes"], expected.len());
+        assert_eq!(
+            ready.get("instructions_bytes"),
+            instructions
+                .filter(|_| !clear)
+                .map(|text| json!(text.len()))
+                .as_ref()
+        );
+        assert!(!trace.contains("Private rules"));
+        assert!(!String::from_utf8_lossy(&output.stdout).contains("Private rules"));
+    }
+}
+
+#[test]
+fn request_checks_instruction_and_prompt_byte_limits() {
+    const LIMIT: usize = 1024 * 1024;
+    let fixture = Fixture::new("codex");
+    for (instructions, prompt, error) in [
+        (
+            "é".repeat(LIMIT / 2 + 1),
+            "p".into(),
+            Some("instructions must leave room for a prompt within 1 MiB"),
+        ),
+        (
+            "i".repeat(LIMIT - 2),
+            "p".into(),
+            Some("instructions must leave room for a prompt within 1 MiB"),
+        ),
+        (
+            "i".into(),
+            "p".repeat(LIMIT + 1),
+            Some("prompt must be at most 1 MiB"),
+        ),
+        (
+            "i".repeat(LIMIT - 3),
+            "pp".into(),
+            Some("combined instructions and prompt must be at most 1 MiB"),
+        ),
+        ("i".repeat(LIMIT - 3), "p".into(), None),
+        (
+            "".into(),
+            "p".into(),
+            Some("instructions must not be blank"),
+        ),
+        (
+            " \t\n".into(),
+            "p".into(),
+            Some("instructions must not be blank"),
+        ),
+        ("i".into(), " \n".into(), Some("prompt must not be empty")),
+    ] {
+        let request = fixture.request(&json!({
+            "schema_version": 1, "provider": "codex", "instructions": instructions, "prompt": prompt
+        }));
+        let output = run(fixture
+            .command("success")
+            .arg("--request")
+            .arg(request)
+            .args(["--dry-run", "--output", "json"]));
+        if let Some(error) = error {
+            let value = result(&output, 2, "failed");
+            assert_eq!(value["error"]["kind"], "invalid_input");
+            assert_eq!(value["error"]["message"], error);
+        } else {
+            let value = result(&output, 0, "planned");
+            assert_eq!(value["invocation"]["stdin_bytes"], LIMIT);
+        }
+    }
+    assert!(!fixture.was_spawned());
 }
 
 #[test]

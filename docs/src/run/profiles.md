@@ -20,20 +20,63 @@ due run --request task.json --no-ephemeral --resume native-session-id \
 cat task.json | due run --request - -p "Use this replacement prompt" --output json
 ```
 
-`due skills show profiles` covers the same files for `due run` and raw RPC,
+`due skills show requests` covers the same files for `due run` and raw RPC,
 including the narrower native options resident sessions accept.
+`due skills show configure` walks through defining a profile set with a user.
 
 Only `schema_version: 1` is required in the file. Supply a provider and a
 non-whitespace prompt through the request or CLI flags.
 The [request schema](../generated/schemas/request.md) describes the profile's
 structural shape; `due schema request` exports the installed version offline.
 The [full request](https://github.com/joshrotenberg/due/blob/main/examples/run-request.json) and [profile](https://github.com/joshrotenberg/due/blob/main/examples/profile.json)
-are examples. There is no profile search path, inheritance chain, or config store.
+are examples.
+
+## Named profiles
+
+Save the same JSON as `review.json` in the profile directory to run the
+following commands.
+
+```sh
+due run --list-profiles
+due run --profile review --stdin --dry-run --output json < task.txt
+```
+
+Due selects one directory using the first applicable source below.
+
+1. `DUE_PROFILES_DIR`, when set. Its value must be an absolute path.
+2. `$XDG_CONFIG_HOME/due/profiles`, when `XDG_CONFIG_HOME` is set. Its value
+   must be an absolute path.
+3. `$HOME/.config/due/profiles`, when `HOME` is set to an absolute path.
+
+The first set variable selects the directory even if it does not exist. A
+relative or empty value for that variable fails with `invalid_input`. Set
+`DUE_PROFILES_DIR` if none of the three variables is set. A missing profile
+fails with `invalid_input` (exit 2) and reports the attempted filename and up
+to 20 available names from the selected directory.
+
+Names have 1 to 64 ASCII letters, digits, underscores or hyphens. Use the name
+without the `.json` extension. Use `--profile=NAME` if the name starts with a
+hyphen. Due follows symlinks and requires the target to be a regular file.
+`--profile` conflicts with `--request` and uses the same schema, merge rules
+and validation. Relative `cwd` and `schema` paths resolve from the caller's
+directory.
+
+`--list-profiles` prints the directory followed by sorted names, one per line.
+With `--output json` it prints an object such as
+`{"dir":"/home/me/.config/due/profiles","profiles":["review"]}`. A missing or
+empty directory produces an empty list. Listing accepts only `--output` and
+starts no provider.
+
+A named profile appears as `invocation.profile` in the JSON dry-run plan,
+`profile: NAME` in the text plan, and `profile` on the `run_started` trace
+record. For execution results, see `provenance.requested` for the resolved model
+and effort.
 
 | Field | Accepted final value or default |
 | --- | --- |
 | `provider` | `claude` or `codex`; may be omitted but cannot be null. |
 | `prompt` | Non-whitespace literal string; may be omitted but cannot be null. |
+| `instructions` | Optional non-blank string for `due run`, at most 1 MiB of UTF-8 less 3 bytes, so the separator and a prompt still fit. RPC session profiles reject this field. |
 | `model` | Nonempty native model string; omitted or null keeps the provider default. |
 | `effort` | `low`, `medium`, `high`, or null. |
 | `access` | `read` or `edit`, for `due run` only. Remove the field from the profile to clear it. |
@@ -81,6 +124,17 @@ and `env_mode` from the profile and clear any pass-through or network grants.
 `--prompt` or `--stdin` replaces the profile prompt. `--editor` uses it as
 the initial text. `--request -` reads all stdin as JSON and can be combined
 with `--prompt` or `--editor`.
+
+Use `instructions` for standing guidance shared by all tasks using the
+profile. Due sends it before the final prompt, inserting two newline bytes
+between the two strings. The complete input must fit in 1 MiB. The editor
+shows the request prompt as its initial text and Due adds the instructions
+after editing. Use `--no-instructions` to skip them for one run.
+The JSON dry-run plan and `prompt_ready` trace record report
+`instructions_bytes` when instructions are applied. The plan's `stdin_bytes`
+and the trace's `prompt_bytes` count the complete input. Due does not copy the
+instruction text into results or traces, but provider output can quote it.
+
 Request `cwd` and `schema` paths resolve from the caller's directory, not the
 request file's directory. Native argument paths follow the native CLI's rules.
 `schema` names the model-answer schema, distinct from Due's request schema.

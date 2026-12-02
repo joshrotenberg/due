@@ -121,7 +121,8 @@ LEARN MORE:
   due skills show overview # Choose a workflow and get started
   due skills show use-cases # Decide whether Due fits and pick a pattern
   due skills show run # Prepare and verify one-shot assignments
-  due skills show profiles # Reuse JSON defaults and supply assignments
+  due skills show configure # Define profiles, access and plugin options
+  due skills show requests # Reuse JSON defaults and supply assignments
   due skills show contracts # Interpret results and structured answers
   due skills show observe # Monitor and summarize progress
 "#,
@@ -260,7 +261,8 @@ EXAMPLES:
     printf '%s\n' 'Review the diff.' | due run --provider codex --stdin
 
   Reuse a worker profile
-    due run --request worker.json -p 'Review the parser.' --dry-run
+    due run --list-profiles
+    due run --profile review -p 'Review the parser.' --dry-run
     due run --request worker.json -p 'Review the parser.' --output json
     due run --request worker.json -p Review --access read --no-net --no-env
 
@@ -329,7 +331,9 @@ PROFILES AND RESUME:
   --no-ephemeral overrides profile true. Native options after -- replace the
   entire native_args list. --clear-native-args clears it. A bare -- inherits
   it. --request - reads JSON from stdin and conflicts with --stdin.
-  See `due skills show profiles` for examples and resident-session differences.
+  --profile NAME loads NAME.json and conflicts with --request. Use
+  --profile=NAME when the name starts with a hyphen.
+  See `due skills show requests` for examples and resident-session differences.
 
 ACCESS:
   --access read permits file reads and commands. --access edit also permits
@@ -399,6 +403,7 @@ PROGRESS AND DEADLINES:
 
 PLANNING AND NATIVE OPTIONS:
   --dry-run validates and prepares the invocation without starting a provider.
+  Plans and trace start records identify the selected named profile.
   JSON plans report the resolved network policy and environment changes.
   A plan does not prove authentication, model support or effective native
   permissions. Plans can include native option values and schema content.
@@ -414,7 +419,10 @@ ENVIRONMENT VARIABLES:
   TMPDIR             Temporary directory on Unix, including editor files.
   TMP                Temporary parent directory on Windows when set.
   TEMP               Windows fallback temporary parent directory.
-  HOME               Base for default native session and pilot roots.
+  DUE_PROFILES_DIR   Absolute override for the named profile directory.
+  XDG_CONFIG_HOME    Absolute base for due/profiles without DUE_PROFILES_DIR.
+  HOME               Base for profiles and native sessions. Profile lookup
+                     requires an absolute HOME when it uses this fallback.
   CLAUDE_CONFIG_DIR  Claude Code session and process-record root for resume.
   CODEX_HOME         Codex session, archive and writer-lock root for resume.
   PILOT_STATE_DIR    Pilot state and holder root for resume checks.
@@ -430,9 +438,14 @@ ENVIRONMENT VARIABLES:
   OPENAI_BASE_URL          Codex API endpoint.
 
 FILES:
-  --request FILE and --schema FILE are read as JSON. Paths in a request, such
-  as cwd and schema, resolve from the caller's working directory even when
-  the profile file lives elsewhere.
+  --request FILE, --profile NAME and --schema FILE read JSON files. Named
+  profiles use DUE_PROFILES_DIR, then XDG_CONFIG_HOME/due/profiles, then
+  HOME/.config/due/profiles. The first set variable selects the directory.
+  Set DUE_PROFILES_DIR if none is set. Named profiles must be regular files.
+  Due follows symlinks. Paths such as cwd and schema in a request or profile
+  resolve from the caller's working directory.
+  Request instructions precede the final prompt with a blank line between
+  them. The full input must fit in 1 MiB. Use --no-instructions to skip them.
   --trace-file PATH creates a new JSONL log.
   --result-file PATH reserves a new file. At settlement it atomically
   replaces the empty file with the JSON result, regardless of stdout format.
@@ -445,6 +458,8 @@ FILES:
   With --access, Codex still reads ~/.codex/AGENTS.md.
 
 OUTPUT AND EXIT CODES:
+  --list-profiles prints the directory followed by one name per line.
+  It accepts only --output. JSON output has dir and profiles fields.
   Text stdout is the final answer. JSON stdout is one Due result envelope.
   Stderr carries diagnostics and progress. Inspect result.status, result.error
   and structured_output_present, then independently verify task artifacts.
@@ -459,7 +474,8 @@ OUTPUT AND EXIT CODES:
 
 LEARN MORE:
   due skills show run # Assignment scope, execution and verification
-  due skills show profiles # Configuration, precedence and paths
+  due skills show requests # Configuration, precedence and paths
+  due skills show configure # Build a profile set and check it
   due skills show contracts # Result fields, schemas and typed failures
   due skills show observe # Progress, trace delivery and cancellation"#;
 
@@ -536,7 +552,7 @@ OUTPUT AND EXIT CODES:
 
 LEARN MORE:
   due skills show rpc # Wire contract, parameters and permission shapes
-  due skills show profiles # Reuse JSON worker configuration
+  due skills show requests # Reuse JSON worker configuration
   due schema result # Normalized turn result fields"#;
 
 pub const SKILLS: &str = r#"GETTING STARTED:
@@ -547,13 +563,14 @@ EXAMPLES:
     due skills # List installed guides (same as list)
     due skills list --output json # Discover names and descriptions as JSON
     due skills show overview # Choose a workflow and find examples
-    due skills show profiles # Configure reusable JSON worker defaults
+    due skills show configure # Define profiles, access and plugin options
     due skills show contracts --output json
 
 GUIDES:
   delegate    One assignment, the CLI run guide and resident worker tools
   sessions    Local session history and live turns
   setup       Plugin installation and client setup
+  configure   Request profiles, access, environment and plugin options
   work-loop   Suggested workflow for larger orders
   Other skills and references depend on build features. Use list --all for
   reference paths. Legacy names such as run, profiles and session still work.
@@ -605,9 +622,9 @@ pub const PLUGIN: &str = r#"EXAMPLES:
     due plugin uninstall # Remove the plugin and its package
 
 SCOPE:
-  The plugin bundles the delegate, sessions, setup and work-loop skills, plus
-  recall and pilot in builds with those features. The commands manage a local
-  package and its registration through each selected host CLI.
+  The plugin bundles the delegate, sessions, setup, configure and work-loop
+  skills, plus recall and pilot in builds with those features. The commands
+  manage a local package and its registration through each selected host CLI.
   They do not install or remove Due or provider binaries, manage credentials,
   or start a model turn. --host both|claude|codex selects hosts and defaults
   to both. --install-dir, --claude-bin and --codex-bin apply to every
@@ -637,7 +654,8 @@ pub const PLUGIN_INSTALL: &str = r#"EXAMPLES:
 
 WHAT SETUP DOES:
   The binary embeds the manifests and the skills enabled in this build:
-  delegate, sessions, setup and work-loop, plus recall and pilot where built.
+  delegate, sessions, setup, configure and work-loop, plus recall and pilot
+  where built.
   Apply refreshes the managed package and registers it through each selected
   host CLI. Existing matching marketplace registrations are retained.
   Keep the package directory in place and due on the host's PATH. The caller
@@ -836,7 +854,7 @@ OUTPUT AND EXIT CODES:
   argument error.
 
 LEARN MORE:
-  due skills show profiles
+  due skills show requests
   due skills show contracts
   due skills show observe"#;
 

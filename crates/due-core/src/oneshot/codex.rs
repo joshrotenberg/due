@@ -16,7 +16,9 @@ use codex_wrapper::{
     QueryResult, TerminationSignal, TokenUsage, VersionCommand, exec::run_codex_cancellable,
 };
 
-use super::{ActivityKind, ActivityStatus, Context, Progress, RunOptions, access, output, rollout};
+use super::{
+    ActivityKind, ActivityStatus, Context, Progress, RunOptions, access, cleanup, output, rollout,
+};
 use crate::{
     result::{CliProvenance, ErrorKind, RunError, RunResult, Usage},
     types::Provider,
@@ -157,18 +159,18 @@ where
         // reach. Give its interrupt handler a bounded chance to clean them up.
         .termination_signal(TerminationSignal::Interrupt)
         .termination_grace(super::stop_grace());
-    if let Some(timeout) = run.timeout {
-        builder = builder.timeout(timeout);
-    }
     let Some(start) = crate::start::Start::begin_unless(cancel.as_mut()).await else {
         return cancelled();
     };
     let spawned = Arc::new(AtomicBool::new(false));
+    let monitor = Arc::new(cleanup::Monitor::default());
     builder = builder.on_spawn(Arc::new({
         let progress = progress.clone();
         let spawned = spawned.clone();
+        let monitor = monitor.clone();
         move |info| {
             spawned.store(true, Ordering::Relaxed);
+            monitor.started(info.pid, info.pgid);
             start.done();
             if report {
                 progress.spawned(info.pid, info.pgid);
@@ -179,21 +181,23 @@ where
         Ok(client) => client,
         Err(error) => return failure(error, &output_path),
     };
+    let mut timed_out = None;
+    let stop = monitor.stop(cancel, run.timeout, &mut timed_out);
     let (mut result, turn_started) = if report {
         let mut state = StreamState::default();
         let outcome = command
-            .stream(&client, cancel, |event| state.observe(event, progress))
+            .stream(&client, stop, |event| state.observe(event, progress))
             .await;
         let turn_started = state.turn_started;
         // The streaming API discards successful stderr. Failed processes still
         // carry diagnostics in their error; the default buffered path is unchanged.
         let result = match outcome {
             Ok(()) => state.finish(&output_path, run.resume.as_deref()),
-            Err(error) => state.fail(error, &output_path),
+            Err(error) => state.fail(restore_timeout(error, timed_out), &output_path),
         };
         (result, turn_started)
     } else {
-        match command.execute(&client, cancel).await {
+        match command.execute(&client, stop).await {
             Ok(output) => {
                 let mut result = parse(&output.stdout, &output_path, run.resume.as_deref());
                 result.diagnostics = super::output::diagnostic(&output.stderr);
@@ -205,10 +209,14 @@ where
                     Error::CommandFailed { stdout, .. } => turn_started_in(stdout),
                     _ => false,
                 };
-                (failure(error, &output_path), turn_started)
+                (
+                    failure(restore_timeout(error, timed_out), &output_path),
+                    turn_started,
+                )
             }
         }
     };
+    monitor.finish(&mut result, progress).await;
     if spawned.load(Ordering::Relaxed) {
         result.provenance.cli = cli;
     }
@@ -218,6 +226,21 @@ where
         return result;
     }
     configure(result, rollout, run.resume.as_deref()).await
+}
+
+fn restore_timeout(error: Error, timed_out: Option<u64>) -> Error {
+    match (error, timed_out) {
+        (Error::Cancelled { .. }, Some(timeout_seconds)) => Error::Timeout { timeout_seconds },
+        (Error::CleanupFailed { reason, cleanup }, Some(timeout_seconds))
+            if matches!(*reason, Error::Cancelled { .. }) =>
+        {
+            Error::CleanupFailed {
+                reason: Box::new(Error::Timeout { timeout_seconds }),
+                cleanup,
+            }
+        }
+        (error, _) => error,
+    }
 }
 
 fn client_builder(context: &Context) -> CodexBuilder {

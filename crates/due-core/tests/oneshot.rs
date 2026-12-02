@@ -200,6 +200,7 @@ async fn a_run_cancelled_before_it_starts_never_launches_the_provider() {
         let result =
             execute_with_parent_env(&fixture.options, PROMPT, Arc::new(()), async {}, || []).await;
         assert!(matches!(result.status, Status::Cancelled), "{result:?}");
+        assert!(result.cleanup.is_none(), "{result:?}");
         assert_eq!(
             result.error.unwrap().kind,
             ErrorKind::Cancelled,
