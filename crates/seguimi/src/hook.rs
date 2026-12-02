@@ -13,7 +13,7 @@ use crate::{
     config::{self, Config, Delivery},
     findings::{Id, Status},
     process,
-    state::{Definition, SessionKey, Store, Target},
+    state::{Definition, Owner, SessionKey, Store, Target},
 };
 
 const MAX_PAYLOAD_BYTES: u64 = 1024 * 1024;
@@ -144,14 +144,20 @@ fn infer_provider(path: Option<&std::path::Path>) -> Result<Provider> {
     Ok(file.provider.name().parse()?)
 }
 
+fn can_block(definition: &Definition, session: &SessionKey) -> bool {
+    definition.target.key == *session
+        && matches!(&definition.owner, Some(Owner::Session(owner)) if owner == session)
+        && !definition.paused
+        && matches!(definition.settings.delivery, Delivery::Push)
+}
+
 fn stop(store: &Store, key: &SessionKey) -> Result<Option<Value>> {
     let mut choices = Vec::new();
     for follower in store.session_followers(key)? {
         let Some(definition) = store.get_readable(follower) else {
             continue;
         };
-        if definition.target.key != *key || !matches!(definition.settings.delivery, Delivery::Push)
-        {
+        if !can_block(&definition, key) {
             continue;
         }
         for (&index, record) in &definition.findings {
@@ -168,9 +174,7 @@ fn stop(store: &Store, key: &SessionKey) -> Result<Option<Value>> {
     let mut selected = 0;
     for (_, id) in choices {
         store.update(id.follower, false, |definition| {
-            if definition.target.key != *key
-                || !matches!(definition.settings.delivery, Delivery::Push)
-            {
+            if !can_block(definition, key) {
                 return Ok(None);
             }
             let Some(record) = definition.findings.get_mut(&id.index).filter(|record| {
@@ -198,7 +202,7 @@ fn stop(store: &Store, key: &SessionKey) -> Result<Option<Value>> {
     if selected == 0 {
         return Ok(None);
     }
-    reason.push_str("\n[seguimi] Resolve, ack or dismiss these findings before stopping.");
+    reason.push_str("\n[seguimi] Use the `finding` tool with each finding ID and an action of `ack`, `dismiss` or `resolve` before stopping. If the follower is inactive, use `resume` first.");
     Ok(Some(json!({"decision":"block", "reason":reason})))
 }
 

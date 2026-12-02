@@ -50,14 +50,16 @@ pub struct Target {
     pub cwd: Option<PathBuf>,
 }
 
-pub const REVIEWER_SENTINEL: &str = "[seguimi reviewer session]";
-
 impl Target {
     pub fn is_reviewer(&self) -> bool {
         due_session::first_prompt(&self.file())
             .ok()
             .flatten()
-            .is_some_and(|prompt| prompt.trim_start().starts_with(REVIEWER_SENTINEL))
+            .is_some_and(|prompt| {
+                prompt
+                    .trim_start()
+                    .starts_with(crate::follower::REVIEWER_PROMPT_PREFIX)
+            })
     }
 
     pub fn file(&self) -> due_session::SessionFile {
@@ -610,7 +612,7 @@ impl Store {
         self.list_changed.notified().await;
     }
 
-    pub fn enter_server(&self, depth: u64) -> Result<Option<ServerRegistration>> {
+    pub fn enter_server(&self, depth: u64, max_depth: u64) -> Result<Option<ServerRegistration>> {
         let Some(identity) = process::identity() else {
             return Ok(None);
         };
@@ -626,7 +628,10 @@ impl Store {
             }
         }
         let path = dir.join(format!("{}.json", Self::host_prefix(identity)));
-        write(&path, &depth)?;
+        write(
+            &path,
+            &serde_json::json!({"depth":depth,"max_depth":max_depth}),
+        )?;
         Ok(Some(ServerRegistration { path }))
     }
 

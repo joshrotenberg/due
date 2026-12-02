@@ -103,7 +103,7 @@ tracks live verification.
 | `follow` | `{}` selects the current session. The result can suggest inactive followers in the same working directory. Pass `{"session":"SESSION_ID","provider":"codex"}` to select a session explicitly. A unique ID prefix also works. Pass `{"adopt":"FOLLOWER_ID"}` to reactivate an inactive follower under your registered session. Add `session` and optionally `provider` to retarget it. Pass per-follower settings as additional fields. |
 | `followers` | Lists local live followers and inactive followers in the current session's working directory. Pass `all:true` for all stored followers. Default rows include id, state, target, focus (120 characters), finding counts, budget and last review summary. Pass `detail:true` for settings, reviewer provenance, warnings, ownership, restore and lease information, and build identity. |
 | `updates` | Pass `id` and optionally `after` and `limit` (default 10). Each summary has id, event, severity, status, title and URI. Events include `new`, `reopened`, `recheck_confirmed` and `disputed`. The result includes the next cursor and a `more` count. Pass `detail:true` for detail and evidence. |
-| `finding` | Pass `id` and `action`: `get`, `ack`, `dismiss`, `resolve`, `reopen` or `note`. Pass `text` for a note. For `get`, use `fields` to select fields and `max_chars` to cap long strings. Id and status are always included. |
+| `finding` | Pass `id` and `action`: `get`, `ack`, `dismiss`, `resolve`, `reopen` or `note`. Pass `text` for a note. For `get`, use `fields` to select fields and `max_chars` to cap long strings. Use `notes_limit` and `rechecks_limit` to include more history, or zero for none. Id and status are always included. |
 | `review_now` | Pass `id` to queue a review outside the automatic schedule. A paused follower or an exhausted hourly budget rejects the request. A first manual review can use the latest existing turn. A resolution qualifies as a change until its first recheck. |
 | `pause`, `resume` | Pass `id` to suspend or resume review triggers. A running review can finish while paused. |
 | `configure` | Pass `id` and settings fields, for example `{"id":"FOLLOWER_ID","delivery":"quiet"}`. Reconfiguration settles an ongoing review and releases its worker. Changing the reviewer also releases an idle worker, so the next review opens a new one. |
@@ -147,9 +147,12 @@ metadata, supply `SEGUIMI_BUILD_COMMIT` or `GITHUB_SHA`; otherwise it reports
 Read any of these with `resources/read`. Use the schema resources to
 check field names before requesting detail. A finding view keeps full detail
 and evidence, and the five latest notes and verdicts, with counts of earlier
-entries. Both the tool and a URI such as
+entries. Use `notes_limit` and `rechecks_limit` in the tool or URI to change
+these limits. Both the tool and a URI such as
 `seguimi://findings/{id}?fields=title,detail&max_chars=400` support
-projection and character limits. Truncated text includes its original
+projection and character limits. Follower projections always include
+`id` and `state`. An empty query (`?` or `?fields=`) uses the default
+view. Truncated text includes its original
 character count. A finding's ID stays the same when it
 is updated or reopened. The originating review includes reviewer provenance
 and the CLI version when Due observed one. Finding timestamps and the review's
@@ -159,8 +162,9 @@ end. Findings created before this format have null creation times, ranges
 and review attribution when that information is unavailable.
 
 Clients can subscribe to a URI with `resources/subscribe` and unsubscribe
-with `resources/unsubscribe`. A `notifications/resources/updated` frame
-signals that the client can reread the URI. Review completions and finding
+with `resources/unsubscribe`, including a query string when used.
+A `notifications/resources/updated` frame identifies the URI whose
+requested view changed. Review completions and finding
 actions update subscribers, and the server also observes delivery changes
 made by hooks. When a follower is added, restored, adopted or removed, or
 a review adds findings, `notifications/resources/list_changed` tells
@@ -278,9 +282,10 @@ max_reopens = 2
   severity, a title of up to 200 characters, and the finding URI.
   `notes_per_delivery` caps push lines per follower per prompt or post-tool
   hook. Stop can block once per event on up to five new or delivered findings
-  at or above `block_severity`. It asks the host to resolve, ack or dismiss
-  them. Continuations marked `stop_hook_active` and subagents skip delivery. Use the
-  resource body or `finding` to read details.
+  at or above `block_severity` from unpaused followers owned by the target
+  session. The block names `finding` and the `ack`, `dismiss` and `resolve`
+  actions that clear it. Foreign-owned followers can still push findings.
+  Continuations marked `stop_hook_active` and subagent hooks do not block.
 - `offer` announces new findings once and points to `updates`. `quiet`
   leaves delivery to `updates`. Severities are `low`, `medium`, `high`, and
   `critical`.
@@ -296,7 +301,9 @@ max_reopens = 2
 `max_depth` defaults to 0. A nested MCP server finds its launcher via
 an owner-checked breadcrumb in
 `<password-home>/.local/state/seguimi-runtime/` (directory 0700, files
-0600). A legacy default state registry also guards ancestry. The home
+0600). If validation fails, seguimi logs the reason and still checks the
+legacy default state registry. It uses the launcher's recorded depth limit
+when present. The home
 comes from the password database. A provider running with the user's
 home as its writable working directory can still write these files.
 
@@ -307,9 +314,10 @@ with empty tools and resources and write no registration or breadcrumb.
 Hooks skip work under reviewer ancestry or positive worker depth.
 
 Recorded reviewer sessions and transcripts whose first user message starts
-with `[seguimi reviewer session]` are excluded from automatic selection,
-restore and adoption hints. An interactive SessionStart can clear an old
-reviewer record only if the transcript has no sentinel. To follow a reviewer
+with `[seguimi reviewer session]` and the fixed review instructions are
+excluded from automatic selection, restore and adoption hints. The marker
+alone is safe to paste. An interactive SessionStart can clear an old reviewer
+record when the transcript lacks the full prompt prefix. To follow a reviewer
 deliberately, set `max_depth >= 1` as needed and pass the session ID
 explicitly. These followers deliver through tools and resources only.
 
@@ -348,10 +356,11 @@ A new server restores the most recently active follower for each target
 owned by the same registered session. Older duplicates stay inactive.
 The original follower id, settings, findings, read cursor and pause state
 carry over. If SessionStart arrives after the initial 30-second retry
-window, tool and resource calls still check for it. A timer also checks
-every five seconds for up to ten minutes. An explicit `resume`,
-`review_now`, `configure`, `pause` or `finding` can reactivate an owned
-inactive follower. Each live follower holds an exclusive lease in the state
+window, a timer checks every five seconds for up to ten minutes. Reads
+never activate a follower. With restore enabled, `resume`, `review_now`,
+`configure`, `pause` and finding mutations can reactivate an owned inactive
+follower. If another follower is live for the same owner and target, the
+error names it. Each live follower holds an exclusive lease in the state
 directory, including during worker cleanup. Another server cannot restore,
 adopt or run it until the lease is free. Shutdown allows five seconds for
 worker cleanup.
@@ -364,10 +373,10 @@ A change of reviewer provider or working directory starts a fresh reviewer.
 Earlier findings retain their original session and stay out of the new
 session's hook notifications and Stop decisions.
 
-Set `restore = false` or `SEGUIMI_RESTORE=false` to disable general restore.
-With `auto_follow = true`, the current target still gets its newest saved
-follower or a new one if no saved definition exists. A follower already live
-in this server is reused.
+Set `restore = false` or `SEGUIMI_RESTORE=false` to leave activation of
+existing inactive followers to explicit `resume` or `follow` with `adopt`.
+With `auto_follow = true`, seguimi can still create a follower when no
+matching definition exists.
 
 Seguimi saves the last reviewed byte, transcript identity, and a hash of
 up to 4 KiB before the checkpoint. It catches up within the 512 KiB tail

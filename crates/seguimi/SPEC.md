@@ -8,7 +8,7 @@ repository.
 
 ## Status
 
-Updated with every change. Last updated 2026-12-02, after round 5d.
+Updated with every change. Last updated 2026-12-02, after the post-5d fixes.
 
 ### Verified live
 
@@ -48,6 +48,9 @@ On the round 4b build:
   with both providers, late registration and paused restore, project-scoped
   listings, compact projections, document schemas, list refresh, recheck
   verdicts, and Stop blocking until findings are addressed.
+- Post-5d regression tests cover Stop ownership and pause handling, clearing
+  blocks through MCP, explicit and late restore, empty and mixed reviewer
+  replies, ancestor fallback, history limits and projected subscriptions.
 
 ### Does not work yet
 
@@ -62,6 +65,7 @@ On the round 4b build:
 | The working-tree snapshot omits committed-only changes. | Open |
 | Activity older than the 512 KiB transcript tail is skipped on catch-up. | Open |
 | A transcript rewritten outside the sampled 4 KiB before the saved position can go undetected. | Open |
+| Pasting the full reviewer prompt prefix as the first user message can classify an ordinary session as a reviewer. The marker by itself is safe. | Known edge |
 | Windows is not supported: process identity is Unix only. | Open |
 
 ### Not tested yet
@@ -72,7 +76,7 @@ On the round 4b build:
 | One CLI installed | Live fallback with only Claude Code or only Codex on PATH. Both cases are covered with fake providers. |
 | Restart and resume | Live native resume for all four pairs and lazy restore after a delayed Codex SessionStart. |
 | Finding lifecycle | Live manual `reopen`, disputed finding delivery and reading recheck verdict history. |
-| Delivery modes | Live Stop blocking on unaddressed findings, plus `offer` and `quiet`. |
+| Delivery modes | Live Stop with ownership and pause checks, plus `offer` and `quiet`. |
 | Other tools | Live `resume`, `unfollow` and `adopt`. |
 | Reviewer hooks | Hooks inside a real Codex reviewer under read access. |
 | Codex environment filtering | Live reviewer MCP with different launcher paths and the password-home breadcrumb directory. Covered with fake Codex. |
@@ -178,8 +182,11 @@ is the user's home can write there, so this boundary assumes the sandbox
 keeps that directory outside the session's writable roots.
 
 A nested server uses the nearest ancestor's breadcrumb for the state and
-configuration paths and the depth limit. It also recognizes pre-breadcrumb
-`servers/` records in the password-home default state directory. Effective
+configuration paths and the depth limit. If the breadcrumb path fails
+verification, seguimi logs the reason once and still checks `servers/`
+records in the password-home default state directory. It uses the launcher's
+recorded limit when present, and the default configuration for older
+depth-only records. Effective
 depth is the larger of the ancestor's depth plus one and
 `DUE_WORKER_DEPTH`. With neither signal it is zero. Debug builds accept
 `SEGUIMI_RUNTIME_DIR` for isolated tests. Release builds always use the
@@ -194,10 +201,11 @@ and performs no registry writes, lock waits, auto-follow or restore.
 Seguimi records reviewer sessions by provider and native ID at the
 follower's depth plus one. It prunes records after 30 days and when their
 followers are removed. Failures to record a reviewer are logged and retried
-on a later review. Independently, a first user message that begins with
-`[seguimi reviewer session]` classifies a transcript as a reviewer with at
-least depth 1. Every review prompt starts with that sentinel. SessionStart
-clears old classification only when the transcript has no sentinel.
+on a later review. Independently, a first user message beginning with
+`[seguimi reviewer session]` followed by seguimi's fixed review instructions
+classifies a transcript as a reviewer with at least depth 1. Every review
+prompt starts with that prefix. SessionStart can clear old classification
+when the transcript lacks the full prefix.
 Current-session resolution, auto-follow, restore and adoption hints exclude
 reviewers identified by either method.
 
@@ -218,7 +226,7 @@ configuration.
 | `follow` | Optional `session`, `provider`, `adopt` follower id and settings (section 10). | Short confirmation. Implicit follow can include a `hint` with inactive followers in the same working directory. |
 | `followers` | Optional `all` and `detail`, both false by default. | Live followers and inactive followers in the current session's working directory. `all` includes every stored follower. |
 | `updates` | `id`; optional `after`, `limit` (default 10) and `detail`. | A page of `id`, `event`, `severity`, `status`, `title` and `uri`, with a cursor and `more` count. `detail` includes evidence and explanation. |
-| `finding` | `id`, `action` (`get`, `ack`, `dismiss`, `resolve`, `reopen`, `note`), `text` for `note`; optional `fields` and `max_chars` for `get`. | A document for `get`, a short confirmation for mutations. |
+| `finding` | `id`, `action` (`get`, `ack`, `dismiss`, `resolve`, `reopen`, `note`), `text` for `note`; optional `fields`, `max_chars`, `notes_limit` and `rechecks_limit` for `get`. | A document for `get`, a short confirmation for mutations. |
 | `review_now` | `id`. | Queues a review. An exhausted budget reports the next available time, or says the budget is disabled. |
 | `pause`, `resume` | `id`. | Suspends or resumes triggers. A running review finishes. |
 | `configure` | `id` and settings fields. | Applies settings. A reviewer change releases the reviewer; the next review opens a new one. |
@@ -236,11 +244,13 @@ milliseconds. Updates report `new`, `reopened`, `recheck_confirmed` or
 `disputed`. Each page includes a finding at most once. A page starting at
 or before the shared read cursor advances it when there is progress.
 
-At most 16 live followers per server. Owned inactive followers are restored
-on a call to `resume`, `review_now`, `configure`, `pause` or `finding`,
-if the lease is free. A mutation otherwise requires a live local follower;
-errors explain inactive state, foreign ownership or another server's lease
-and point to `adopt`. `finding get` can read any stored finding.
+At most 16 live followers per server. With restore enabled, `resume`,
+`review_now`, `configure`, `pause` and mutations through `finding` can
+activate an owned inactive follower if its lease is free. If a live follower
+already has the same owner and target, the error identifies it. With
+`restore = false`, activation of an existing inactive follower requires an
+explicit `resume` or `follow` with `adopt`. Reads never activate followers.
+`finding get` can read any stored finding.
 
 Pass `{"adopt":"FOLLOWER_ID"}` to take over an inactive follower as the
 registered calling session. Its id, settings, pause state, findings, cursor
@@ -259,8 +269,8 @@ and points to `adopt`.
 
 | URI | Document |
 | --- | --- |
-| `seguimi://findings/{id}` | One finding (section 8). Use `fields` and `max_chars` like the tool, for example `?fields=title,detail&max_chars=400`. |
-| `seguimi://followers/{follower_id}` | Detailed follower document. Use `fields` to project its top-level fields. |
+| `seguimi://findings/{id}` | One finding (section 8). Accepts the same view options as the tool, for example `?fields=title,detail&max_chars=400`. |
+| `seguimi://followers/{follower_id}` | Detailed follower document. A `fields` projection always includes `id` and `state`. |
 | `seguimi://followers/{follower_id}/findings` | Paged summary index, with `limit` (default 10) and `after` (a finding id). `next_after` is null on the final page. |
 | `seguimi://schemas/{name}` | Static JSON Schema resources: `finding`, `follower`, `findings-index`, `update` and `review`. |
 
@@ -272,8 +282,10 @@ findings. Clients using raw MCP can pass `{"cursor":"all"}` to include
 follower documents and indexes across projects. Schemas are always
 listed on enabled servers. Tools advertise output schemas.
 
-Clients can subscribe to receive `notifications/resources/updated` when
-a document changes, including recheck verdicts and hook delivery. The
+An empty query (`?` or `?fields=`) reads the default view. Clients can
+subscribe to a URI with its query intact. The server sends
+`notifications/resources/updated` for that URI when the requested view
+changes. The
 resources capability declares `listChanged`. Adding, restoring, adopting
 or removing a follower, or adding findings, emits
 `notifications/resources/list_changed` so clients can refresh discovery.
@@ -384,11 +396,12 @@ The reviewer returns a JSON array of findings, a finding object, or a
 wrapper with a `findings` or `items` array, directly or nested one level.
 The wrapper can include a `rechecks` array.
 
-- A bare array or lone object must have a string `title` and at least one
-  of `severity`, `detail`, `evidence` or `fingerprint` on every finding.
-  A bare empty array means no findings only as the whole reply or the only
-  JSON value. Within fenced or bare candidates the last findings-shaped
-  value wins, with fenced JSON preferred.
+- Findings need a string `title` and at least one of `severity`, `detail`,
+  `evidence` or `fingerprint`. In a mixed array, readable entries survive
+  and skipped entries produce field warnings.
+- Fenced JSON takes precedence. A fenced empty array means no findings.
+  Outside fences, the last findings-shaped value wins, including an empty
+  array. Unrelated JSON values and code-like prose are ignored.
 - Missing, non-string and unknown severities become `low`. Evidence is kept
   as locations when possible and as text otherwise.
 - Missing fingerprints come from the title. Cleaning appends a hash only
@@ -435,8 +448,9 @@ even when resolved. A manual `reopen` resets the count and makes further
 rechecks possible.
 
 By default `finding get` and the resource include full detail and evidence,
-the last five notes and the last five rechecks. `notes_remaining` and
-`rechecks_remaining` count earlier entries. With `fields`, id and status
+the last five notes and the last five rechecks. Use `notes_limit` or
+`rechecks_limit` to read more, or zero to omit that history.
+`notes_remaining` and `rechecks_remaining` count earlier entries. With `fields`, id and status
 always remain. `max_chars` cuts detail, text evidence, notes and verdict
 explanations by character. The `truncated` map reports the original length
 of each shortened top-level text. Shortened entries carry
@@ -453,7 +467,7 @@ Hook events and their behavior, identical for both hosts:
 | --- | --- |
 | SessionStart | Register the session (section 4). |
 | UserPromptSubmit, PostToolUse | Deliver for followers that target this session, by mode. |
-| Stop | In `push`, block once per Stop event for new or delivered findings at or above `block_severity`. List up to five by severity, with the verification wording, and ask the host to resolve, ack or dismiss them. Skip `stop_hook_active`, acked, dismissed, resolved and disputed findings. |
+| Stop | In `push`, consider only unpaused followers owned by the target session. Block once per event for up to five `new` or `delivered` findings at or above `block_severity`. The message asks the host to use `finding` with `ack`, `dismiss` or `resolve`. Hooks skip blocking when `stop_hook_active` is set. |
 | SessionEnd | Remove the registration. |
 
 | Mode | Hook output |
@@ -472,7 +486,8 @@ Hook rules:
   the host's turn beyond its own short run (31 ms measured warm).
 - Hooks read only the per-session index for their payload's session. Push,
   offer, and Stop consider only findings that originated in that session,
-  including when a follower has been retargeted.
+  including when a follower has been retargeted. Foreign-owned followers
+  can still deliver push lines.
 
 ## 10. State and configuration
 
@@ -501,17 +516,17 @@ findings and open a fresh reviewer.
 
 Startup with restore or auto-follow enabled retries a missing nearest-host
 registration or a held exclusive lease with backoff for up to 30 seconds.
-After that initial window, if the registration is still missing, tool and
-resource calls check again, as does a five-second timer for up to ten minutes.
+After that initial window, if the registration is still missing, a
+five-second timer checks for up to ten minutes. Reads never start restoration.
 Checks continue until activation or registration settles. Skipped attempts
 and the outcome go to stderr. Several registrations on the
 same host require explicit session selection. Restore activates the most
 recently active saved follower per owner and target, using the existing id
 and pause state. Older duplicates and records owned by other sessions
 remain inactive in this server and may be adopted when their leases are free.
-Auto-follow skips a target only when this server already has a live follower
-for that owner and target. It otherwise activates the newest saved definition
-or creates one if none exists. This also applies with `restore = false`.
+Auto-follow creates a follower when there is no matching live or saved
+definition. With `restore = false`, matching saved followers remain inactive
+until explicit `resume` or `follow` with `adopt`.
 
 Configuration is TOML at `SEGUIMI_CONFIG`, else
 `$XDG_CONFIG_HOME/seguimi/config.toml`, else
@@ -519,7 +534,7 @@ Configuration is TOML at `SEGUIMI_CONFIG`, else
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `auto_follow` | `false` | Activate the newest saved follower for the current session or create one if needed. Can run with restore disabled. |
+| `auto_follow` | `false` | Create a follower for the current session when no matching definition exists. |
 | `restore` | `true` | Reactivate saved followers owned by the current session. |
 | `max_depth` | `0` | Maximum server and follower depth. Zero allows ordinary sessions only. |
 | `hooks.enabled` | `true` | Hook delivery on or off. |

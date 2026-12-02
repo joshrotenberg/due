@@ -306,11 +306,14 @@ impl Record {
             .is_none_or(|origin| origin == target)
     }
 
-    pub fn document(&self, id: Id, session: &SessionKey) -> serde_json::Value {
+    pub fn document(
+        &self,
+        id: Id,
+        session: &SessionKey,
+        view: &crate::documents::View,
+    ) -> serde_json::Value {
         let finding = &self.finding;
         let session = self.origin_session.as_ref().unwrap_or(session);
-        let mut rechecks = self.rechecks.iter().rev().take(5).collect::<Vec<_>>();
-        rechecks.reverse();
         let pending = self.pending_recheck.map(|_| Recheck {
             review: None,
             verdict: Verdict::Pending,
@@ -320,37 +323,42 @@ impl Record {
                 .unwrap_or_default(),
             detail: None,
         });
-        if let Some(pending) = &pending {
-            if rechecks.len() == 5 {
-                rechecks.remove(0);
-            }
-            rechecks.push(pending);
-        }
-        let notes = &self.notes[self.notes.len().saturating_sub(5)..];
+        let rechecks_limit = view.rechecks_limit.unwrap_or(5);
+        let historical_limit = rechecks_limit.saturating_sub(usize::from(pending.is_some()));
+        let rechecks = self.rechecks[self.rechecks.len().saturating_sub(historical_limit)..]
+            .iter()
+            .chain(pending.iter().filter(|_| rechecks_limit > 0))
+            .collect::<Vec<_>>();
+        let notes = &self.notes[self
+            .notes
+            .len()
+            .saturating_sub(view.notes_limit.unwrap_or(5))..];
         let rechecks_remaining =
             self.rechecks.len() + usize::from(pending.is_some()) - rechecks.len();
-        serde_json::to_value(crate::documents::FindingDocument {
-            id: id.to_string(),
-            follower: id.follower,
-            session,
-            severity: finding.severity,
-            title: &finding.title,
-            detail: &finding.detail,
-            evidence: &finding.evidence,
-            fingerprint: &finding.fingerprint,
-            status: self.status(),
-            created_at: self.created_at,
-            updated_at: self.updated_at,
-            review: self.review.as_ref(),
-            range: self.range,
-            notes,
-            reopens: self.reopens,
-            notes_remaining: self.notes.len() - notes.len(),
-            rechecks,
-            rechecks_remaining,
-            truncated: None,
-        })
-        .expect("finding document is serializable")
+        view.apply(
+            serde_json::to_value(crate::documents::FindingDocument {
+                id: id.to_string(),
+                follower: id.follower,
+                session,
+                severity: finding.severity,
+                title: &finding.title,
+                detail: &finding.detail,
+                evidence: &finding.evidence,
+                fingerprint: &finding.fingerprint,
+                status: self.status(),
+                created_at: self.created_at,
+                updated_at: self.updated_at,
+                review: self.review.as_ref(),
+                range: self.range,
+                notes,
+                reopens: self.reopens,
+                notes_remaining: self.notes.len() - notes.len(),
+                rechecks,
+                rechecks_remaining,
+                truncated: None,
+            })
+            .expect("finding document is serializable"),
+        )
     }
 
     pub fn push_line(&self, id: Id) -> String {
@@ -414,11 +422,14 @@ pub struct ReviewReply {
     pub warnings: Vec<String>,
 }
 
+fn has_finding_fields(value: &serde_json::Value) -> bool {
+    ["severity", "detail", "evidence", "fingerprint"]
+        .iter()
+        .any(|key| value.get(key).is_some())
+}
+
 fn finding_shape(value: &serde_json::Value) -> bool {
-    value.get("title").is_some_and(serde_json::Value::is_string)
-        && ["severity", "detail", "evidence", "fingerprint"]
-            .iter()
-            .any(|key| value.get(key).is_some())
+    value.get("title").is_some_and(serde_json::Value::is_string) && has_finding_fields(value)
 }
 
 fn wrapped(value: &serde_json::Value) -> Option<(&[serde_json::Value], &serde_json::Value)> {
@@ -472,23 +483,15 @@ pub fn parse(text: &str) -> Option<ReviewReply> {
             consumed = index + stream.byte_offset();
             values.push((fenced, value));
         }
-        // Standalone scalars also count when deciding whether an empty array
-        // was the reply's only JSON value. Ignore numbers embedded in prose.
-        values.extend(part.lines().filter_map(|line| {
-            let line = line.trim();
-            let value = serde_json::from_str::<Value>(line).ok()?;
-            (!value.is_array() && !value.is_object()).then_some((fenced, value))
-        }));
     }
-    let only = values.len() == 1;
     let (_, value) = values
         .iter()
         .filter(|(_, value)| {
             wrapped(value).is_some()
                 || finding_shape(value)
-                || value.as_array().is_some_and(|items| {
-                    (only || !items.is_empty()) && items.iter().all(finding_shape)
-                })
+                || value
+                    .as_array()
+                    .is_some_and(|items| items.is_empty() || items.iter().any(finding_shape))
         })
         .max_by_key(|(fenced, _)| *fenced)?;
     let mut reply = ReviewReply::default();
@@ -557,6 +560,9 @@ fn parse_finding(value: &serde_json::Value) -> Result<Finding, &'static str> {
         .map(str::trim)
         .filter(|title| !title.is_empty())
         .ok_or("title")?;
+    if !has_finding_fields(value) {
+        return Err("detail");
+    }
     let mut evidence: Evidence =
         serde_json::from_value(normalize_evidence(object.get("evidence").cloned()))
             .map_err(|_| "evidence")?;
@@ -729,7 +735,7 @@ mod tests {
 
     #[test]
     fn prefers_the_last_answer_without_selecting_objects_inside_it() {
-        let last = r#"{"findings":[{"title":"One"},{"title":"Two"}],"rechecks":[{"id":"b","verdict":"confirmed"}]}"#;
+        let last = r#"{"findings":[{"title":"One","detail":"First"},{"title":"Two","evidence":"Second"}],"rechecks":[{"id":"b","verdict":"confirmed"}]}"#;
         let text = format!(r#"Example: [{FINDING}]. Answer: {last}"#);
         let reply = parse(&text).unwrap();
         assert_eq!(reply.findings.len(), 2);
@@ -739,7 +745,6 @@ mod tests {
         let fenced = format!("```json\n{FINDING}\n```\n```json\n{last}\n```\n{FINDING}");
         assert_eq!(parse(&fenced).unwrap().findings[1].title, "Two");
         for text in [
-            format!("{FINDING} followed by prose containing []"),
             format!(r#"{FINDING} and example {{"title":"my-app","version":"1.0"}}"#),
             format!(r#"{{"review":{{"findings":[{FINDING}]}}}}"#),
             format!(r#"{{"items":[{FINDING}]}}"#),
@@ -747,7 +752,36 @@ mod tests {
             assert_eq!(parse(&text).unwrap().findings[0].title, "T");
         }
         assert!(parse(r#"[{"title":"project","version":"1.0"}]"#).is_none());
-        assert!(parse("[]\nnull").is_none());
+        assert!(parse("[]\nnull").unwrap().findings.is_empty());
+        assert!(
+            parse(&format!("{FINDING}\n[] then unrelated [1, 2]"))
+                .unwrap()
+                .findings
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn no_findings_survives_code_like_prose() {
+        for prose in [
+            "`args[0]` is bounds-checked. No findings.",
+            "The empty object {} is accepted.",
+            "The sample [1, 2] is handled.",
+        ] {
+            let reply = parse(&format!("{prose}\n```json\n[]\n```")).unwrap();
+            assert!(reply.findings.is_empty() && reply.warnings.is_empty());
+        }
+    }
+
+    #[test]
+    fn bare_arrays_keep_readable_findings_and_warn_about_the_rest() {
+        let reply = parse(&format!(
+            r#"[{FINDING},{{"title":"X","description":"not detail"}}]"#
+        ))
+        .unwrap();
+        assert_eq!(reply.findings.len(), 1);
+        assert_eq!(reply.skipped, 1);
+        assert_eq!(reply.warnings, [r#"Finding "X": unreadable detail field."#]);
     }
 
     #[test]

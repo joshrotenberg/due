@@ -50,7 +50,6 @@ struct App {
     live: Mutex<LiveFollowers>,
     resources: resources::Subscriptions,
     waiting_registration: AtomicBool,
-    late_restore: tokio::sync::Mutex<()>,
 }
 
 #[derive(Default)]
@@ -75,6 +74,20 @@ impl LiveFollowers {
         }
         Ok(())
     }
+}
+
+#[derive(Clone, Copy)]
+enum AccessFollower {
+    LiveOnly,
+    Restore,
+    Resume,
+}
+
+#[derive(Clone, Copy)]
+enum Activation {
+    Startup,
+    OnDemand,
+    Adopt,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -130,6 +143,10 @@ struct FindingInput {
     fields: Option<Vec<String>>,
     /// Maximum characters per long text field on get.
     max_chars: Option<usize>,
+    /// Notes to include on get, newest first in selection. Defaults to five; zero omits all.
+    notes_limit: Option<usize>,
+    /// Rechecks to include on get. Defaults to five; zero omits all.
+    rechecks_limit: Option<usize>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -467,8 +484,15 @@ impl App {
             return Err("Adopting requires a registered owner session.".into());
         };
         let control = self.patch_control(&definition, &target, patch)?;
-        self.activate_saved(&definition, lease, owner, target, control, false)
-            .await?;
+        self.activate_saved(
+            &definition,
+            lease,
+            owner,
+            target,
+            control,
+            Activation::Adopt,
+        )
+        .await?;
         Ok(confirmation(
             id,
             if definition.paused { "paused" } else { "idle" },
@@ -482,7 +506,7 @@ impl App {
         owner: Owner,
         target: Target,
         control: Control,
-        automatic: bool,
+        activation: Activation,
     ) -> Result<bool> {
         let retargeted = definition.target.key != target.key;
         let checkpoint = if retargeted {
@@ -500,13 +524,19 @@ impl App {
             Ok::<_, crate::Error>((target, history))
         })
         .await??;
-        if automatic && self.reviewer_target(&target)? {
+        if !matches!(activation, Activation::Adopt) && self.reviewer_target(&target)? {
             return Ok(false);
         }
         let depth = self.target_depth(&target, if retargeted { 0 } else { definition.depth })?;
         let mut live = self.live.lock().unwrap();
-        if automatic && self.has_live_target(&live, &owner, &target.key) {
-            return Ok(false);
+        match activation {
+            Activation::Startup if self.live_target(&live, &owner, &target.key).is_some() => {
+                return Ok(false);
+            }
+            Activation::OnDemand => {
+                self.check_live_sibling(&live, &owner, &target.key, definition.id)?
+            }
+            _ => {}
         }
         live.admit()?;
         let id = definition.id;
@@ -686,7 +716,7 @@ impl App {
         }
     }
 
-    async fn active_id(&self, id: Uuid, activate: bool) -> Result<Uuid> {
+    async fn active_id(&self, id: Uuid, access: AccessFollower) -> Result<Uuid> {
         if self
             .live
             .lock()
@@ -700,7 +730,26 @@ impl App {
         let definition = self.store.get(id)?.ok_or("unknown follower ID")?;
         let registrations = self.registrations()?;
         let current = Self::current(&registrations).ok().flatten();
-        if activate && self.restore_owned(&definition, current).await? {
+        let session_owner = definition.owner.as_ref().filter(|owner| {
+            matches!((owner, current), (Owner::Session(key), Some(target)) if *key == target.key)
+        });
+        let restore = match access {
+            AccessFollower::LiveOnly => false,
+            AccessFollower::Restore => self.config.restore,
+            AccessFollower::Resume => true,
+        };
+        if restore
+            && let (Some(owner), Some(current)) = (session_owner, current)
+            && self
+                .restore_one(
+                    id,
+                    owner,
+                    current,
+                    &definition.target.key,
+                    Activation::OnDemand,
+                )
+                .await?
+        {
             return Ok(id);
         }
         if self
@@ -719,6 +768,10 @@ impl App {
             && !self.owns(current.map(|target| &target.key), &definition)
         {
             "owned by another session"
+        } else if session_owner.is_some() && !self.config.restore {
+            return Err(format!(
+                "Follower {id} is inactive and restore is disabled. Use resume or follow with adopt."
+            ).into());
         } else {
             "inactive"
         };
@@ -728,35 +781,8 @@ impl App {
         )
     }
 
-    async fn restore_owned(
-        &self,
-        definition: &Definition,
-        current: Option<&Target>,
-    ) -> Result<bool> {
-        if self
-            .live
-            .lock()
-            .unwrap()
-            .followers
-            .get(&definition.id)
-            .is_some_and(Live::active)
-        {
-            return Ok(true);
-        }
-        let (Some(current), Some(owner @ Owner::Session(key))) =
-            (current, definition.owner.as_ref())
-        else {
-            return Ok(false);
-        };
-        if key != &current.key {
-            return Ok(false);
-        }
-        self.restore_one(definition.id, owner, current, &definition.target.key, false)
-            .await
-    }
-
-    async fn mutation_id(&self, id: &str, activate: bool) -> Result<Uuid> {
-        self.active_id(id.parse().map_err(|_| "invalid follower ID")?, activate)
+    async fn mutation_id(&self, id: &str, access: AccessFollower) -> Result<Uuid> {
+        self.active_id(id.parse().map_err(|_| "invalid follower ID")?, access)
             .await
     }
 
@@ -771,7 +797,9 @@ impl App {
     }
 
     async fn updates(&self, input: Updates) -> Result<Value> {
-        let id = self.mutation_id(&input.id, false).await?;
+        let id = self
+            .mutation_id(&input.id, AccessFollower::LiveOnly)
+            .await?;
         let limit = page_limit(input.limit)?;
         let mut response = None;
         self.store.update(id, true, |definition| {
@@ -825,15 +853,6 @@ impl App {
         }
         if matches!(input.action, FindingAction::Get) {
             let definition = self.store.get(id.follower)?.ok_or("unknown finding ID")?;
-            if let Ok(registrations) = self.registrations()
-                && let Ok(current) = Self::current(&registrations)
-                && let Err(error) = self.restore_owned(&definition, current).await
-            {
-                eprintln!(
-                    "seguimi: could not restore follower for finding get: {}",
-                    bounded_redaction(&error.to_string(), 1024)
-                );
-            }
             let record = definition
                 .findings
                 .get(&id.index)
@@ -841,13 +860,19 @@ impl App {
             let view = View {
                 fields: input.fields,
                 max_chars: input.max_chars,
+                notes_limit: input.notes_limit,
+                rechecks_limit: input.rechecks_limit,
             };
-            return Ok(view.apply(record.document(id, &definition.target.key)));
+            return Ok(record.document(id, &definition.target.key, &view));
         }
-        if input.fields.is_some() || input.max_chars.is_some() {
-            return Err("fields and max_chars are only accepted for the get action".into());
+        if input.fields.is_some()
+            || input.max_chars.is_some()
+            || input.notes_limit.is_some()
+            || input.rechecks_limit.is_some()
+        {
+            return Err("fields, max_chars, notes_limit and rechecks_limit are only accepted for the get action".into());
         }
-        let follower = self.active_id(id.follower, true).await?;
+        let follower = self.active_id(id.follower, AccessFollower::Restore).await?;
         self.update(follower, |definition| {
             let record = definition
                 .findings
@@ -886,7 +911,7 @@ impl App {
     }
 
     async fn review_now(&self, input: FollowerId) -> Result<Value> {
-        let id = self.mutation_id(&input.id, true).await?;
+        let id = self.mutation_id(&input.id, AccessFollower::Restore).await?;
         let live = self.live.lock().unwrap();
         let Some(follower) = live.followers.get(&id).filter(|worker| worker.active()) else {
             return Err("Follower became inactive. Use follow with adopt to start it.".into());
@@ -896,7 +921,12 @@ impl App {
     }
 
     async fn pause(&self, input: FollowerId, paused: bool) -> Result<Value> {
-        let id = self.mutation_id(&input.id, true).await?;
+        let access = if paused {
+            AccessFollower::Restore
+        } else {
+            AccessFollower::Resume
+        };
+        let id = self.mutation_id(&input.id, access).await?;
         let live = self.live.lock().unwrap();
         let follower = live
             .followers
@@ -912,7 +942,7 @@ impl App {
     }
 
     async fn configure(&self, input: Configure) -> Result<Value> {
-        let id = self.mutation_id(&input.id, true).await?;
+        let id = self.mutation_id(&input.id, AccessFollower::Restore).await?;
         let live = self.live.lock().unwrap();
         let mut control = None;
         let response = self.update(id, |definition| {
@@ -936,7 +966,9 @@ impl App {
     }
 
     async fn unfollow(&self, input: FollowerId) -> Result<Value> {
-        let id = self.mutation_id(&input.id, false).await?;
+        let id = self
+            .mutation_id(&input.id, AccessFollower::LiveOnly)
+            .await?;
         self.store.remove(id)?;
         self.notify_resource_list();
         let follower = self.live.lock().unwrap().followers.remove(&id);
@@ -946,13 +978,44 @@ impl App {
         Ok(confirmation(id, "removed"))
     }
 
-    fn has_live_target(&self, live: &LiveFollowers, owner: &Owner, target: &SessionKey) -> bool {
-        live.followers.iter().any(|(&id, follower)| {
-            follower.active()
+    fn live_target(
+        &self,
+        live: &LiveFollowers,
+        owner: &Owner,
+        target: &SessionKey,
+    ) -> Option<Uuid> {
+        live.followers.iter().find_map(|(&id, follower)| {
+            (follower.active()
                 && self.store.get_readable(id).is_some_and(|definition| {
                     definition.owner.as_ref() == Some(owner) && definition.target.key == *target
-                })
+                }))
+            .then_some(id)
         })
+    }
+
+    fn check_live_sibling(
+        &self,
+        live: &LiveFollowers,
+        owner: &Owner,
+        target: &SessionKey,
+        requested: Uuid,
+    ) -> Result<()> {
+        let conflict = |other| -> crate::Error {
+            format!("Follower {other} is already live for this owner and target.").into()
+        };
+        if let Some(other) = self.live_target(live, owner, target) {
+            return Err(conflict(other));
+        }
+        for other in self.store.ids()?.into_iter().filter(|id| *id != requested) {
+            if self.store.get_readable(other).is_some_and(|item| {
+                item.owner.as_ref() == Some(owner) && item.target.key == *target
+            }) && self.store.try_lease(other)?.is_none()
+                && self.store.get_readable(other).is_some()
+            {
+                return Err(conflict(other));
+            }
+        }
+        Ok(())
     }
 
     async fn startup(&self) -> Result<()> {
@@ -978,7 +1041,7 @@ impl App {
                 if registrations.is_empty() {
                     self.waiting_registration.store(true, Ordering::Release);
                     eprintln!(
-                        "seguimi startup: no registration yet; waiting for a tool or resource call or the next timer tick"
+                        "seguimi startup: no registration yet; waiting for the next timer tick"
                     );
                     return Ok(());
                 }
@@ -991,10 +1054,6 @@ impl App {
     }
 
     async fn maybe_restore(&self) {
-        if !self.waiting_registration.load(Ordering::Acquire) {
-            return;
-        }
-        let _guard = self.late_restore.lock().await;
         if !self.waiting_registration.load(Ordering::Acquire) {
             return;
         }
@@ -1041,11 +1100,7 @@ impl App {
             .ids()?
             .into_iter()
             .filter_map(|id| self.store.get_readable(id))
-            .filter(|item| {
-                item.owner.as_ref() == Some(&owner)
-                    && (self.config.restore
-                        || self.config.auto_follow && item.target.key == current.key)
-            })
+            .filter(|item| self.config.restore && item.owner.as_ref() == Some(&owner))
             .map(|item| (self.store.last_active(&item), item))
             .collect();
         saved.sort_unstable_by_key(|(at, item)| std::cmp::Reverse((*at, item.id)));
@@ -1064,10 +1119,16 @@ impl App {
                 }
                 continue;
             }
-            if self.has_live_target(&self.live.lock().unwrap(), &owner, key) {
+            if self
+                .live_target(&self.live.lock().unwrap(), &owner, key)
+                .is_some()
+            {
                 continue;
             }
-            match self.restore_one(id, &owner, current, key, true).await {
+            match self
+                .restore_one(id, &owner, current, key, Activation::Startup)
+                .await
+            {
                 Ok(true) => eprintln!("seguimi startup: restored follower {id}"),
                 Ok(false) => {
                     eprintln!(
@@ -1086,7 +1147,10 @@ impl App {
         }
         if self.config.auto_follow
             && !targets.contains(&(current.key.provider.as_str(), current.key.id.clone()))
-            && !self.has_live_target(&self.live.lock().unwrap(), &owner, &current.key)
+            && self
+                .live_target(&self.live.lock().unwrap(), &owner, &current.key)
+                .is_none()
+            && (self.config.restore || !self.has_saved_target(Some(&owner), &current.key)?)
         {
             match self
                 .start(
@@ -1113,7 +1177,7 @@ impl App {
         owner: &Owner,
         current: &Target,
         key: &SessionKey,
-        automatic: bool,
+        activation: Activation,
     ) -> Result<bool> {
         let Some(lease) = self.store.try_lease(id)? else {
             return Ok(false);
@@ -1125,6 +1189,9 @@ impl App {
         else {
             return Ok(false);
         };
+        if matches!(activation, Activation::OnDemand) {
+            self.check_live_sibling(&self.live.lock().unwrap(), owner, key, id)?;
+        }
         if self.reviewer_target(&definition.target)? {
             return Ok(false);
         }
@@ -1140,7 +1207,7 @@ impl App {
             owner.clone(),
             target,
             control,
-            automatic,
+            activation,
         )
         .await
     }
@@ -1509,7 +1576,7 @@ pub async fn serve() -> Result<()> {
             None
         });
     let store = Store::new(state_dir);
-    let _registration = store.enter_server(depth).unwrap_or_else(|error| {
+    let _registration = store.enter_server(depth, max_depth).unwrap_or_else(|error| {
         eprintln!("seguimi: server registry unavailable at depth {depth}, using breadcrumb and worker depth: {error}");
         None
     });
@@ -1535,7 +1602,6 @@ pub async fn serve() -> Result<()> {
         live: Mutex::default(),
         resources: resources::Subscriptions::default(),
         waiting_registration: AtomicBool::new(false),
-        late_restore: tokio::sync::Mutex::new(()),
     });
     let resource_app = app.clone();
     let mut transport = StdioTransport::new(router(app.clone()))

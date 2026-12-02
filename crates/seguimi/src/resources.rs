@@ -84,11 +84,10 @@ impl Uri {
         options: &Options,
     ) -> Result<Option<Value>> {
         match self {
-            Self::Finding(id) => Ok(definition.findings.get(&id.index).map(|record| {
-                options
-                    .view
-                    .apply(record.document(id, &definition.target.key))
-            })),
+            Self::Finding(id) => Ok(definition
+                .findings
+                .get(&id.index)
+                .map(|record| record.document(id, &definition.target.key, &options.view))),
             Self::Follower(id) => {
                 let live = app.live.lock().unwrap();
                 Ok(Some(options.view.apply(app.describe_follower(
@@ -159,17 +158,22 @@ fn decode(text: &str) -> Result<String> {
 impl Options {
     fn parse(uri: Uri, query: &str) -> Result<Self> {
         let mut options = Self::default();
-        for pair in query.split('&') {
+        for pair in query.split('&').filter(|pair| !pair.is_empty()) {
             let (key, value) = pair
                 .split_once('=')
                 .ok_or("expected name=value in resource query")?;
             let value = decode(value)?;
             match (key, uri) {
+                ("fields", _) if value.is_empty() => {}
                 ("fields", Uri::Finding(_) | Uri::Follower(_)) => {
                     options.view.fields = Some(value.split(',').map(str::to_owned).collect());
                 }
                 ("max_chars", Uri::Finding(_) | Uri::Follower(_)) => {
                     options.view.max_chars = Some(value.parse()?);
+                }
+                ("notes_limit", Uri::Finding(_)) => options.view.notes_limit = Some(value.parse()?),
+                ("rechecks_limit", Uri::Finding(_)) => {
+                    options.view.rechecks_limit = Some(value.parse()?)
                 }
                 ("limit", Uri::Index(_)) => {
                     options.limit = Some(value.parse()?);
@@ -247,6 +251,7 @@ pub(super) struct Subscriptions {
 
 struct Subscription {
     uri: Uri,
+    options: Options,
     snapshot: Option<u64>,
 }
 
@@ -305,13 +310,16 @@ impl App {
         subscribe: bool,
     ) -> std::result::Result<(), JsonRpcError> {
         let missing = || JsonRpcError::resource_not_found(uri);
-        let key: Uri = uri.parse().map_err(|_| missing())?;
+        let (base, query) = uri.split_once('?').unwrap_or((uri, ""));
+        let key: Uri = base.parse().map_err(|_| missing())?;
+        let options = Options::parse(key, query)
+            .map_err(|error| JsonRpcError::invalid_params(error.to_string()))?;
         let mut entries = self.resources.entries.lock().unwrap();
         if !subscribe && entries.remove(uri).is_some() {
             return Ok(());
         }
         let document = self
-            .resource_document(key, &Options::default())
+            .resource_document(key, &options)
             .map_err(|error| internal(&error))?
             .ok_or_else(missing)?;
         if subscribe && !entries.contains_key(uri) {
@@ -324,6 +332,7 @@ impl App {
                 uri.to_owned(),
                 Subscription {
                     uri: key,
+                    options,
                     snapshot: Some(snapshot(&document)),
                 },
             );
@@ -349,7 +358,7 @@ impl App {
                 .and_then(|definition| {
                     entry
                         .uri
-                        .document(self, definition, &Options::default())
+                        .document(self, definition, &entry.options)
                         .ok()
                         .flatten()
                 })
@@ -420,10 +429,22 @@ impl Service {
     }
 }
 
+fn default_static_view(base: &str, query: &str) -> bool {
+    matches!(query, "" | "fields=")
+        && base
+            .strip_prefix("seguimi://schemas/")
+            .is_some_and(|name| documents::SCHEMAS.contains(&name))
+}
+
+fn static_base(uri: &str) -> Option<&str> {
+    let (base, query) = uri.split_once('?')?;
+    default_static_view(base, query).then_some(base)
+}
+
 enum Request {
     List(bool),
     ReadQuery(String, Uri, String),
-    Other,
+    StaticRead(String),
     Subscribe(String),
     Unsubscribe(String),
 }
@@ -450,30 +471,47 @@ impl TowerService<RouterRequest> for Service {
                 Request::List(all)
             }
             McpRequest::ReadResource(params) => {
-                if let Some((base, query)) = params.uri.split_once('?')
-                    && let Ok(uri) = base.parse::<Uri>()
-                {
-                    let operation = Request::ReadQuery(params.uri.clone(), uri, query.to_owned());
-                    params.uri = base.to_owned();
-                    operation
-                } else {
-                    Request::Other
-                }
+                let Some((base, query)) = params.uri.split_once('?') else {
+                    return self.router.call(request);
+                };
+                let operation = match base.parse::<Uri>() {
+                    Ok(uri) => Request::ReadQuery(params.uri.clone(), uri, query.to_owned()),
+                    Err(_) if default_static_view(base, query) => {
+                        Request::StaticRead(params.uri.clone())
+                    }
+                    Err(_) => return self.router.call(request),
+                };
+                params.uri = base.to_owned();
+                operation
             }
-            McpRequest::SubscribeResource(params) => Request::Subscribe(params.uri.clone()),
-            McpRequest::UnsubscribeResource(params) => Request::Unsubscribe(params.uri.clone()),
-            McpRequest::CallTool(_)
-            | McpRequest::ListTools(_)
-            | McpRequest::ListResourceTemplates(_) => Request::Other,
+            McpRequest::SubscribeResource(params) => {
+                if let Some(base) = static_base(&params.uri) {
+                    params.uri = base.to_owned();
+                    return self.router.call(request);
+                }
+                Request::Subscribe(params.uri.clone())
+            }
+            McpRequest::UnsubscribeResource(params) => {
+                if let Some(base) = static_base(&params.uri) {
+                    params.uri = base.to_owned();
+                    return self.router.call(request);
+                }
+                Request::Unsubscribe(params.uri.clone())
+            }
             _ => return self.router.call(request),
         };
         let mut router = self.router.clone();
         let app = self.app.clone();
         Box::pin(async move {
-            app.maybe_restore().await;
             let mut response = router.call(request).await?;
             match operation {
-                Request::Other => {}
+                Request::StaticRead(uri) => {
+                    if let Ok(McpResponse::ReadResource(result)) = &mut response.inner {
+                        for content in &mut result.contents {
+                            content.uri.clone_from(&uri);
+                        }
+                    }
+                }
                 Request::List(all) => {
                     if let Ok(McpResponse::ListResources(page)) = &mut response.inner
                         && let Err(error) = app.listed_resources(all, &mut page.resources)

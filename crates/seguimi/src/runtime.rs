@@ -65,33 +65,85 @@ fn home() -> Result<PathBuf> {
 }
 
 #[cfg(unix)]
-fn paths(create: bool) -> Result<(PathBuf, PathBuf, Option<PathBuf>)> {
-    #[cfg(debug_assertions)]
-    if let Some(dir) = std::env::var_os("SEGUIMI_RUNTIME_DIR") {
-        let dir = std::path::absolute(dir)?;
-        return Ok((dir.clone(), dir.join("legacy-state"), None));
+struct RuntimePaths {
+    breadcrumbs: PathBuf,
+    legacy: PathBuf,
+    config: Option<PathBuf>,
+    home: Option<PathBuf>,
+}
+
+#[cfg(unix)]
+impl RuntimePaths {
+    fn from_home(home: PathBuf) -> Self {
+        let state = home.join(".local/state");
+        Self {
+            breadcrumbs: state.join("seguimi-runtime"),
+            legacy: state.join("seguimi"),
+            config: Some(home.join(".config/seguimi/config.toml")),
+            home: Some(home),
+        }
     }
 
-    use std::os::unix::fs::DirBuilderExt;
-    let home = home()?;
-    directory(&home, false)?;
-    let mut parent = home.clone();
-    for component in [".local", "state"] {
-        parent.push(component);
-        if create {
-            match fs::DirBuilder::new().mode(0o700).create(&parent) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error.into()),
+    fn resolve() -> Result<Self> {
+        #[cfg(debug_assertions)]
+        if let Some(dir) = std::env::var_os("SEGUIMI_RUNTIME_DIR") {
+            let breadcrumbs = std::path::absolute(dir)?;
+            return Ok(Self {
+                legacy: breadcrumbs.join("legacy-state"),
+                breadcrumbs,
+                config: None,
+                home: None,
+            });
+        }
+        Ok(Self::from_home(home()?))
+    }
+
+    fn prepare_breadcrumbs(&self, create: bool) -> Result<()> {
+        use std::os::unix::fs::DirBuilderExt;
+        fn create_private(path: &Path) -> Result<()> {
+            match fs::DirBuilder::new().mode(0o700).create(path) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+                Err(error) => Err(error.into()),
             }
         }
-        directory(&parent, false)?;
+        if let Some(home) = &self.home {
+            directory(home, false)?;
+            for parent in [home.join(".local"), home.join(".local/state")] {
+                if create {
+                    create_private(&parent)?;
+                }
+                directory(&parent, false)?;
+            }
+        }
+        if create {
+            create_private(&self.breadcrumbs)?;
+        }
+        directory(&self.breadcrumbs, true)
     }
-    Ok((
-        parent.join("seguimi-runtime"),
-        parent.join("seguimi"),
-        Some(home.join(".config/seguimi/config.toml")),
-    ))
+
+    fn use_breadcrumbs(&self, create: bool) -> bool {
+        static LOGGED: std::sync::Once = std::sync::Once::new();
+        match self.prepare_breadcrumbs(create) {
+            Ok(()) => true,
+            Err(error) => {
+                if create || !not_found(&error) {
+                    LOGGED.call_once(|| {
+                        eprintln!("seguimi: breadcrumb directory unavailable: {error}")
+                    });
+                }
+                false
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ServerRecord {
+    WithLimit { depth: u64, max_depth: Option<u64> },
+    Depth(u64),
 }
 
 #[cfg(unix)]
@@ -141,44 +193,69 @@ fn path_for(dir: &Path, identity: Identity) -> PathBuf {
 pub fn ancestor() -> Option<Breadcrumb> {
     #[cfg(unix)]
     {
-        let (dir, legacy, config_path) = logged(paths(false))?;
-        let use_dir = logged(directory(&dir, true)).is_some();
-        let servers = legacy.join("servers");
-        let use_legacy = logged(directory(&legacy, false)).is_some()
-            && logged(directory(&servers, false)).is_some();
-        process::ancestor_identities().find_map(|identity| {
-            if use_dir
-                && let Some(breadcrumb) =
-                    logged(read_record::<Breadcrumb>(&path_for(&dir, identity))).flatten()
-            {
-                if breadcrumb.identity == identity
-                    && breadcrumb.state_dir.is_absolute()
-                    && breadcrumb
-                        .config_path
-                        .as_ref()
-                        .is_none_or(|path| path.is_absolute())
-                {
-                    return Some(breadcrumb);
-                }
-                eprintln!("seguimi: ignoring mismatched runtime breadcrumb");
-            }
-            let depth = use_legacy
-                .then(|| logged(read_record::<u64>(&path_for(&servers, identity))).flatten())
-                .flatten()?;
-            // Legacy records do not carry a config limit. Use the default config.
-            let max_depth = crate::config::Config::load_at(config_path.as_deref(), false)
-                .map_or(0, |config| config.max_depth);
-            Some(Breadcrumb {
-                identity,
-                depth,
-                max_depth,
-                state_dir: legacy.clone(),
-                config_path: config_path.clone(),
-            })
-        })
+        let paths = logged(RuntimePaths::resolve())?;
+        find_ancestor(&paths, process::ancestor_identities())
     }
     #[cfg(not(unix))]
     None
+}
+
+#[cfg(unix)]
+fn find_ancestor(
+    paths: &RuntimePaths,
+    mut identities: impl Iterator<Item = Identity>,
+) -> Option<Breadcrumb> {
+    let use_breadcrumbs = paths.use_breadcrumbs(false);
+    let servers = paths.legacy.join("servers");
+    let use_legacy = logged(directory(&paths.legacy, false)).is_some()
+        && logged(directory(&servers, false)).is_some();
+    identities.find_map(|identity| {
+        if use_breadcrumbs
+            && let Some(breadcrumb) = logged(read_record::<Breadcrumb>(&path_for(
+                &paths.breadcrumbs,
+                identity,
+            )))
+            .flatten()
+        {
+            if breadcrumb.identity == identity
+                && breadcrumb.state_dir.is_absolute()
+                && breadcrumb
+                    .config_path
+                    .as_ref()
+                    .is_none_or(|path| path.is_absolute())
+            {
+                return Some(breadcrumb);
+            }
+            eprintln!("seguimi: ignoring mismatched runtime breadcrumb");
+        }
+        if !use_legacy {
+            return None;
+        }
+        let record =
+            logged(read_record::<ServerRecord>(&path_for(&servers, identity))).flatten()?;
+        let (depth, max_depth) = match record {
+            ServerRecord::WithLimit { depth, max_depth } => (depth, max_depth),
+            ServerRecord::Depth(depth) => (depth, None),
+        };
+        let max_depth = max_depth.unwrap_or_else(|| {
+            crate::config::Config::load_at(paths.config.as_deref(), false)
+                .map_or(0, |config| config.max_depth)
+        });
+        Some(Breadcrumb {
+            identity,
+            depth,
+            max_depth,
+            state_dir: paths.legacy.clone(),
+            config_path: paths.config.clone(),
+        })
+    })
+}
+
+#[cfg(unix)]
+fn not_found(error: &crate::Error) -> bool {
+    error
+        .downcast_ref::<io::Error>()
+        .is_some_and(|error| error.kind() == io::ErrorKind::NotFound)
 }
 
 #[cfg(unix)]
@@ -186,10 +263,7 @@ fn logged<T>(result: Result<T>) -> Option<T> {
     match result {
         Ok(value) => Some(value),
         Err(error) => {
-            if !error
-                .downcast_ref::<io::Error>()
-                .is_some_and(|error| error.kind() == io::ErrorKind::NotFound)
-            {
+            if !not_found(&error) {
                 eprintln!("seguimi: ignoring runtime record or directory: {error}");
             }
             None
@@ -216,14 +290,11 @@ pub fn publish(
     };
     #[cfg(unix)]
     {
-        use std::os::unix::fs::DirBuilderExt;
-        let (dir, _, _) = paths(true)?;
-        match fs::DirBuilder::new().mode(0o700).create(&dir) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error.into()),
+        let paths = RuntimePaths::resolve()?;
+        if !paths.use_breadcrumbs(true) {
+            return Ok(None);
         }
-        directory(&dir, true)?;
+        let dir = paths.breadcrumbs;
         for entry in fs::read_dir(&dir)? {
             let entry = entry?;
             let name = entry.file_name();
@@ -262,5 +333,41 @@ pub fn publish(
     {
         let _ = (identity, depth, max_depth, state_dir, config_path);
         Ok(None)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn bad_breadcrumb_parent_falls_back_to_the_launcher_record_and_limit() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let local = root.path().join("local");
+        fs::create_dir(&home).unwrap();
+        fs::create_dir(&local).unwrap();
+        symlink(&local, home.join(".local")).unwrap();
+        let paths = RuntimePaths::from_home(home);
+        let servers = paths.legacy.join("servers");
+        fs::create_dir_all(&servers).unwrap();
+        fs::set_permissions(&paths.legacy, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(&servers, fs::Permissions::from_mode(0o700)).unwrap();
+        let config = paths.config.as_ref().unwrap();
+        fs::create_dir_all(config.parent().unwrap()).unwrap();
+        fs::write(config, "max_depth = 1\n").unwrap();
+
+        let identity = Identity { pid: 17, start: 21 };
+        let path = path_for(&servers, identity);
+        assert!(paths.prepare_breadcrumbs(false).is_err());
+        state::write(&path, &serde_json::json!({"depth":2,"max_depth":7})).unwrap();
+        let ancestor = find_ancestor(&paths, std::iter::once(identity)).unwrap();
+        assert_eq!((ancestor.depth, ancestor.max_depth), (2, 7));
+        assert_eq!(ancestor.state_dir, paths.legacy);
+
+        state::write(&path, &2).unwrap();
+        let ancestor = find_ancestor(&paths, std::iter::once(identity)).unwrap();
+        assert_eq!((ancestor.depth, ancestor.max_depth), (2, 1));
     }
 }

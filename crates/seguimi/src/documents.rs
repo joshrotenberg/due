@@ -15,6 +15,8 @@ use crate::{
 pub struct View {
     pub fields: Option<Vec<String>>,
     pub max_chars: Option<usize>,
+    pub notes_limit: Option<usize>,
+    pub rechecks_limit: Option<usize>,
 }
 
 fn cut(value: &mut Value, limit: usize) -> Option<usize> {
@@ -32,7 +34,7 @@ impl View {
         let object = document.as_object_mut().expect("document is an object");
         if let Some(fields) = &self.fields {
             object.retain(|key, _| {
-                matches!(key.as_str(), "id" | "status")
+                matches!(key.as_str(), "id" | "status" | "state")
                     || fields.contains(key)
                     || key
                         .strip_suffix("_remaining")
@@ -95,11 +97,11 @@ pub struct FindingDocument<'a> {
     pub review: Option<&'a Attribution>,
     /// Transcript byte range reviewed.
     pub range: Option<Range>,
-    /// Most recent five notes, oldest first.
+    /// Most recent notes, oldest first. Defaults to five.
     pub notes: &'a [Note],
     /// Number of earlier notes omitted.
     pub notes_remaining: usize,
-    /// Most recent five rechecks, oldest first.
+    /// Most recent rechecks, oldest first. Defaults to five.
     pub rechecks: Vec<&'a Recheck>,
     /// Number of earlier rechecks omitted.
     pub rechecks_remaining: usize,
