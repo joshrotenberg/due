@@ -445,6 +445,33 @@ relative path.
 These are decided but not built. Each moves into the sections above when it
 lands.
 
+**Round 5c: fixes from live use**
+
+From the first live sessions on Claude Code and Codex:
+
+- `resources/list` returns nothing while followers exist. Reading a resource
+  by URI works.
+- `followers` reports a `new` count taken from the read cursor while no
+  finding has status `new`. Counts are split into per-status counts and an
+  `unread` count.
+- Reviewer defaults per provider (`[reviewers.claude]`, `[reviewers.codex]`):
+  model, effort, native arguments, profile and timeout. Today a reviewer runs
+  on the provider's own default, which can be its strongest model at its
+  highest effort.
+- A new follower's first review reads up to the whole 512 KiB transcript
+  tail. A smaller initial window applies to a new follower; the larger limit
+  stays for catch-up after a restart.
+- A finding that keeps being reopened by rechecks drives repeated fixes. After
+  `max_reopens` still-open verdicts (default 2) it becomes `disputed`: it is
+  delivered once with a note to ask the user, it never blocks Stop, and it is
+  no longer rechecked automatically.
+- Mid-turn reviews can judge a command that had not finished. The prompt
+  marks tool calls without a result as still running.
+- `followers` shows the review budget (limit, used, when it frees), and a
+  refused `review_now` says when one is available.
+- `followers` and `initialize` report the seguimi build, so a mismatch with
+  the documentation is visible.
+
 **Round 6: SQLite store**
 
 - SQLite is the only state store. The JSON state is migrated once.
@@ -473,6 +500,41 @@ lands.
 - `journal` keeps one living summary of the session.
 - Followers stay read-only. Read or edit access for followers may come
   later.
+
+**Later: trigger rules (to design)**
+
+Today a follower has four fixed triggers (turn end, tool-call count,
+interval, manual). The plan is to generalize them into a list of trigger
+rules per follower or assignment, each with its own parameters and cooldown,
+all sharing the review budget. Events would be queued in the SQLite store, so
+hooks and watchers can raise them and any follower can consume them.
+
+Candidate triggers from the session:
+
+- file edits (after N edits or N changed lines, or edits under given paths);
+- a command that failed, or a test run that finished;
+- a commit or push about to happen (a review before the commit);
+- a plan or task-list update, and plan approval;
+- context compaction (capture a summary before context is lost);
+- a subagent finishing;
+- transcript size since the last review, as an alternative to counts;
+- session start (a briefing from earlier findings) and session end (a final
+  review or summary);
+- idle time.
+
+Candidate triggers from outside the session:
+
+- file changes in the working tree, by path or glob;
+- git events: a new commit, a branch change, staged changes;
+- pull request and CI events;
+- a schedule (for example a daily digest);
+- another follower's item (for example a high finding starts a security
+  review), or another session's activity;
+- an external signal: a CLI command, a file, or a webhook.
+
+Open questions: which of these come first, which are assignment defaults
+(for example journal on compaction and session end), and how non-session
+triggers are bounded when no session is active.
 
 ### Live smoke checklist
 
