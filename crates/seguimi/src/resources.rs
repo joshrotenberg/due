@@ -74,14 +74,14 @@ impl Uri {
         match self {
             Self::Finding(id) => definition
                 .findings
-                .get(id.index)
+                .get(&id.index)
                 .map(|record| record.document(id, &definition.target.key)),
             Self::Follower(id) => {
                 let live = app.live.lock().unwrap();
                 Some(follower_document(definition, live.followers.get(&id)))
             }
             Self::Index(id) => {
-                let entries: Vec<_> = definition.findings.iter().enumerate().map(|(index, record)| {
+                let entries: Vec<_> = definition.findings.iter().map(|(&index, record)| {
                     let id = definition.finding_id(index);
                     json!({
                         "id": id.to_string(), "severity": record.finding.severity,

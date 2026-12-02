@@ -32,7 +32,7 @@ enum Command {
 }
 
 fn guarded() -> bool {
-    due_core::worker_depth() > 0 || std::env::var_os("SEGUIMI_REVIEWER").is_some()
+    due_core::worker_depth() > 0
 }
 
 fn main() -> ExitCode {
@@ -56,8 +56,10 @@ fn main() -> ExitCode {
 
 fn serve() -> Result<()> {
     // Due's native launch thread must stay alive until engine shutdown.
-    tokio::runtime::Builder::new_current_thread()
+    let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .build()?
-        .block_on(mcp::serve())
+        .build()?;
+    let result = runtime.block_on(mcp::serve());
+    runtime.shutdown_background();
+    result
 }

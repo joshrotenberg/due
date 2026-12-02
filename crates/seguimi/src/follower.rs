@@ -1,10 +1,12 @@
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     ffi::OsStr,
-    path::Path,
+    fs::OpenOptions,
+    io::Read,
+    path::{Component, Path, PathBuf},
     process::Stdio,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -13,7 +15,7 @@ use std::{
 use due_core::{
     Assignment, Engine, FollowUp, RunRef, SessionRef, WaitOptions, WorkerOptions, result::Status,
 };
-use due_session::{Event, Follow, Item, SessionFile, redact, replay};
+use due_session::{Event, Follow, Item, SessionFile, redact, replay_tail};
 use tokio::{
     io::AsyncReadExt,
     process::Command,
@@ -33,6 +35,8 @@ use crate::{
 const POLL: Duration = Duration::from_millis(200);
 const HOUR: Duration = Duration::from_secs(3600);
 const ACTIVITY_LIMIT: usize = 24 * 1024;
+pub const HISTORY_LIMIT: usize = 512 * 1024;
+const SETTLE_LIMIT: Duration = Duration::from_secs(5);
 const DIFF_LIMIT: usize = 32 * 1024;
 const REVIEW_INSTRUCTIONS: &str = concat!(
     "Independently review progress on the latest user ask. Report only new, actionable findings with evidence. ",
@@ -49,14 +53,35 @@ pub struct Control {
     pub timeout: Duration,
     pub paused: bool,
     pub has_target_cwd: bool,
+    pub generation: u64,
 }
 
 pub struct Live {
-    pub control: watch::Sender<Control>,
-    manual: Arc<AtomicBool>,
+    control: watch::Sender<Control>,
+    schedule: Arc<Mutex<Schedule>>,
     reviewing: Arc<AtomicBool>,
     stop: oneshot::Sender<()>,
     join: JoinHandle<Result<()>>,
+}
+
+#[derive(Default)]
+struct Schedule {
+    manual: bool,
+    reviews: VecDeque<Instant>,
+}
+
+impl Schedule {
+    fn available(&mut self, hourly: u32) -> bool {
+        let now = Instant::now();
+        while self
+            .reviews
+            .front()
+            .is_some_and(|time| now.duration_since(*time) >= HOUR)
+        {
+            self.reviews.pop_front();
+        }
+        self.reviews.len() < hourly as usize
+    }
 }
 
 impl Live {
@@ -69,36 +94,64 @@ impl Live {
     ) -> Self {
         let (control, settings) = watch::channel(control);
         let (stop, stopped) = oneshot::channel();
-        let manual = Arc::new(AtomicBool::new(false));
+        let schedule = Arc::new(Mutex::new(Schedule::default()));
         let reviewing = Arc::new(AtomicBool::new(false));
+        let last_position = history.start;
         let task = Task {
             engine,
             store,
             id,
             history,
             settings,
-            manual: manual.clone(),
+            schedule: schedule.clone(),
             reviewing: reviewing.clone(),
-            reviews: VecDeque::new(),
+            attempted_rechecks: HashSet::new(),
             last_check: Instant::now(),
             reviewer: None,
             active_run: None,
             last_diff: None,
             reviewed: false,
-            last_position: 0,
+            last_position,
         };
         let join = tokio::spawn(task.run(stopped));
         Self {
             control,
-            manual,
+            schedule,
             reviewing,
             stop,
             join,
         }
     }
 
-    pub fn review_now(&self) {
-        self.manual.store(true, Ordering::Relaxed);
+    pub fn review_now(&self) -> Result<()> {
+        let control = self.control.borrow();
+        if control.paused {
+            return Err("Follower is paused.".into());
+        }
+        let mut schedule = self.schedule.lock().unwrap();
+        if !schedule.available(control.settings.reviews_per_hour) {
+            schedule.manual = false;
+            return Err("Follower review budget is exhausted.".into());
+        }
+        schedule.manual = true;
+        Ok(())
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        if paused {
+            self.schedule.lock().unwrap().manual = false;
+        }
+        self.control.send_modify(|control| control.paused = paused);
+    }
+
+    pub fn configure(&self, mut control: Control) {
+        control.generation = self.control.borrow().generation.wrapping_add(1);
+        let mut schedule = self.schedule.lock().unwrap();
+        if !schedule.available(control.settings.reviews_per_hour) {
+            schedule.manual = false;
+        }
+        drop(schedule);
+        self.control.send_replace(control);
     }
 
     pub fn active(&self) -> bool {
@@ -127,6 +180,7 @@ pub struct History {
     tools: u32,
     last_activity: Option<Instant>,
     archive_position: Option<u64>,
+    start: u64,
 }
 
 impl History {
@@ -143,6 +197,7 @@ impl History {
             tools: 0,
             last_activity: None,
             archive_position: None,
+            start: 0,
         };
         match history.initialize() {
             Ok(()) => {}
@@ -154,10 +209,13 @@ impl History {
 
     fn initialize(&mut self) -> std::io::Result<()> {
         let (events, open) = if self.file.compressed {
-            self.archive_position = Some(self.file.content_len()?);
-            (replay(&self.file, None)?.0, false)
+            let (events, start, end) = replay_tail(&self.file, HISTORY_LIMIT)?;
+            self.start = start;
+            self.archive_position = Some(end);
+            (events, false)
         } else {
-            let (follow, events) = Follow::open_with(&self.file, None, Duration::ZERO)?;
+            let (follow, events, start) = Follow::open_tail(&self.file, HISTORY_LIMIT)?;
+            self.start = start;
             let counts = follow.counts();
             self.follow = Some(follow);
             (events, counts.open || counts.pending)
@@ -257,9 +315,9 @@ struct Task {
     id: Uuid,
     history: History,
     settings: watch::Receiver<Control>,
-    manual: Arc<AtomicBool>,
+    schedule: Arc<Mutex<Schedule>>,
     reviewing: Arc<AtomicBool>,
-    reviews: VecDeque<Instant>,
+    attempted_rechecks: HashSet<Uuid>,
     last_check: Instant,
     reviewer: Option<(ReviewerPlan, SessionRef)>,
     active_run: Option<RunRef>,
@@ -275,13 +333,7 @@ impl Task {
             _ = &mut stop => Ok(()),
             result = self.poll() => result,
         };
-        let cleanup = async {
-            if let Some(run) = self.active_run.take() {
-                self.engine.interrupt(&run).await?;
-            }
-            self.release().await
-        }
-        .await;
+        let cleanup = self.retire().await;
         self.reviewing.store(false, Ordering::Relaxed);
         if let Err(error) = &running {
             self.store.update(self.id, true, |definition| {
@@ -296,14 +348,24 @@ impl Task {
         let mut timer = tokio::time::interval(POLL);
         timer.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
-            timer.tick().await;
+            tokio::select! {
+                _ = timer.tick() => {}
+                changed = self.settings.changed() => { if changed.is_err() { return Ok(()) } }
+            }
+            let control = self.settings.borrow_and_update().clone();
+            if self
+                .reviewer
+                .as_ref()
+                .is_some_and(|(plan, _)| plan != &control.reviewer)
+            {
+                self.retire().await?;
+            }
             if let Err(error) = self.history.poll() {
                 if error.kind() != std::io::ErrorKind::NotFound {
                     return Err(error.into());
                 }
                 continue;
             }
-            let control = self.settings.borrow_and_update().clone();
             if let Some(position) = self.history.position()
                 && let Some(reason) = self.trigger(&control)
             {
@@ -313,24 +375,16 @@ impl Task {
     }
 
     fn trigger(&mut self, control: &Control) -> Option<&'static str> {
-        let now = Instant::now();
-        while self
-            .reviews
-            .front()
-            .is_some_and(|time| now.duration_since(*time) >= HOUR)
-        {
-            self.reviews.pop_front();
-        }
         let settings = &control.settings;
-        if self.reviews.len() >= settings.reviews_per_hour as usize {
+        let mut schedule = self.schedule.lock().unwrap();
+        if control.paused || !schedule.available(settings.reviews_per_hour) {
+            schedule.manual = false;
             return None;
         }
-        if self.manual.swap(false, Ordering::Relaxed) {
+        if std::mem::take(&mut schedule.manual) {
             return Some("manual");
         }
-        if control.paused {
-            return None;
-        }
+        let now = Instant::now();
         if settings.turn_end && self.history.ended {
             return Some("turn_end");
         }
@@ -359,7 +413,11 @@ impl Task {
         // A pause/configure received during a diff applies before admission.
         if self.settings.has_changed().unwrap_or(false) {
             if reason == "manual" {
-                self.manual.store(true, Ordering::Relaxed);
+                let latest = self.settings.borrow();
+                let mut schedule = self.schedule.lock().unwrap();
+                if !latest.paused && schedule.available(latest.settings.reviews_per_hour) {
+                    schedule.manual = true;
+                }
             }
             return Ok(());
         }
@@ -372,21 +430,42 @@ impl Task {
         self.history.tools = 0;
         let first_manual =
             reason == "manual" && !self.reviewed && !self.history.latest_ask.is_empty();
-        let Some(rechecks) = self
+        let Some(mut rechecks) = self
             .store
             .get(self.id)?
             .map(|definition| definition.pending_rechecks())
         else {
             return Ok(());
         };
-        if !self.history.dirty && !diff_changed && !first_manual && rechecks.is_empty() {
+        let pending: HashSet<_> = rechecks.iter().map(|recheck| recheck.token).collect();
+        self.attempted_rechecks
+            .retain(|token| pending.contains(token));
+        let fresh_recheck = pending
+            .iter()
+            .any(|token| !self.attempted_rechecks.contains(token));
+        if !self.history.dirty && !diff_changed && !first_manual && !fresh_recheck {
             return Ok(());
         }
+        rechecks.sort_by_key(|recheck| self.attempted_rechecks.contains(&recheck.token));
+        rechecks.truncate(32);
         let prompt = self.prompt(control, diff.as_deref().filter(|_| diff_changed), &rechecks)?;
         let range = Range {
             start_byte: self.last_position,
             end_byte: position,
         };
+        self.schedule
+            .lock()
+            .unwrap()
+            .reviews
+            .push_back(Instant::now());
+        self.reviewing.store(true, Ordering::Relaxed);
+        let result = self.review(control, reason, prompt).await;
+        self.reviewing.store(false, Ordering::Relaxed);
+        let Some((review, reply, attribution)) = result? else {
+            return Ok(());
+        };
+        self.attempted_rechecks
+            .extend(rechecks.iter().map(|recheck| recheck.token));
         self.last_position = position;
         self.history.activity.clear();
         self.history.bytes = 0;
@@ -395,10 +474,6 @@ impl Task {
             self.last_diff = Some(diff);
         }
         self.reviewed = true;
-        self.reviews.push_back(Instant::now());
-        self.reviewing.store(true, Ordering::Relaxed);
-        let (review, reply, attribution) = self.review(control, reason, prompt).await;
-        self.reviewing.store(false, Ordering::Relaxed);
         self.store.update(self.id, true, |definition| {
             definition.apply_review(&rechecks, reply, &attribution, range);
             definition.last_review = Some(review);
@@ -450,7 +525,7 @@ impl Task {
         control: &Control,
         reason: &str,
         prompt: String,
-    ) -> (Review, ReviewReply, Attribution) {
+    ) -> Result<Option<(Review, ReviewReply, Attribution)>> {
         let id = Uuid::new_v4();
         let mut review = Review {
             at: state::now(),
@@ -460,13 +535,15 @@ impl Task {
             reviewer_session: None,
             provenance: None,
             error: None,
+            warnings: Vec::new(),
         };
         let reply = match self.perform(control, &mut review, prompt).await {
-            Ok(reply) => reply,
+            Ok(Some(reply)) => reply,
+            Ok(None) => return Ok(None),
             Err(error) => {
                 review.error = Some(bounded_redaction(&error.to_string(), 1024));
                 // A failed session might no longer accept follow-ups.
-                if let Err(error) = self.release().await {
+                if let Err(error) = self.retire().await {
                     review.error = Some(bounded_redaction(&error.to_string(), 1024));
                 }
                 ReviewReply::default()
@@ -478,8 +555,9 @@ impl Task {
             id,
             completed_at,
             provenance: review.provenance.clone(),
+            warnings: review.warnings.clone(),
         };
-        (review, reply, attribution)
+        Ok(Some((review, reply, attribution)))
     }
 
     async fn perform(
@@ -487,13 +565,13 @@ impl Task {
         control: &Control,
         review: &mut Review,
         prompt: String,
-    ) -> Result<ReviewReply> {
+    ) -> Result<Option<ReviewReply>> {
         if self
             .reviewer
             .as_ref()
             .is_some_and(|(plan, _)| plan != &control.reviewer)
         {
-            self.release().await?;
+            self.retire().await?;
         }
         let run = if let Some((_, session)) = &self.reviewer {
             let mut follow_up = FollowUp::new(prompt);
@@ -507,10 +585,24 @@ impl Task {
             snapshot.run
         };
         self.active_run = Some(run.clone());
-        let mut finished = self
-            .engine
-            .wait(std::slice::from_ref(&run), WaitOptions::default())
-            .await?;
+        // Admission returns logical references before native startup. Record
+        // both before waiting so stop or reconfiguration can settle them.
+        let mut updates = self.settings.clone();
+        let reconfigured = async {
+            while updates.changed().await.is_ok() {
+                if updates.borrow_and_update().generation != control.generation {
+                    return;
+                }
+            }
+        };
+        let mut finished = tokio::select! {
+            biased;
+            () = reconfigured => {
+                self.retire().await?;
+                return Ok(None);
+            }
+            finished = self.engine.wait(std::slice::from_ref(&run), WaitOptions::default()) => finished?,
+        };
         self.active_run = None;
         let result = finished
             .runs
@@ -528,44 +620,243 @@ impl Task {
                 .unwrap_or("reviewer turn failed");
             return Err(error.into());
         }
-        match findings::parse(&result.text) {
-            Some(reply) => Ok(reply),
-            None => {
-                review.error = Some("reviewer reply contained no findings JSON".into());
-                Ok(ReviewReply::default())
+        let Some(reply) = findings::parse(&result.text) else {
+            review.error = Some("reviewer reply contained no findings JSON".into());
+            return Ok(Some(ReviewReply::default()));
+        };
+        if reply.skipped > 0 {
+            review.warnings.push(format!(
+                "Skipped {} unreadable finding item(s).",
+                reply.skipped
+            ));
+            if reply.findings.is_empty() {
+                review.error = Some("reviewer reply had no readable finding items".into());
             }
         }
+        Ok(Some(reply))
     }
 
-    async fn release(&mut self) -> Result<()> {
-        if let Some((_, session)) = &self.reviewer {
-            self.engine.release_session(session).await?;
-            self.reviewer = None;
+    async fn retire(&mut self) -> Result<()> {
+        let Some((_, session)) = self.reviewer.take() else {
+            return Ok(());
+        };
+        let run = self.active_run.take();
+        let engine = self.engine.clone();
+        // Keep cleanup owned if the in-flight native call outlasts the
+        // control request or the tracker is stopped during reconfiguration.
+        let cleanup = tokio::spawn(settle(engine, session, run));
+        tokio::time::timeout(SETTLE_LIMIT, cleanup)
+            .await
+            .map_err(|_| -> crate::Error {
+                "Reviewer release deadline exceeded. Cleanup is still pending.".into()
+            })??
+    }
+}
+
+async fn settle(engine: Arc<Engine>, session: SessionRef, run: Option<RunRef>) -> Result<()> {
+    if let Some(run) = &run {
+        let _ = engine.interrupt(run).await;
+    }
+    let mut release = engine.release_session(&session).await;
+    if let Err(error) = &release
+        && error.kind == due_core::ErrorKind::Busy
+        && let Some(run) = run
+    {
+        // A failed interrupt can leave native startup or submission in
+        // progress. Due will cancel after that call has returned.
+        let _ = engine.wait(&[run], WaitOptions::default()).await;
+        release = engine.release_session(&session).await;
+    }
+    match release {
+        Ok(()) => Ok(()),
+        Err(error)
+            if matches!(
+                error.kind,
+                due_core::ErrorKind::Closed | due_core::ErrorKind::UnknownSession
+            ) =>
+        {
+            Ok(())
         }
-        Ok(())
+        Err(error) => Err(error.into()),
     }
 }
 
 async fn capture_diff(cwd: &Path) -> Option<String> {
+    const UNTRACKED_LIMIT: usize = 8 * 1024;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let status = git_output(
+        cwd,
+        &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+        UNTRACKED_LIMIT,
+        deadline,
+    )
+    .await;
+    let paths = status
+        .as_ref()
+        .map_or_else(Vec::new, |(bytes, _)| untracked_paths(bytes));
+    let tracked_limit = if paths.is_empty() {
+        DIFF_LIMIT
+    } else {
+        DIFF_LIMIT - UNTRACKED_LIMIT
+    };
+    let tracked = git_output(
+        cwd,
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--ignore-submodules=all",
+            "HEAD",
+            "--",
+        ],
+        tracked_limit,
+        deadline,
+    )
+    .await;
+    if tracked.is_none() && status.is_none() {
+        return None;
+    }
+    let mut text = String::new();
+    if let Some((bytes, truncated)) = tracked {
+        text = bounded_redaction(&String::from_utf8_lossy(&bytes), tracked_limit);
+        if truncated {
+            let marker = "\n[tracked diff truncated]";
+            text.truncate(findings::head(&text, tracked_limit - marker.len()).len());
+            text.push_str(marker);
+        }
+    }
+    if !paths.is_empty() {
+        let root = git_output(cwd, &["rev-parse", "--show-toplevel"], 4096, deadline)
+            .await
+            .filter(|(_, truncated)| !truncated)
+            .and_then(|(bytes, _)| String::from_utf8(bytes).ok())
+            .map(|root| PathBuf::from(root.trim_end_matches('\n')))
+            .filter(|root| root.is_absolute());
+        let status_truncated = status.is_some_and(|(_, truncated)| truncated);
+        let untracked = tokio::task::spawn_blocking(move || {
+            describe_untracked(root.as_deref(), &paths, UNTRACKED_LIMIT, status_truncated)
+        })
+        .await
+        .ok()?;
+        text.push_str(&untracked);
+    }
+    Some(text)
+}
+
+fn untracked_paths(status: &[u8]) -> Vec<Vec<u8>> {
+    let mut paths = Vec::new();
+    let mut records = status.split_inclusive(|byte| *byte == 0);
+    while let Some(record) = records.next() {
+        if let Some(path) = record
+            .strip_prefix(b"?? ")
+            .and_then(|path| path.strip_suffix(b"\0"))
+        {
+            paths.push(path.to_vec());
+        } else if record
+            .get(..2)
+            .is_some_and(|flags| flags.iter().any(|flag| matches!(flag, b'R' | b'C')))
+        {
+            records.next();
+        }
+    }
+    paths
+}
+
+fn describe_untracked(
+    root: Option<&Path>,
+    paths: &[Vec<u8>],
+    limit: usize,
+    truncated: bool,
+) -> String {
+    let root = root.and_then(|root| root.canonicalize().ok());
+    let mut output = String::from("\n\nUntracked paths\n");
+    let mut contents = String::new();
+    let mut truncated = truncated;
+    for path in paths {
+        let label = format!(
+            "{:?}",
+            bounded_redaction(&String::from_utf8_lossy(path), 1024)
+        );
+        if output.len() + label.len() + 1 > limit {
+            truncated = true;
+            break;
+        }
+        output.push_str(&label);
+        output.push('\n');
+        if contents.len() < limit
+            && let Some(text) = root
+                .as_deref()
+                .and_then(|root| untracked_file(root, Path::new(std::str::from_utf8(path).ok()?)))
+        {
+            contents.push_str(&format!("\nUntracked file {label}\n{text}\n"));
+        }
+    }
+    if truncated {
+        let marker = "[untracked paths truncated]\n";
+        output.truncate(findings::head(&output, limit - marker.len()).len());
+        output.push_str(marker);
+    }
+    output.push_str(findings::head(&contents, limit - output.len()));
+    output
+}
+
+fn untracked_file(root: &Path, relative: &Path) -> Option<String> {
+    const MAX_FILE: u64 = 4096;
+    if !relative
+        .components()
+        .all(|component| matches!(component, Component::Normal(_)))
+    {
+        return None;
+    }
+    let path = root.join(relative);
+    let metadata = path.symlink_metadata().ok()?;
+    if !metadata.is_file()
+        || metadata.len() > MAX_FILE
+        || !path.canonicalize().ok()?.starts_with(root)
+    {
+        return None;
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let file = options.open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_FILE || bytes.contains(&0) {
+        return None;
+    }
+    Some(bounded_redaction(
+        std::str::from_utf8(&bytes).ok()?,
+        MAX_FILE as usize,
+    ))
+}
+
+async fn git_output(
+    cwd: &Path,
+    args: &[&str],
+    limit: usize,
+    deadline: Instant,
+) -> Option<(Vec<u8>, bool)> {
+    if Instant::now() >= deadline {
+        return None;
+    }
     let mut git = Command::new("git");
-    git.args([
-        "--no-pager",
-        "-c",
-        "core.fsmonitor=false",
-        "diff",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-color",
-        "--ignore-submodules=all",
-        "HEAD",
-        "--",
-    ])
-    .current_dir(cwd)
-    .env("GIT_OPTIONAL_LOCKS", "0")
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::null())
-    .kill_on_drop(true);
+    git.args(["--no-pager", "-c", "core.fsmonitor=false"])
+        .args(args)
+        .current_dir(cwd)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
     for key in [
         "GIT_DIR",
         "GIT_WORK_TREE",
@@ -575,11 +866,11 @@ async fn capture_diff(cwd: &Path) -> Option<String> {
         git.env_remove(OsStr::new(key));
     }
     let mut child = git.spawn().ok()?;
-    let mut output = child.stdout.take()?.take(DIFF_LIMIT as u64 + 1);
+    let mut output = child.stdout.take()?.take(limit as u64 + 1);
     let mut bytes = Vec::new();
-    let read = tokio::time::timeout(Duration::from_secs(2), async {
+    let read = tokio::time::timeout_at(deadline, async {
         output.read_to_end(&mut bytes).await?;
-        if bytes.len() > DIFF_LIMIT {
+        if bytes.len() > limit {
             return Ok::<_, std::io::Error>(true);
         }
         Ok(child.wait().await?.success())
@@ -592,9 +883,7 @@ async fn capture_diff(cwd: &Path) -> Option<String> {
     if !matches!(read, Ok(Ok(true))) {
         return None;
     }
-    let mut text = bounded_redaction(&String::from_utf8_lossy(&bytes), DIFF_LIMIT);
-    if bytes.len() > DIFF_LIMIT {
-        text.push_str("\n[diff truncated]");
-    }
-    Some(text)
+    let truncated = bytes.len() > limit;
+    bytes.truncate(limit);
+    Some((bytes, truncated))
 }

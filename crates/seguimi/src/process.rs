@@ -84,6 +84,17 @@ pub fn host() -> Option<Identity> {
         .map(|process| process.identity)
 }
 
-pub fn ancestry() -> impl Iterator<Item = Identity> {
-    ancestors().map(|process| process.identity)
+pub fn live(identity: Identity) -> bool {
+    if let Some(process) = inspect(identity.pid) {
+        return process.identity == identity;
+    }
+    #[cfg(unix)]
+    if let Ok(pid) = i32::try_from(identity.pid)
+        && pid > 1
+    {
+        // SAFETY: signal zero checks existence without signaling the process.
+        return unsafe { libc::kill(pid, 0) } == 0
+            || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH);
+    }
+    false
 }

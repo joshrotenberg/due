@@ -40,7 +40,7 @@ pub use files::{
     NoSession, Roots, SessionFile, all, codex, find, find_active, find_by_provider,
     find_new_codex_tui,
 };
-pub use follow::{Follow, Item, replay};
+pub use follow::{Follow, Item, replay, replay_tail, transcript_tail};
 pub use holder::{
     Host, Live, Machine, Pilot, at_prompt, claude_live, codex_live, composer_line, pilots,
 };

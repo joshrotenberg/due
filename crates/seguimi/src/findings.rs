@@ -118,6 +118,8 @@ pub struct Attribution {
     pub id: Uuid,
     pub completed_at: u64,
     pub provenance: Option<serde_json::Value>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -138,7 +140,6 @@ pub struct Record {
     #[serde(skip_serializing_if = "Option::is_none")]
     status: Option<Status>,
     pub offered: bool,
-    pub blocked: bool,
     created_at: Option<u64>,
     updated_at: Option<u64>,
     review: Option<Attribution>,
@@ -156,7 +157,6 @@ impl Record {
             disposition: None,
             delivered: None,
             offered: false,
-            blocked: false,
             created_at: Some(review.completed_at),
             updated_at: Some(review.completed_at),
             range: Some(range),
@@ -186,7 +186,6 @@ impl Record {
         self.pending_recheck = (status == Status::Resolved).then(Uuid::new_v4);
         if status == Status::New {
             self.offered = false;
-            self.blocked = false;
         }
     }
 
@@ -214,21 +213,19 @@ impl Record {
     }
 
     pub fn push_line(&self, id: Id) -> String {
-        let title = self
-            .finding
-            .title
+        let title = bounded_redaction(&self.finding.title, 4096);
+        let title: String = title
             .split_whitespace()
             .collect::<Vec<_>>()
-            .join(" ");
+            .join(" ")
+            .chars()
+            .take(200)
+            .collect();
         format!(
-            "[seguimi] {}: {title} ({})",
+            "[seguimi] reviewer finding, verify before acting. {}: {title} ({})",
             self.finding.severity.label(),
             id.uri()
         )
-    }
-
-    pub fn stop_reason(&self, id: Id) -> String {
-        format!("{}\n{}", self.push_line(id), self.finding.detail)
     }
 }
 
@@ -250,83 +247,125 @@ pub struct RecheckResult {
 pub struct ReviewReply {
     pub findings: Vec<Finding>,
     pub rechecks: Vec<RecheckResult>,
+    pub skipped: usize,
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Reply {
-    List(Vec<Finding>),
-    WithRechecks(ReviewReplyEnvelope),
-    Wrapped { findings: Vec<Finding> },
-    Single(Finding),
+fn has_findings(value: &serde_json::Value) -> bool {
+    value
+        .get("findings")
+        .is_some_and(serde_json::Value::is_array)
 }
 
-// Require a key so unrelated JSON objects are not mistaken for a review.
-#[derive(Deserialize)]
-struct ReviewReplyEnvelope {
-    #[serde(default)]
-    findings: Vec<Finding>,
-    rechecks: Vec<RecheckResult>,
+fn parseable(value: &serde_json::Value) -> bool {
+    has_findings(value) || value.is_array() || value.get("fingerprint").is_some()
 }
 
 pub fn parse(text: &str) -> Option<ReviewReply> {
+    use serde_json::Value;
+
     let text = head(text, 64 * 1024);
-    let fenced = text.split("```").skip(1).step_by(2).find_map(|body| {
-        serde_json::from_str(
-            body.trim()
+    let fenced = text
+        .split("```")
+        .skip(1)
+        .step_by(2)
+        .filter_map(|body| {
+            let body = body.trim();
+            let body = body
                 .strip_prefix("json")
-                .unwrap_or(body.trim())
-                .trim(),
-        )
-        .ok()
-    });
-    let reply = fenced.or_else(|| {
-        text.match_indices(['[', '{']).find_map(|(index, _)| {
-            serde_json::Deserializer::from_str(&text[index..])
-                .into_iter::<Reply>()
-                .next()
-                .and_then(std::result::Result::ok)
+                .or_else(|| body.strip_prefix("JSON"))
+                .unwrap_or(body);
+            serde_json::from_str(body.trim()).ok()
         })
-    })?;
-    let mut reply = match reply {
-        Reply::List(findings) | Reply::Wrapped { findings } => ReviewReply {
-            findings,
-            rechecks: Vec::new(),
-        },
-        Reply::WithRechecks(reply) => ReviewReply {
-            findings: reply.findings,
-            rechecks: reply.rechecks,
-        },
-        Reply::Single(finding) => ReviewReply {
-            findings: vec![finding],
-            rechecks: Vec::new(),
-        },
-    };
-    reply.findings.retain(|finding| {
-        let id = &finding.fingerprint;
-        !id.is_empty()
-            && id.len() <= 128
-            && id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
-            && !finding.title.trim().is_empty()
-    });
-    reply.findings.truncate(32);
-    reply.rechecks.truncate(32);
-    for finding in &mut reply.findings {
-        finding.title = bounded_redaction(&finding.title, 256);
-        finding.detail = bounded_redaction(&finding.detail, 1600);
-        match &mut finding.evidence {
-            Evidence::Text(text) => *text = bounded_redaction(text, 1000),
-            Evidence::Locations(locations) => {
-                locations.truncate(16);
-                for location in locations {
-                    location.path = bounded_redaction(&location.path, 512);
-                }
+        .find(parseable);
+
+    let value = fenced.or_else(|| {
+        let mut fallback = None;
+        for (index, _) in text.match_indices(['[', '{']) {
+            let Some(Ok(value)) = serde_json::Deserializer::from_str(&text[index..])
+                .into_iter::<Value>()
+                .next()
+            else {
+                continue;
+            };
+            if has_findings(&value) {
+                return Some(value);
             }
+            if fallback.is_none() && parseable(&value) {
+                fallback = Some(value);
+            }
+        }
+        fallback
+    })?;
+
+    let mut reply = ReviewReply::default();
+    let items = match value {
+        Value::Array(items) => items,
+        Value::Object(mut object) if object.get("findings").is_some_and(Value::is_array) => {
+            if let Some(Value::Array(rechecks)) = object.remove("rechecks") {
+                reply.rechecks = rechecks
+                    .into_iter()
+                    .filter_map(|value| serde_json::from_value(value).ok())
+                    .take(32)
+                    .collect();
+            }
+            let Some(Value::Array(findings)) = object.remove("findings") else {
+                unreachable!()
+            };
+            findings
+        }
+        single => vec![single],
+    };
+    for item in items {
+        match parse_finding(item) {
+            Some(finding) if reply.findings.len() < 32 => reply.findings.push(finding),
+            Some(_) => {}
+            None => reply.skipped += 1,
         }
     }
     Some(reply)
+}
+
+fn parse_finding(mut value: serde_json::Value) -> Option<Finding> {
+    use serde_json::Value;
+
+    let object = value.as_object_mut()?;
+    let severity = object.get("severity")?.as_str()?.to_ascii_lowercase();
+    let severity = match severity.as_str() {
+        "medium" => Severity::Medium,
+        "high" => Severity::High,
+        "critical" => Severity::Critical,
+        _ => Severity::Low,
+    };
+    object.insert("severity".into(), Value::String(severity.label().into()));
+    object
+        .entry("evidence")
+        .or_insert_with(|| Value::String(String::new()));
+    let mut finding: Finding = serde_json::from_value(value).ok()?;
+    let id = &finding.fingerprint;
+    if id.is_empty()
+        || id.len() > 128
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.:".contains(&b))
+        || finding.title.trim().is_empty()
+    {
+        return None;
+    }
+    finding.title = bounded_redaction(&finding.title, 1024)
+        .chars()
+        .take(200)
+        .collect();
+    finding.detail = bounded_redaction(&finding.detail, 1600);
+    match &mut finding.evidence {
+        Evidence::Text(text) => *text = bounded_redaction(text, 1000),
+        Evidence::Locations(locations) => {
+            locations.truncate(16);
+            for location in locations {
+                location.path = bounded_redaction(&location.path, 512);
+            }
+        }
+    }
+    Some(finding)
 }
 
 pub fn bounded_redaction(text: &str, limit: usize) -> String {

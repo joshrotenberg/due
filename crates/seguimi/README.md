@@ -6,11 +6,17 @@ Each follower reads its target's transcript and opens a Due worker on the first
 review. Later reviews use the same native conversation. Closing the MCP server
 releases its workers.
 
-SessionStart associates a host's PID and process start time with its session
-ID, transcript path and working directory. The MCP server looks for this
-association among its ancestors. SessionEnd removes the registration. This
-lookup is available on macOS and Linux. If it fails, pass the session ID to
-`follow`. Find the ID in Due's SessionStart context or with `due session list`.
+On macOS and Linux, SessionStart registers each session under the nearest
+non-shell host's PID and process start time. SessionEnd removes that session's
+registration. SessionStart also prunes registrations for hosts that are gone.
+
+Codex 0.173 can run several TUI sessions through one app-server daemon.
+ChatGPT desktop can also start the MCP server from the Codex configuration.
+Seguimi checks the nearest host only. If exactly one session is registered
+there, `follow {}` uses it. With several registrations, the error lists the
+candidate session IDs, providers, working directories and registration start
+times. Select one with `{"session":"SESSION_ID","provider":"codex"}`. With no
+registration, find the ID in Due's SessionStart context or `due session list`.
 
 ## Build and try by hand
 
@@ -38,7 +44,7 @@ Run the following commands from the directory you want the host to work in.
 3. On the next prompt, ask Claude to call `followers` and then `updates` with
    the returned follower ID. A completed review can return an empty findings
    page. Inspect `last_review` for the review reason, native reviewer session
-   and any error. [Claude Code plugin manifest and layout](https://code.claude.com/docs/en/plugins/manifest-reference)
+   and any error.
 
 ### Codex
 
@@ -71,19 +77,19 @@ Run the following commands from the directory you want the host to work in.
    `follow` tool with `{}` and then make a small tracked edit. The default
    reviewer is Claude Code.
 4. On the next prompt, ask Codex to call `followers` and `updates` with the
-   follower ID. [Codex hooks and trust](https://learn.chatgpt.com/docs/hooks)
+   follower ID.
 
 ## MCP tools
 
 | Tool | Arguments and behavior |
 | --- | --- |
 | `follow` | `{}` selects the current session. Pass `{"session":"SESSION_ID","provider":"codex"}` to select a session explicitly. A unique ID prefix also works. Pass per-follower settings as additional fields. |
-| `followers` | Lists targets, requested reviewer settings, last review provenance, state and finding counts. |
-| `updates` | `{"id":"FOLLOWER_ID","after":0,"limit":10}` pages through new and reopened findings. Omit `after` to start at the shared read cursor. Each entry has a resource URI and a `new` or `seen` marker relative to the cursor. Pages that start at or before the shared cursor advance it. |
+| `followers` | Lists targets, reviewer settings, last review provenance and finding counts. States are `idle`, `reviewing`, `paused`, `error` and `inactive`. Only live followers count toward the follower limit. |
+| `updates` | `{"id":"FOLLOWER_ID","after":0,"limit":10}` pages through new and reopened findings. Omit `after` to start at the shared read cursor. Each entry has a resource URI and a `new` or `seen` marker relative to the cursor. A finding appears at most once per page. Pages that start at or before the shared cursor advance it when there is progress. |
 | `finding` | Pass the finding `id` and an `action` of `get`, `ack`, `dismiss`, `resolve`, `reopen` or `note`. Pass `text` for `note`. The tool returns the current finding document. |
-| `review_now` | Pass `id` to queue a review outside the automatic schedule. The change check and hourly budget still apply. A first manual review can use the latest existing turn. Pending rechecks also qualify as a change. |
-| `pause`, `resume` | Pass `id` to suspend or resume automatic triggers. A running review can finish while paused. Manual requests remain available. |
-| `configure` | Pass `id` and settings fields, for example `{"id":"FOLLOWER_ID","delivery":"quiet"}`. A change to reviewer settings starts a fresh worker at the next review. |
+| `review_now` | Pass `id` to queue a review outside the automatic schedule. A paused follower or an exhausted hourly budget rejects the request. A first manual review can use the latest existing turn. A resolution qualifies as a change until its first recheck. |
+| `pause`, `resume` | Pass `id` to suspend or resume review triggers. A running review can finish while paused. |
+| `configure` | Pass `id` and settings fields, for example `{"id":"FOLLOWER_ID","delivery":"quiet"}`. Reconfiguration settles an ongoing review and releases its worker. Changing the reviewer also releases an idle worker, so the next review opens a new one. |
 | `unfollow` | Pass `id` to stop the follower, release its worker and remove its stored definition and findings. |
 
 ## MCP resources
@@ -122,7 +128,7 @@ finding to `new` and makes it eligible for delivery again.
 `resolve` sets `resolved`. The next review asks the reviewer to confirm the
 fix or report it still open. Confirmation leaves the finding resolved. A
 still-open result returns it to `new`, appends a recheck note and adds an
-entry at the end of `updates`. A missing verdict leaves the recheck pending.
+entry at the end of `updates`. A missing verdict leaves the recheck pending for the next review with fresh input.
 Use `review_now` to request the check outside the automatic schedule.
 
 ## Configuration
@@ -161,7 +167,7 @@ capture_diff = true
 # correctness = "reviewer.json"
 ```
 
-- `auto_follow` waits up to two seconds for a host registration.
+- `auto_follow` waits up to two seconds for a single nearest-host registration. It logs why it gives up when the host is unregistered or shared by multiple sessions.
 - `reviewer` accepts `auto`, `claude` or `codex`. Auto uses the profile's
   provider if present and otherwise uses the other provider. `effort` accepts
   `low`, `medium` or `high`.
@@ -174,18 +180,23 @@ capture_diff = true
   seconds. Set a named profile's `ephemeral` to false to keep native history.
 - Reviewers use Due's managed read access by default. Providing native arguments
   selects the provider's native policy and Due validates the arguments before
-  launch. Claude always uses strict MCP configuration. Due sets worker depth,
-  and seguimi exits early in workers or when `SEGUIMI_REVIEWER` is present.
+  launch. Claude always uses strict MCP configuration. Due sets
+  `DUE_WORKER_DEPTH`, and seguimi exits early inside workers.
 - `turn_end` reacts to transcript completion or interruption. `tool_calls`
   counts calls including edits. The interval runs only within `idle_seconds`
   of activity. Zero disables the interval or tool-count trigger. A zero
   `reviews_per_hour` budget disables all reviews.
-- `push` injects one `[seguimi]` line per undelivered finding at or above
-  `min_severity` in prompt and post-tool hooks. The line includes severity,
-  title and the finding URI. Stop can block once per open finding at or above
-  `block_severity` in push mode and includes the finding detail. `offer` announces new findings once and
-  points to `updates`. `quiet` leaves all delivery to `updates`. Severities
-  are `low`, `medium`, `high`, and `critical`.
+- `push` adds one `[seguimi]` line per undelivered finding at or above
+  `min_severity`. Each line tells the host to verify before acting and includes
+  severity, a title of up to 200 characters, and the finding URI.
+  `notes_per_delivery` caps push lines per follower per prompt or post-tool
+  hook. Stop can block once per invocation for the most severe undelivered
+  finding at or above `block_severity`. Stop skips continuation hooks marked
+  `stop_hook_active`. Subagent payloads leave findings untouched. Use the
+  resource body or `finding` to read details.
+- `offer` announces new findings once and points to `updates`. `quiet`
+  leaves delivery to `updates`. Severities are `low`, `medium`, `high`, and
+  `critical`.
 - Environment overrides use `SEGUIMI_AUTO_FOLLOW`, `SEGUIMI_HOOKS_ENABLED`,
   `SEGUIMI_REVIEWER_PROVIDER` for `reviewer`, or the other uppercase settings
   names with `SEGUIMI_` prepended. Use raw strings
@@ -195,24 +206,26 @@ capture_diff = true
 ## Review input and local state
 
 Each review sends the latest user ask, bounded assistant text and tool
-arguments, the focus, and any changed bounded tracked diff. seguimi applies
-Due's redaction rules to this material before sending it. The diff is the
-current working tree against HEAD, including staged tracked changes, and is
-sent when it changes. A missing target working directory or unavailable diff
-leaves transcript review available. Workers return JSON text and duplicate
-fingerprints are discarded within a follower.
+arguments, the focus, and a bounded working-tree snapshot when it changes.
+Seguimi applies Due's redaction rules before sending it. The snapshot includes
+the tracked diff against HEAD, untracked paths, and the contents of small
+untracked UTF-8 text files. A missing working directory or unavailable diff
+leaves transcript review available. Workers return JSON text. Seguimi keeps
+readable items, reports skipped items in review warnings, and discards
+duplicate fingerprints within a follower.
 
 Host registrations and follower state live under `SEGUIMI_STATE_DIR` or
 `$XDG_STATE_HOME/seguimi` (default `$HOME/.local/state/seguimi`). Atomic
-replacement and per-record locks protect cursors, dispositions and delivery
-flags. Hooks keep running if state is temporarily busy and can retry delivery
-on the next hook invocation. Findings remain available after MCP shutdown.
-A fresh server lists saved followers as inactive when it can identify their
-owner. Use `follow` for a new live reviewer.
+replacement and a fixed set of reusable locks protect cursors and delivery
+flags. Hooks read the follower index for the payload's session and skip busy
+or unreadable records. A follower keeps up to 500 findings, evicting the
+oldest dismissed or resolved findings first. Findings remain available after
+MCP shutdown. A fresh server lists saved followers as inactive when it can
+identify their owner. Use `follow` for a new live reviewer.
 
-The prototype tracks a single transcript path for each follower. A replaced,
-rotated or compacted transcript can require attaching again. Tracked diff
-capture has a 32 KiB limit and omits untracked files and committed-only
-changes. Redaction recognizes common secret shapes. Review prompts can still
-contain private project content. Saved findings and registrations have no
-automatic expiration.
+Initial transcript context comes from a tail of up to 512 KiB. Compressed
+archives must be streamed to find their tail. A replaced, rotated or compacted
+transcript can require attaching again. The working-tree snapshot has a 32 KiB
+limit and omits committed-only changes. Redaction recognizes common secret
+shapes. Review prompts can still contain private project content. Shutdown
+allows five seconds for worker cleanup.

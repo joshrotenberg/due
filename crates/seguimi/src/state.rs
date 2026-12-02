@@ -1,9 +1,10 @@
 use std::{
+    collections::BTreeMap,
     fs::{self, File, OpenOptions, TryLockError},
     io::{self, BufReader, Write},
     path::{Path, PathBuf},
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use due_core::Provider;
@@ -19,13 +20,23 @@ use crate::{
     findings::{
         Attribution, Finding, Id, Range, Record, ReviewReply, Status, Verdict, bounded_redaction,
     },
-    process::Identity,
+    process::{self, Identity},
 };
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct SessionKey {
     pub provider: Provider,
     pub id: String,
+}
+
+impl SessionKey {
+    pub fn valid_id(id: &str) -> bool {
+        !id.is_empty()
+            && id.len() <= 200
+            && id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -64,7 +75,12 @@ pub struct Definition {
     pub last_review: Option<Review>,
     pub error: Option<String>,
     pub cursor: usize,
-    pub findings: Vec<Record>,
+    #[serde(deserialize_with = "records")]
+    pub findings: BTreeMap<usize, Record>,
+    #[serde(default)]
+    pub next_finding: usize,
+    #[serde(default)]
+    pub update_base: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub update_log: Option<Vec<usize>>,
 }
@@ -78,6 +94,8 @@ pub struct Review {
     pub reviewer_session: Option<String>,
     pub provenance: Option<Value>,
     pub error: Option<String>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -85,7 +103,36 @@ pub struct PendingRecheck {
     id: String,
     title: String,
     #[serde(skip)]
-    token: Uuid,
+    pub token: Uuid,
+}
+
+const MAX_FINDINGS: usize = 500;
+const MAX_UPDATES: usize = 2 * MAX_FINDINGS;
+
+fn records<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> std::result::Result<BTreeMap<usize, Record>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Records {
+        ById(BTreeMap<String, Record>),
+        List(Vec<Record>),
+    }
+    Ok(match Records::deserialize(input)? {
+        Records::ById(records) => records
+            .into_iter()
+            .map(|(index, record)| Ok((index.parse().map_err(serde::de::Error::custom)?, record)))
+            .collect::<std::result::Result<_, D::Error>>()?,
+        Records::List(records) => records.into_iter().enumerate().collect(),
+    })
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Registration {
+    #[serde(flatten)]
+    pub target: Target,
+    #[serde(default)]
+    pub started_at: u64,
 }
 
 impl Definition {
@@ -99,31 +146,73 @@ impl Definition {
     pub fn update_count(&self) -> usize {
         self.update_log
             .as_ref()
-            .map_or(self.findings.len(), Vec::len)
+            .map_or(self.findings.len(), |log| self.update_base + log.len())
     }
 
-    pub fn update_index(&self, offset: usize) -> usize {
-        self.update_log.as_ref().map_or(offset, |log| log[offset])
+    pub fn updates_after(&self, after: usize) -> impl Iterator<Item = (usize, usize)> {
+        (after.max(self.update_base)..self.update_count()).filter_map(|offset| {
+            let index = self.update_log.as_ref().map_or(Some(offset), |log| {
+                log.get(offset - self.update_base).copied()
+            })?;
+            self.findings
+                .contains_key(&index)
+                .then_some((offset + 1, index))
+        })
+    }
+
+    pub fn unread_count(&self) -> usize {
+        self.updates_after(self.cursor)
+            .map(|(_, id)| id)
+            .collect::<std::collections::HashSet<_>>()
+            .len()
     }
 
     pub fn record_reopen(&mut self, index: usize) {
         self.update_log
-            .get_or_insert_with(|| (0..self.findings.len()).collect())
+            .get_or_insert_with(|| self.findings.keys().copied().collect())
             .push(index);
+    }
+
+    fn cap_history(&mut self) {
+        if self.findings.len() > MAX_FINDINGS {
+            self.next_finding = self.next_finding.max(
+                self.findings
+                    .last_key_value()
+                    .map_or(0, |(last, _)| last + 1),
+            );
+        }
+        while self.findings.len() > MAX_FINDINGS {
+            let expired = self
+                .findings
+                .iter()
+                .min_by_key(|(_, record)| match record.status() {
+                    Status::Dismissed | Status::Resolved => 0,
+                    Status::Acked => 1,
+                    _ => 2,
+                })
+                .map(|(index, _)| *index)
+                .unwrap();
+            self.update_log
+                .get_or_insert_with(|| self.findings.keys().copied().collect());
+            self.findings.remove(&expired);
+        }
+        if let Some(log) = &mut self.update_log {
+            let excess = log.len().saturating_sub(MAX_UPDATES);
+            log.drain(..excess);
+            self.update_base += excess;
+        }
     }
 
     pub fn pending_rechecks(&self) -> Vec<PendingRecheck> {
         self.findings
             .iter()
-            .enumerate()
-            .filter_map(|(index, record)| {
+            .filter_map(|(&index, record)| {
                 Some(PendingRecheck {
                     id: self.finding_id(index).to_string(),
                     title: record.finding.title.clone(),
                     token: record.pending_recheck?,
                 })
             })
-            .take(32)
             .collect()
     }
 
@@ -141,7 +230,7 @@ impl Definition {
             let Ok(id) = result.id.parse::<Id>() else {
                 continue;
             };
-            let Some(record) = self.findings.get_mut(id.index) else {
+            let Some(record) = self.findings.get_mut(&id.index) else {
                 continue;
             };
             // A resolution created while the review ran belongs to a later review.
@@ -170,15 +259,22 @@ impl Definition {
     fn add(&mut self, findings: Vec<Finding>, review: &Attribution, range: Range) {
         let mut known: std::collections::HashSet<_> = self
             .findings
-            .iter()
+            .values()
             .map(|record| record.finding.fingerprint.clone())
             .collect();
         for finding in findings {
             if known.insert(finding.fingerprint.clone()) {
+                let index = self.next_finding.max(
+                    self.findings
+                        .last_key_value()
+                        .map_or(0, |(last, _)| last + 1),
+                );
+                self.next_finding = index + 1;
                 if let Some(log) = &mut self.update_log {
-                    log.push(self.findings.len());
+                    log.push(index);
                 }
-                self.findings.push(Record::new(finding, review, range));
+                self.findings
+                    .insert(index, Record::new(finding, review, range));
             }
         }
     }
@@ -202,34 +298,87 @@ impl Store {
         self.changed.notified().await;
     }
 
-    fn host_path(&self, identity: Identity) -> PathBuf {
-        self.root
-            .join("hosts")
-            .join(format!("{}-{}.json", identity.pid, identity.start))
+    fn hosts(&self) -> PathBuf {
+        self.root.join("hosts")
     }
 
-    pub fn register(&self, identity: Identity, target: &Target) -> Result<()> {
-        let path = self.host_path(identity);
-        fs::create_dir_all(path.parent().unwrap())?;
-        if let Some(_lock) = lock(&path, false)? {
-            write(&path, target)?;
+    fn host_prefix(identity: Identity) -> String {
+        format!("{}-{}", identity.pid, identity.start)
+    }
+
+    fn host_path(&self, identity: Identity, key: &SessionKey) -> PathBuf {
+        self.hosts().join(format!(
+            "{}-{}-{}.json",
+            Self::host_prefix(identity),
+            key.provider,
+            key.id
+        ))
+    }
+
+    pub fn register(&self, identity: Identity, target: Target) -> Result<()> {
+        let hosts = self.hosts();
+        fs::create_dir_all(&hosts)?;
+        let _lock = lock_briefly(&hosts.join("registry.lock"))?;
+        let mut live = BTreeMap::new();
+        for file in fs::read_dir(&hosts)? {
+            let file = file?;
+            let name = file.file_name();
+            let Some(identity) = name.to_str().and_then(registration_host) else {
+                continue;
+            };
+            let known = *live
+                .entry((identity.pid, identity.start))
+                .or_insert_with(|| process::live(identity));
+            if !known && !file.file_type()?.is_dir() {
+                remove_file(&file.path())?;
+            }
         }
+        let path = self.host_path(identity, &target.key);
+        let started_at = read_logged::<Registration>(&path)
+            .map_or_else(now_ms, |registration| registration.started_at);
+        write(&path, &Registration { target, started_at })?;
         Ok(())
     }
 
-    pub fn registered(&self, identity: Identity) -> Result<Option<Target>> {
-        read(&self.host_path(identity))
+    pub fn registered(&self, identity: Identity) -> Result<Vec<Registration>> {
+        let prefix = Self::host_prefix(identity);
+        let legacy = format!("{prefix}.json");
+        let prefix = format!("{prefix}-");
+        let mut registrations: Vec<Registration> = Vec::new();
+        let mut old: Option<Registration> = None;
+        for entry in dir_entries(&self.hosts())? {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if name == legacy {
+                old = read_logged(&entry.path());
+            } else if name.starts_with(&prefix)
+                && name.ends_with(".json")
+                && let Some(registration) = read_logged(&entry.path())
+            {
+                registrations.push(registration);
+            }
+        }
+        if let Some(old) = old
+            && !registrations
+                .iter()
+                .any(|item| item.target.key == old.target.key)
+        {
+            registrations.push(old);
+        }
+        registrations.sort_by(|a, b| a.target.key.id.cmp(&b.target.key.id));
+        Ok(registrations)
     }
 
     pub fn unregister(&self, identity: Identity, key: &SessionKey) -> Result<()> {
-        let path = self.host_path(identity);
-        if !path.is_file() {
+        let hosts = self.hosts();
+        if !hosts.is_dir() {
             return Ok(());
         }
-        if let Some(_lock) = lock(&path, false)?
-            && read::<Target>(&path)?.is_some_and(|target| target.key == *key)
-        {
-            fs::remove_file(path)?;
+        let _lock = lock_briefly(&hosts.join("registry.lock"))?;
+        remove_file(&self.host_path(identity, key))?;
+        let legacy = hosts.join(format!("{}.json", Self::host_prefix(identity)));
+        if read_logged::<Registration>(&legacy).is_some_and(|record| record.target.key == *key) {
+            remove_file(&legacy)?;
         }
         Ok(())
     }
@@ -242,30 +391,77 @@ impl Store {
         self.followers().join(format!("{id}.json"))
     }
 
+    fn session_dir(&self, key: &SessionKey) -> PathBuf {
+        self.followers()
+            .join("by-session")
+            .join(key.provider.as_str())
+            .join(&key.id)
+    }
+
+    fn add_to_index(&self, definition: &Definition) -> Result<()> {
+        if !SessionKey::valid_id(&definition.target.key.id) {
+            return Err("invalid target session ID".into());
+        }
+        let dir = self.session_dir(&definition.target.key);
+        fs::create_dir_all(&dir)?;
+        File::create(dir.join(format!("{}.json", definition.id)))?;
+        Ok(())
+    }
+
+    pub fn index_saved_followers(&self) -> Result<()> {
+        for id in self.ids()? {
+            let Some(_lock) = lock(&self.lock_path(id), false)? else {
+                continue;
+            };
+            if let Some(mut definition) = self.get_readable(id)
+                && SessionKey::valid_id(&definition.target.key.id)
+            {
+                if definition.findings.len() > MAX_FINDINGS
+                    || definition
+                        .update_log
+                        .as_ref()
+                        .is_some_and(|log| log.len() > MAX_UPDATES)
+                {
+                    definition.cap_history();
+                    write(&self.path(id), &definition)?;
+                }
+                self.add_to_index(&definition)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn create(&self, definition: &Definition) -> Result<()> {
         fs::create_dir_all(self.followers())?;
-        write(&self.path(definition.id), definition)
+        let _lock = lock(&self.lock_path(definition.id), true)?;
+        self.add_to_index(definition)?;
+        if let Err(error) = write(&self.path(definition.id), definition) {
+            let _ = self.remove_from_index(definition.id, &definition.target.key);
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub fn get(&self, id: Uuid) -> Result<Option<Definition>> {
         read(&self.path(id))
     }
 
+    pub fn get_readable(&self, id: Uuid) -> Option<Definition> {
+        read_logged(&self.path(id))
+    }
+
     pub fn ids(&self) -> Result<Vec<Uuid>> {
-        let entries = match fs::read_dir(self.followers()) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(error.into()),
-        };
-        let mut ids: Vec<_> = entries
-            .filter_map(std::result::Result::ok)
-            .filter_map(|entry| {
-                let name = entry.file_name();
-                Uuid::parse_str(name.to_str()?.strip_suffix(".json")?).ok()
-            })
-            .collect();
-        ids.sort_unstable();
-        Ok(ids)
+        ids(&self.followers())
+    }
+
+    pub fn session_followers(&self, key: &SessionKey) -> Result<Vec<Uuid>> {
+        ids(&self.session_dir(key))
+    }
+
+    fn lock_path(&self, id: Uuid) -> PathBuf {
+        // Fixed stripes avoid unlinking an inode while another process is locking it.
+        self.followers()
+            .join(format!("stripe-{}.lock", id.as_bytes()[0] % 64))
     }
 
     pub fn update<T>(
@@ -275,31 +471,121 @@ impl Store {
         change: impl FnOnce(&mut Definition) -> Result<Option<T>>,
     ) -> Result<Option<T>> {
         let path = self.path(id);
-        let Some(_lock) = lock(&path, blocking)? else {
+        let Some(_lock) = lock(&self.lock_path(id), blocking)? else {
             return Ok(None);
         };
-        let Some(mut definition) = read(&path)? else {
-            return Ok(None);
+        let mut definition = match read::<Definition>(&path) {
+            Ok(Some(definition)) => definition,
+            Ok(None) => return Ok(None),
+            Err(error) if !blocking => {
+                log_unreadable(&path, &error);
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
         };
         let result = change(&mut definition)?;
         if result.is_some() {
+            definition.cap_history();
             write(&path, &definition)?;
             self.changed.notify_one();
         }
         Ok(result)
     }
 
+    fn remove_from_index(&self, id: Uuid, key: &SessionKey) -> io::Result<()> {
+        let dir = self.session_dir(key);
+        remove_file(&dir.join(format!("{id}.json")))
+    }
+
     pub fn remove(&self, id: Uuid) -> Result<()> {
-        let path = self.path(id);
-        let _lock = lock(&path, true)?;
-        fs::remove_file(path)?;
+        let _lock = lock(&self.lock_path(id), true)?;
+        let definition = self.get(id)?.ok_or("unknown follower ID")?;
+        fs::remove_file(self.path(id))?;
+        if SessionKey::valid_id(&definition.target.key.id) {
+            self.remove_from_index(id, &definition.target.key)?;
+        }
         Ok(())
     }
 }
 
+fn registration_host(name: &str) -> Option<Identity> {
+    let mut parts = name.strip_suffix(".json")?.split('-');
+    Some(Identity {
+        pid: parts.next()?.parse().ok()?,
+        start: parts.next()?.parse().ok()?,
+    })
+}
+
+fn dir_entries(path: &Path) -> io::Result<Vec<fs::DirEntry>> {
+    match fs::read_dir(path) {
+        Ok(entries) => entries.collect(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
+    }
+}
+
+fn ids(path: &Path) -> Result<Vec<Uuid>> {
+    let mut ids: Vec<_> = dir_entries(path)?
+        .into_iter()
+        .filter_map(|entry| {
+            Uuid::parse_str(entry.file_name().to_str()?.strip_suffix(".json")?).ok()
+        })
+        .collect();
+    ids.sort_unstable();
+    Ok(ids)
+}
+
+fn remove_file(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+fn log_unreadable(path: &Path, error: &crate::Error) {
+    eprintln!(
+        "seguimi: skipping unreadable state {} ({})",
+        path.display(),
+        bounded_redaction(&error.to_string(), 256)
+    );
+}
+
+fn read_logged<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    match read(path) {
+        Ok(value) => value,
+        Err(error) => {
+            log_unreadable(path, &error);
+            None
+        }
+    }
+}
+
+fn lock_briefly(path: &Path) -> Result<File> {
+    let deadline = Instant::now() + Duration::from_millis(75);
+    loop {
+        if let Some(file) = lock(path, false)? {
+            return Ok(file);
+        }
+        if Instant::now() >= deadline {
+            return Err("host registry stayed busy".into());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
-    match File::open(path) {
-        Ok(file) => Ok(Some(serde_json::from_reader(BufReader::new(file))?)),
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    match options.open(path) {
+        Ok(file) if file.metadata()?.is_file() => {
+            Ok(Some(serde_json::from_reader(BufReader::new(file))?))
+        }
+        Ok(_) => Err("state path is not a regular file".into()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
     }
@@ -312,17 +598,24 @@ fn lock(path: &Path, blocking: bool) -> io::Result<Option<File>> {
         .truncate(false)
         .read(true)
         .write(true)
-        .open(path.with_extension("lock"))?;
-    if blocking {
-        file.lock()?;
-    } else {
+        .open(path)?;
+    let deadline = Instant::now() + Duration::from_millis(100);
+    loop {
         match file.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => return Ok(None),
+            Ok(()) => return Ok(Some(file)),
+            Err(TryLockError::WouldBlock) if !blocking => return Ok(None),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(TryLockError::WouldBlock) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "follower store stayed busy",
+                ));
+            }
             Err(TryLockError::Error(error)) => return Err(error),
         }
     }
-    Ok(Some(file))
 }
 
 fn write(path: &Path, value: &impl Serialize) -> Result<()> {
@@ -378,7 +671,9 @@ mod tests {
             last_review: None,
             error: None,
             cursor: 0,
-            findings: Vec::new(),
+            findings: BTreeMap::new(),
+            next_finding: 0,
+            update_base: 0,
             update_log: None,
         }
     }
@@ -398,6 +693,7 @@ mod tests {
             id: Uuid::new_v4(),
             completed_at: 1000,
             provenance: None,
+            warnings: Vec::new(),
         }
     }
 
@@ -417,7 +713,7 @@ mod tests {
         );
         definition.add(vec![finding("duplicate again")], &review, RANGE);
         assert_eq!(definition.findings.len(), 1);
-        assert_eq!(definition.findings[0].finding.title, "original");
+        assert_eq!(definition.findings[&0].finding.title, "original");
     }
     #[test]
     fn stale_recheck_does_not_overwrite_a_new_resolution() {
@@ -425,14 +721,27 @@ mod tests {
         let mut definition = definition();
         let review = attribution();
         definition.add(vec![finding("original")], &review, RANGE);
-        definition.findings[0].set_status(Status::Resolved, 2000);
+        definition
+            .findings
+            .get_mut(&0)
+            .unwrap()
+            .set_status(Status::Resolved, 2000);
         let first_resolution = definition.pending_rechecks();
-        definition.findings[0].set_status(Status::New, 2100);
-        definition.findings[0].set_status(Status::Resolved, 2200);
+        definition
+            .findings
+            .get_mut(&0)
+            .unwrap()
+            .set_status(Status::New, 2100);
+        definition
+            .findings
+            .get_mut(&0)
+            .unwrap()
+            .set_status(Status::Resolved, 2200);
         let current_resolution = definition.pending_rechecks();
         let id = definition.finding_id(0).to_string();
         let reply = |verdict| ReviewReply {
             findings: Vec::new(),
+            skipped: 0,
             rechecks: vec![RecheckResult {
                 id: id.clone(),
                 verdict,
@@ -441,7 +750,7 @@ mod tests {
         };
 
         definition.apply_review(&first_resolution, reply(Verdict::StillOpen), &review, RANGE);
-        assert_eq!(definition.findings[0].status(), Status::Resolved);
+        assert_eq!(definition.findings[&0].status(), Status::Resolved);
         assert_eq!(definition.pending_rechecks().len(), 1);
         assert_eq!(definition.update_count(), 1);
         definition.apply_review(
@@ -450,7 +759,44 @@ mod tests {
             &review,
             RANGE,
         );
-        assert_eq!(definition.findings[0].status(), Status::Resolved);
+        assert_eq!(definition.findings[&0].status(), Status::Resolved);
         assert!(definition.pending_rechecks().is_empty());
+    }
+    #[test]
+    fn eviction_prefers_closed_findings_and_keeps_stable_ids_and_cursors() {
+        let mut definition = definition();
+        let review = attribution();
+        let items = (0..=MAX_FINDINGS)
+            .map(|index| {
+                let mut item = finding("item");
+                item.fingerprint = index.to_string();
+                item
+            })
+            .collect();
+        definition.add(items, &review, RANGE);
+        definition
+            .findings
+            .get_mut(&1)
+            .unwrap()
+            .set_status(Status::Dismissed, 2000);
+        definition
+            .findings
+            .get_mut(&2)
+            .unwrap()
+            .set_status(Status::Resolved, 2000);
+        definition.cap_history();
+        assert_eq!(definition.findings.len(), MAX_FINDINGS);
+        assert!(definition.findings.contains_key(&0));
+        assert!(!definition.findings.contains_key(&1));
+        assert!(definition.findings.contains_key(&2));
+        assert_eq!(definition.updates_after(1).next(), Some((3, 2)));
+        let retained = definition.finding_id(MAX_FINDINGS);
+        definition.add(vec![finding("new")], &review, RANGE);
+        definition.cap_history();
+        assert!(definition.findings.contains_key(&retained.index));
+        assert_eq!(
+            definition.updates_after(MAX_FINDINGS + 1).next(),
+            Some((MAX_FINDINGS + 2, MAX_FINDINGS + 1))
+        );
     }
 }

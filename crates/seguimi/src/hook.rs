@@ -40,6 +40,10 @@ struct Payload {
     transcript_path: Option<PathBuf>,
     cwd: PathBuf,
     hook_event_name: Event,
+    #[serde(default)]
+    stop_hook_active: bool,
+    agent_id: Option<String>,
+    agent_type: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -52,8 +56,15 @@ enum Event {
 }
 
 pub fn run(provider: Option<HostProvider>) {
-    if let Ok(Some(output)) = handle(io::stdin().lock(), provider) {
-        let _ = writeln!(io::stdout().lock(), "{output}");
+    match handle(io::stdin().lock(), provider) {
+        Ok(Some(output)) => {
+            let _ = writeln!(io::stdout().lock(), "{output}");
+        }
+        Err(error) => eprintln!(
+            "seguimi hook: {}",
+            crate::findings::bounded_redaction(&error.to_string(), 256)
+        ),
+        Ok(None) => {}
     }
 }
 
@@ -63,13 +74,17 @@ fn handle(input: impl Read, provider: Option<HostProvider>) -> Result<Option<Val
     if body.len() as u64 > MAX_PAYLOAD_BYTES {
         return Ok(None);
     }
-    let payload: Payload = serde_json::from_slice(&body)?;
-    if payload.session_id.is_empty()
-        || payload.session_id.len() > 1024
-        || !payload
-            .session_id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+    let Ok(payload) = serde_json::from_slice::<Payload>(&body) else {
+        return Ok(None);
+    };
+    if [&payload.agent_id, &payload.agent_type]
+        .into_iter()
+        .any(|field| field.as_ref().is_some_and(|text| !text.is_empty()))
+        || matches!(payload.hook_event_name, Event::Stop) && payload.stop_hook_active
+    {
+        return Ok(None);
+    }
+    if !SessionKey::valid_id(&payload.session_id)
         || !payload.cwd.is_absolute()
         || !Config::load()?.hooks.enabled
     {
@@ -90,7 +105,7 @@ fn handle(input: impl Read, provider: Option<HostProvider>) -> Result<Option<Val
             {
                 store.register(
                     host,
-                    &Target {
+                    Target {
                         key,
                         transcript_path: path,
                         cwd: Some(payload.cwd),
@@ -105,9 +120,9 @@ fn handle(input: impl Read, provider: Option<HostProvider>) -> Result<Option<Val
             }
             Ok(None)
         }
-        Event::UserPromptSubmit => deliver(&store, &key, Some("UserPromptSubmit")),
-        Event::PostToolUse => deliver(&store, &key, Some("PostToolUse")),
-        Event::Stop => deliver(&store, &key, None),
+        Event::UserPromptSubmit => deliver(&store, &key, "UserPromptSubmit"),
+        Event::PostToolUse => deliver(&store, &key, "PostToolUse"),
+        Event::Stop => stop(&store, &key),
     }
 }
 
@@ -120,69 +135,79 @@ fn infer_provider(path: Option<&std::path::Path>) -> Result<Provider> {
     Ok(file.provider.name().parse()?)
 }
 
-fn deliver(store: &Store, key: &SessionKey, event: Option<&str>) -> Result<Option<Value>> {
-    let mut notes = String::new();
-    for id in store.ids()? {
-        if !store
-            .get(id)?
-            .is_some_and(|definition| definition.target.key == *key)
+fn stop(store: &Store, key: &SessionKey) -> Result<Option<Value>> {
+    let mut best = None;
+    for follower in store.session_followers(key)? {
+        let Some(definition) = store.get_readable(follower) else {
+            continue;
+        };
+        if definition.target.key != *key || !matches!(definition.settings.delivery, Delivery::Push)
         {
             continue;
         }
+        for (&index, record) in &definition.findings {
+            let severity = record.finding.severity;
+            if record.status() == Status::New
+                && severity >= definition.settings.block_severity
+                && best.is_none_or(|(previous, _)| severity > previous)
+            {
+                best = Some((severity, Id { follower, index }));
+            }
+        }
+    }
+    let Some((_, id)) = best else { return Ok(None) };
+    let note = store.update(id.follower, false, |definition| {
+        if definition.target.key != *key || !matches!(definition.settings.delivery, Delivery::Push)
+        {
+            return Ok(None);
+        }
+        let Some(record) = definition.findings.get_mut(&id.index).filter(|record| {
+            record.status() == Status::New
+                && record.finding.severity >= definition.settings.block_severity
+        }) else {
+            return Ok(None);
+        };
+        record.set_status(Status::Delivered, crate::state::now_ms());
+        Ok(Some(record.push_line(id)))
+    })?;
+    Ok(note.map(|note| json!({"decision":"block", "reason":note})))
+}
+
+fn deliver(store: &Store, key: &SessionKey, event: &str) -> Result<Option<Value>> {
+    let mut notes = String::new();
+    for id in store.session_followers(key)? {
         let remaining =
             MAX_CONTEXT_BYTES.saturating_sub(notes.len() + usize::from(!notes.is_empty()));
         let Some(note) = store.update(id, false, |definition| {
             Ok((definition.target.key == *key)
-                .then(|| note_for(definition, event, remaining))
+                .then(|| note_for(definition, remaining))
                 .flatten())
         })?
         else {
             continue;
         };
-        if event.is_none() {
-            return Ok(Some(json!({"decision":"block","reason":note})));
-        }
         if !notes.is_empty() {
             notes.push('\n');
         }
         notes.push_str(&note);
     }
-    Ok(event.filter(|_| !notes.is_empty()).map(|event| {
+    Ok((!notes.is_empty()).then(|| {
         json!({
-            "hookSpecificOutput": {
-                "hookEventName": event,
-                "additionalContext": notes,
-            }
+            "hookSpecificOutput": { "hookEventName": event, "additionalContext": notes }
         })
     }))
 }
 
-fn note_for(definition: &mut Definition, event: Option<&str>, limit: usize) -> Option<String> {
+fn note_for(definition: &mut Definition, limit: usize) -> Option<String> {
     let settings = &definition.settings;
     let follower = definition.id;
-    let at = crate::state::now_ms();
-    match (settings.delivery, event) {
-        (Delivery::Push, None) => {
-            let (index, record) = definition
-                .findings
-                .iter_mut()
-                .enumerate()
-                .filter(|(_, record)| {
-                    record.open()
-                        && !record.blocked
-                        && record.finding.severity >= settings.block_severity
-                })
-                .max_by_key(|(_, record)| record.finding.severity)?;
-            record.blocked = true;
-            record.set_status(Status::Delivered, at);
-            Some(record.stop_reason(Id { follower, index }))
-        }
-        (Delivery::Push, Some(_)) => {
+    match settings.delivery {
+        Delivery::Push => {
             let mut notes = String::new();
-            for (index, record) in definition
+            let at = crate::state::now_ms();
+            for (&index, record) in definition
                 .findings
                 .iter_mut()
-                .enumerate()
                 .filter(|(_, record)| {
                     record.status() == Status::New
                         && record.finding.severity >= settings.min_severity
@@ -201,15 +226,14 @@ fn note_for(definition: &mut Definition, event: Option<&str>, limit: usize) -> O
             }
             (!notes.is_empty()).then_some(notes)
         }
-        (Delivery::Offer, Some(_)) if limit >= 128 => {
-            let unread: std::collections::HashSet<_> = (definition.cursor
-                ..definition.update_count())
-                .map(|offset| definition.update_index(offset))
+        Delivery::Offer if limit >= 128 => {
+            let unread: std::collections::HashSet<_> = definition
+                .updates_after(definition.cursor)
+                .map(|(_, index)| index)
                 .collect();
             let count = definition
                 .findings
                 .iter_mut()
-                .enumerate()
                 .filter(|(index, record)| {
                     unread.contains(index)
                         && record.status() == Status::New
@@ -219,8 +243,7 @@ fn note_for(definition: &mut Definition, event: Option<&str>, limit: usize) -> O
                 .map(|(_, record)| record.offered = true)
                 .count();
             (count > 0).then(|| format!(
-                "[seguimi] {count} new finding(s). Call updates with follower ID {} to read them.",
-                definition.id
+                "[seguimi] {count} new finding(s). Call updates with follower ID {follower} to read them."
             ))
         }
         _ => None,

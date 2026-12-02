@@ -24,13 +24,14 @@ use crate::{
     Result,
     config::{self, Config, Patch, Settings},
     findings::{Id, Status, bounded_redaction},
-    follower::{Control, History, Live},
+    follower::{Control, HISTORY_LIMIT, History, Live},
     process,
-    state::{Definition, Owner, SessionKey, Store, Target},
+    state::{Definition, Owner, Registration, SessionKey, Store, Target},
 };
 
 const REGISTRATION_WAIT: Duration = Duration::from_secs(2);
 const MAX_FOLLOWERS: usize = 16;
+const SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
 
 struct App {
     engine: Arc<Engine>,
@@ -59,12 +60,14 @@ struct FollowInput {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct FollowerId {
     /// The follower ID returned by follow.
     id: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct Updates {
     id: String,
     /// Read after this cursor. Omit to continue from the shared read cursor.
@@ -101,60 +104,136 @@ struct Configure {
     patch: Patch,
 }
 
+#[derive(Debug)]
+struct AmbiguousSession(Vec<Value>);
+
+impl std::fmt::Display for AmbiguousSession {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "Several sessions share the nearest host. Pass the session ID in 'session'. Candidates: {}",
+            json!(self.0)
+        )
+    }
+}
+
+impl std::error::Error for AmbiguousSession {}
+
 impl App {
-    fn current(&self) -> Result<Option<Target>> {
-        for ancestor in process::ancestry() {
-            if let Some(target) = self.store.registered(ancestor)? {
-                return Ok(Some(target));
-            }
-        }
-        Ok(None)
+    fn registrations(&self) -> Result<Vec<Registration>> {
+        self.host
+            .filter(|host| process::live(*host))
+            .map_or_else(|| Ok(Vec::new()), |host| self.store.registered(host))
     }
 
-    fn follow(&self, input: FollowInput) -> Result<Value> {
-        let current = self.current()?;
+    fn current(registrations: &[Registration]) -> Result<Option<&Target>> {
+        match registrations {
+            [] => Ok(None),
+            [registration] => Ok(Some(&registration.target)),
+            _ => {
+                let candidates = registrations
+                    .iter()
+                    .map(|registration| {
+                        json!({
+                            "id": registration.target.key.id,
+                            "provider": registration.target.key.provider,
+                            "cwd": registration.target.cwd.as_ref().map(|path| bounded_redaction(&path.to_string_lossy(), 4096)),
+                            "started_at": registration.started_at,
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                Err(AmbiguousSession(candidates).into())
+            }
+        }
+    }
+
+    fn owner_session(&self) -> Result<Option<SessionKey>> {
+        let registrations = self.registrations()?;
+        Ok(match registrations.as_slice() {
+            [item] => Some(item.target.key.clone()),
+            _ => None,
+        })
+    }
+
+    async fn follow(&self, input: FollowInput) -> Result<Value> {
+        let registrations = self.registrations()?;
         let provider = input
             .provider
             .as_deref()
             .map(str::parse::<due_session::Provider>)
             .transpose()?;
-        let target = match input.session.as_deref() {
+        let matches_provider = |target: &Target| {
+            provider.is_none_or(|provider| provider.name() == target.key.provider.as_str())
+        };
+        let current = match registrations.as_slice() {
+            [registration] => Some(&registration.target),
+            _ => None,
+        };
+        let target = match input.session {
             None => {
-                let target = current.clone().ok_or(
-                    "Current session is unregistered. Pass the session ID in 'session'. Find it in Due's SessionStart context or with due session list.",
-                )?;
-                if provider.is_some_and(|provider| provider.name() != target.key.provider.as_str())
-                {
+                let target = Self::current(&registrations)?.ok_or_else(missing_registration)?;
+                if !matches_provider(target) {
                     return Err("provider does not match the current session".into());
                 }
-                target
+                target.clone()
             }
-            Some(id) => match current.as_ref().filter(|target| {
-                target.key.id == id
-                    && provider
-                        .is_none_or(|provider| provider.name() == target.key.provider.as_str())
-            }) {
-                Some(target) => target.clone(),
-                None => explicit_target(id, provider)?,
-            },
+            Some(id) => {
+                let mut exact = registrations
+                    .iter()
+                    .map(|registration| &registration.target)
+                    .filter(|target| target.key.id == id && matches_provider(target));
+                match (exact.next(), exact.next()) {
+                    (Some(target), None) => target.clone(),
+                    (Some(_), Some(_)) => {
+                        return Err(
+                            "Multiple providers match this session ID. Pass 'provider'.".into()
+                        );
+                    }
+                    _ => {
+                        tokio::task::spawn_blocking(move || explicit_target(&id, provider))
+                            .await??
+                    }
+                }
+            }
         };
         let settings = self.config.defaults.clone().patched(input.patch)?;
         let owner = current
-            .map(|target| Owner::Session(target.key))
-            .or(self.host.map(Owner::Process));
-        let id = self.start(owner, target, settings)?;
+            .map(|target| Owner::Session(target.key.clone()))
+            .or_else(|| {
+                if registrations.is_empty() {
+                    self.host.map(Owner::Process)
+                } else {
+                    registrations
+                        .iter()
+                        .any(|item| item.target.key == target.key)
+                        .then(|| Owner::Session(target.key.clone()))
+                }
+            });
+        let id = self.start(owner, target, settings).await?;
         Ok(json!({"id": id}))
     }
 
-    fn start(&self, owner: Option<Owner>, target: Target, settings: Settings) -> Result<Uuid> {
+    async fn start(
+        &self,
+        owner: Option<Owner>,
+        target: Target,
+        settings: Settings,
+    ) -> Result<Uuid> {
+        let file = target.file();
+        let history = tokio::task::spawn_blocking(move || History::open(file)).await??;
         let mut live = self.live.lock().unwrap();
         if live.closed {
             return Err("server is shutting down".into());
         }
-        if live.followers.len() >= MAX_FOLLOWERS {
+        if live
+            .followers
+            .values()
+            .filter(|follower| follower.active())
+            .count()
+            >= MAX_FOLLOWERS
+        {
             return Err("Follower limit reached. Unfollow a session first.".into());
         }
-        let history = History::open(target.file())?;
         let control = self.control(&target, settings, false)?;
         let id = Uuid::new_v4();
         self.store.create(&Definition {
@@ -167,7 +246,9 @@ impl App {
             error: None,
             last_review: None,
             cursor: 0,
-            findings: Vec::new(),
+            findings: Default::default(),
+            next_finding: 0,
+            update_base: 0,
             update_log: None,
         })?;
         live.followers.insert(
@@ -193,15 +274,16 @@ impl App {
             timeout,
             paused,
             has_target_cwd: target.cwd.is_some(),
+            generation: 0,
         })
     }
 
     fn followers(&self) -> Result<Value> {
-        let current = self.current()?.map(|target| target.key);
+        let current = self.owner_session()?;
         let live = self.live.lock().unwrap();
         let mut followers = Vec::new();
         for id in self.store.ids()? {
-            let Some(definition) = self.store.get(id)? else {
+            let Some(definition) = self.store.get_readable(id) else {
                 continue;
             };
             let worker = live.followers.get(&id);
@@ -223,7 +305,7 @@ impl App {
 
     fn id(&self, id: &str) -> Result<Uuid> {
         let id: Uuid = id.parse().map_err(|_| "invalid follower ID")?;
-        let current = self.current()?.map(|target| target.key);
+        let current = self.owner_session()?;
         if !self.live.lock().unwrap().followers.contains_key(&id)
             && !self
                 .store
@@ -236,7 +318,7 @@ impl App {
     }
 
     fn visible_definition(&self, id: Uuid) -> Result<Option<Definition>> {
-        let current = self.current()?.map(|target| target.key);
+        let current = self.owner_session()?;
         Ok(self.store.get(id)?.filter(|definition| {
             self.live.lock().unwrap().followers.contains_key(&id)
                 || self.owns(current.as_ref(), definition)
@@ -259,37 +341,43 @@ impl App {
         if !(1..=100).contains(&limit) {
             return Err("limit must be 1 to 100".into());
         }
-        self.update(id, |definition| {
+        let mut response = None;
+        self.store.update(id, true, |definition| {
             let previous = definition.cursor;
             let after = input.after.unwrap_or(previous);
             if after > definition.update_count() {
                 return Err("cursor is beyond the end of this follower's findings".into());
             }
-            let end = definition.update_count().min(after.saturating_add(limit));
-            let updates = (after..end)
-                .map(|offset| {
-                    let index = definition.update_index(offset);
+            let mut selected = HashMap::new();
+            let mut cursor = definition.update_count();
+            for (position, index) in definition.updates_after(after) {
+                if selected.len() == limit && !selected.contains_key(&index) {
+                    cursor = position - 1;
+                    break;
+                }
+                selected.insert(index, position);
+            }
+            let mut selected: Vec<_> = selected.into_iter().collect();
+            selected.sort_by_key(|(_, position)| *position);
+            let updates = selected
+                .into_iter()
+                .map(|(index, position)| {
                     let id = definition.finding_id(index);
-                    let record = definition
-                        .findings
-                        .get(index)
-                        .ok_or("invalid finding update")?;
-                    Ok(json!({
-                        "cursor": offset + 1,
-                        "status": if offset >= previous { "new" } else { "seen" },
+                    json!({
+                        "cursor": position,
+                        "status": if position > previous { "new" } else { "seen" },
                         "uri": id.uri(),
-                        "finding": record.document(id, &definition.target.key),
-                    }))
+                        "finding": definition.findings[&index].document(id, &definition.target.key),
+                    })
                 })
-                .collect::<Result<Vec<_>>>()?;
-            let cursor = after + updates.len();
-            // A caller paging from its own cursor can inspect ahead without
-            // accidentally acknowledging an unread gap for other callers.
+                .collect::<Vec<_>>();
             if after <= previous {
                 definition.cursor = previous.max(cursor);
             }
-            Ok(json!({"id": id, "cursor": cursor, "updates": updates}))
-        })
+            response = Some(json!({"id": id, "cursor": cursor, "updates": updates}));
+            Ok((definition.cursor != previous).then_some(()))
+        })?;
+        response.ok_or_else(|| "unknown follower ID".into())
     }
 
     fn finding(&self, input: FindingInput) -> Result<Value> {
@@ -306,7 +394,7 @@ impl App {
         self.update(follower, |definition| {
             let record = definition
                 .findings
-                .get_mut(id.index)
+                .get_mut(&id.index)
                 .ok_or("unknown finding ID")?;
             let before = record.status();
             let at = crate::state::now_ms();
@@ -342,7 +430,7 @@ impl App {
             .get(&id)
             .filter(|worker| worker.active())
             .ok_or("Follower is inactive. Use follow to attach a new reviewer.")?;
-        follower.review_now();
+        follower.review_now()?;
         Ok(json!({"id": id, "queued": true}))
     }
 
@@ -358,9 +446,7 @@ impl App {
             definition.paused = paused;
             Ok(json!({"id": id, "paused": paused}))
         })?;
-        follower
-            .control
-            .send_modify(|control| control.paused = paused);
+        follower.set_paused(paused);
         Ok(response)
     }
 
@@ -377,7 +463,7 @@ impl App {
             Ok(json!({"id": id, "settings": definition.settings, "reviewer": definition.reviewer}))
         })?;
         if let (Some(worker), Some(control)) = (live.followers.get(&id), control) {
-            worker.control.send_replace(control);
+            worker.configure(control);
         }
         Ok(response)
     }
@@ -395,16 +481,18 @@ impl App {
     async fn auto_follow(&self) -> Result<()> {
         let deadline = Instant::now() + REGISTRATION_WAIT;
         loop {
-            if let Some(target) = self.current()? {
+            let registrations = self.registrations()?;
+            if let Some(target) = Self::current(&registrations)? {
                 self.start(
                     Some(Owner::Session(target.key.clone())),
-                    target,
+                    target.clone(),
                     self.config.defaults.clone(),
-                )?;
+                )
+                .await?;
                 return Ok(());
             }
             if Instant::now() >= deadline {
-                return Ok(());
+                return Err(missing_registration());
             }
             sleep(Duration::from_millis(50)).await;
         }
@@ -420,11 +508,15 @@ impl App {
         for follower in followers.into_values() {
             tasks.spawn(follower.stop());
         }
-        let mut result = Ok(());
-        while let Some(task) = tasks.join_next().await {
-            result = result.and(task.map_err(crate::Error::from).and_then(|result| result));
-        }
-        result.and(self.engine.shutdown().await.map_err(Into::into))
+        let stopping = async {
+            let mut result = Ok(());
+            while let Some(task) = tasks.join_next().await {
+                result = result.and(task.map_err(crate::Error::from).and_then(|result| result));
+            }
+            result
+        };
+        let (workers, engine) = tokio::join!(stopping, self.engine.shutdown());
+        workers.and(engine.map_err(Into::into))
     }
 }
 
@@ -432,7 +524,17 @@ fn follower_document(definition: &Definition, worker: Option<&Live>) -> Value {
     let active = worker.is_some_and(Live::active);
     let state = if worker.is_some_and(Live::reviewing) {
         "reviewing"
-    } else if !active || definition.paused {
+    } else if definition.error.is_some()
+        || active
+            && definition
+                .last_review
+                .as_ref()
+                .is_some_and(|review| review.error.is_some())
+    {
+        "error"
+    } else if !active {
+        "inactive"
+    } else if definition.paused {
         "paused"
     } else {
         "idle"
@@ -450,10 +552,14 @@ fn follower_document(definition: &Definition, worker: Option<&Live>) -> Value {
         "settings": definition.settings,
         "findings": {
             "total": findings.len(),
-            "new": definition.update_count().saturating_sub(definition.cursor),
-            "open": findings.iter().filter(|record| record.open()).count(),
+            "new": definition.unread_count(),
+            "open": findings.values().filter(|record| record.open()).count(),
         }
     })
+}
+
+fn missing_registration() -> crate::Error {
+    "No session is registered for the nearest host. Pass the session ID in 'session'. Find it in Due's SessionStart context or with due session list.".into()
 }
 
 fn explicit_target(id: &str, provider: Option<due_session::Provider>) -> Result<Target> {
@@ -465,9 +571,17 @@ fn explicit_target(id: &str, provider: Option<due_session::Provider>) -> Result<
     if !file.path.metadata()?.is_file() {
         return Err("session transcript must be a regular file".into());
     }
-    let cwd = due_session::session_cwd(&file)?
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute());
+    let cwd = match file.provider {
+        due_session::Provider::Codex => due_session::session_cwd(&file)?.map(PathBuf::from),
+        due_session::Provider::Claude => {
+            let (tail, _) = due_session::transcript_tail(&file, HISTORY_LIMIT)?;
+            tail.rsplit(|byte| *byte == b'\n').find_map(|line| {
+                let record: Value = serde_json::from_slice(line).ok()?;
+                Some(PathBuf::from(record.get("cwd")?.as_str()?))
+            })
+        }
+    }
+    .filter(|path| path.is_absolute());
     Ok(Target {
         key: SessionKey {
             provider: file.provider.name().parse()?,
@@ -481,10 +595,13 @@ fn explicit_target(id: &str, provider: Option<due_session::Provider>) -> Result<
 fn response<T: Serialize>(result: Result<T>) -> tower_mcp::Result<CallToolResult> {
     let (value, is_error) = match result {
         Ok(value) => (serde_json::to_value(value)?, false),
-        Err(error) => (
-            json!({"error": bounded_redaction(&error.to_string(), 4096)}),
-            true,
-        ),
+        Err(error) => {
+            let mut value = json!({"error": bounded_redaction(&error.to_string(), 4096)});
+            if let Some(ambiguous) = error.downcast_ref::<AmbiguousSession>() {
+                value["candidates"] = json!(ambiguous.0);
+            }
+            (value, true)
+        }
     };
     let mut result = CallToolResult::text(value.to_string());
     result.structured_content = Some(value);
@@ -501,7 +618,7 @@ fn router(app: Arc<App>) -> McpRouter {
         .instructions("Attach an independent reviewer with follow. Use followers for reviewer state and updates for findings. Use finding to read or update a finding by ID.")
         .tool(ToolBuilder::new("follow").description("Follow a provider session with a resident reviewer.")
             .extractor_handler(app.clone(), |State(app): State<Arc<App>>, Json(input): Json<FollowInput>| async move {
-                response(app.follow(input))
+                response(app.follow(input).await)
             }).build())
         .tool(ToolBuilder::new("followers").description("List followers, reviewer provenance, and finding counts.")
             .read_only()
@@ -546,10 +663,13 @@ pub async fn serve() -> Result<()> {
     let auto_follow = config.auto_follow;
     let mut limits = Limits::default();
     limits.max_sessions = MAX_FOLLOWERS;
+    limits.settlement_timeout = Duration::from_secs(3);
+    let store = Store::new(config::state_dir()?);
+    store.index_saved_followers()?;
     let app = Arc::new(App {
         engine: Arc::new(Engine::new(limits)?),
         config,
-        store: Store::new(config::state_dir()?),
+        store,
         cwd: std::env::current_dir()?,
         host: process::host(),
         live: Mutex::default(),
@@ -558,11 +678,12 @@ pub async fn serve() -> Result<()> {
     let resource_app = app.clone();
     let mut transport = StdioTransport::new(router(app.clone()))
         .protocol_support(ProtocolSupport::stable())
-        .drain_timeout(Duration::from_secs(5))
+        .drain_timeout(SHUTDOWN_LIMIT)
         .pipes(StdioPipes::Shared)
         .layer(tower::layer::layer_fn(move |router| {
             resources::Service::new(router, resource_app.clone())
         }));
+    let handle = transport.handle();
     let auto = async {
         if auto_follow && let Err(error) = app.auto_follow().await {
             eprintln!(
@@ -572,14 +693,25 @@ pub async fn serve() -> Result<()> {
         }
         std::future::pending::<()>().await;
     };
+    let cleanup = async {
+        tokio::time::timeout(SHUTDOWN_LIMIT, app.shutdown())
+            .await
+            .map_err(|_| -> crate::Error { "worker shutdown exceeded five seconds".into() })?
+    };
+    let mut serving = std::pin::pin!(transport.run());
     let result = tokio::select! {
         biased;
         () = signal => Ok(()),
-        result = transport.run() => result.map_err(Into::into),
+        result = &mut serving => result.map_err(Into::into),
+        () = handle.stopping() => {
+            let (transport, shutdown) = tokio::join!(tokio::time::timeout(SHUTDOWN_LIMIT, serving), cleanup);
+            return transport.map_err(|_| -> crate::Error { "stdio shutdown exceeded five seconds".into() })?
+                .map_err(Into::into).and(shutdown);
+        }
         () = auto => Ok(()),
         () = app.watch_subscriptions() => Ok(()),
     };
-    result.and(app.shutdown().await)
+    result.and(cleanup.await)
 }
 
 #[cfg(unix)]

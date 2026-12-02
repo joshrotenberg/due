@@ -32,7 +32,7 @@ pub enum Reviewer {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Settings {
     pub reviewer: Reviewer,
     pub profile: Option<String>,
@@ -58,6 +58,7 @@ pub struct Settings {
 pub struct Config {
     pub auto_follow: bool,
     pub hooks: Hooks,
+    #[serde(deserialize_with = "strict_settings")]
     pub defaults: Settings,
     profiles: BTreeMap<String, PathBuf>,
 }
@@ -118,6 +119,13 @@ impl ReviewerPlan {
         }
         Ok(worker.validate()?)
     }
+}
+
+fn strict_settings<'de, D: Deserializer<'de>>(input: D) -> std::result::Result<Settings, D::Error> {
+    let patch = Patch::deserialize(input)?;
+    Settings::default()
+        .patched(patch)
+        .map_err(serde::de::Error::custom)
 }
 
 // Preserve explicit null for settings that can be cleared.

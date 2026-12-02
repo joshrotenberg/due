@@ -68,6 +68,72 @@ fn feed(steps: &mut Steps, bytes: &[u8], events: &mut Vec<Event>) {
     }
 }
 
+/// Read at most the last `limit` bytes, starting on a record boundary.
+/// A plain transcript's unfinished final record is left for the live follower.
+pub fn transcript_tail(file: &SessionFile, limit: usize) -> io::Result<(Vec<u8>, u64)> {
+    if !file.path.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    let source = File::open(&file.path)?;
+    let capacity = limit.saturating_add(1);
+    let (mut bytes, mut start) = if file.compressed {
+        let mut reader = zstd::Decoder::new(source)?;
+        let mut bytes = VecDeque::new();
+        let mut buffer = [0; 8192];
+        let mut dropped = 0;
+        loop {
+            let count = reader.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            bytes.extend(&buffer[..count]);
+            let excess = bytes.len().saturating_sub(capacity);
+            bytes.drain(..excess);
+            dropped += excess as u64;
+        }
+        (Vec::from(bytes), dropped)
+    } else {
+        let mut source = source;
+        let size = source.metadata()?.len();
+        let start = size.saturating_sub(capacity as u64);
+        source.seek(SeekFrom::Start(start))?;
+        let mut bytes = Vec::with_capacity((size - start) as usize);
+        source.take(size - start).read_to_end(&mut bytes)?;
+        (bytes, start)
+    };
+
+    if start > 0 || bytes.len() > limit {
+        let skip = bytes
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(bytes.len(), |index| index + 1);
+        bytes.drain(..skip);
+        start += skip as u64;
+    }
+    if !file.compressed {
+        bytes.truncate(
+            bytes
+                .iter()
+                .rposition(|byte| *byte == b'\n')
+                .map_or(0, |index| index + 1),
+        );
+    }
+    Ok((bytes, start))
+}
+
+/// Decode a bounded suffix and report the starting and ending byte offsets.
+pub fn replay_tail(file: &SessionFile, limit: usize) -> io::Result<(Vec<Event>, u64, u64)> {
+    let (bytes, start) = transcript_tail(file, limit)?;
+    let mut steps = Steps::new(file.provider);
+    let mut events = Vec::new();
+    feed(&mut steps, &bytes, &mut events);
+    steps.flush(&mut events);
+    Ok((events, start, start + bytes.len() as u64))
+}
+
 /// Everything a file holds, as events, and its counts. A turn whose end was
 /// still held at the end of the file is ended.
 ///
@@ -215,6 +281,35 @@ impl Follow {
             quiet_after,
         };
         Ok((follow, history))
+    }
+
+    /// Follow new records after recovering context from a bounded suffix.
+    /// Returns the replayed events and the byte offset where the suffix began.
+    pub fn open_tail(file: &SessionFile, limit: usize) -> io::Result<(Self, Vec<Event>, u64)> {
+        if file.compressed {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "cannot follow a compressed session",
+            ));
+        }
+        let (bytes, start) = transcript_tail(file, limit)?;
+        let mut steps = Steps::new(file.provider);
+        let mut events = Vec::new();
+        feed(&mut steps, &bytes, &mut events);
+        steps.flush(&mut events);
+        Ok((
+            Self {
+                file: file.clone(),
+                steps,
+                offset: start + bytes.len() as u64,
+                ready: VecDeque::new(),
+                active: Instant::now(),
+                noted: 0,
+                quiet_after: Duration::ZERO,
+            },
+            events,
+            start,
+        ))
     }
 
     /// What the file has held so far.
@@ -378,6 +473,37 @@ mod tests {
         // One that is cut short says nothing.
         append(&file, &format!("\n{}", &STARTED[..40]));
         assert_eq!(history(&file).expect("read").1.turns, 1);
+    }
+
+    #[test]
+    fn bounded_suffix_skips_older_records_and_leaves_partial_tail_for_following() {
+        let dir = TestDir::new();
+        let old = "x".repeat(8192);
+        let last_turn = format!("{STARTED}\n{PROMPT}\n{COMPLETE}\n");
+        let partial = &STARTED[..20];
+        let file = write(&dir, NAME, &[&old, STARTED, PROMPT, COMPLETE]);
+        append(&file, partial);
+        let limit = last_turn.len() + partial.len();
+        let (mut live, events, start) = Follow::open_tail(&file, limit).unwrap();
+        assert_eq!(start, (old.len() + 1) as u64);
+        assert_eq!(events.len(), 3);
+        assert_eq!(live.position(), Some(start + last_turn.len() as u64));
+        append(&file, &format!("{}\n", &STARTED[20..]));
+        assert!(matches!(
+            live.next(Duration::ZERO).unwrap(),
+            Some(Item::Event(Event::Started { .. }))
+        ));
+
+        let text = format!("{old}\n{last_turn}");
+        let archive = SessionFile::from_path(dir.write(
+            "rollout-2026-07-28T17-47-42-id.jsonl.zst",
+            &zstd::encode_all(text.as_bytes(), 3).unwrap(),
+        ))
+        .unwrap();
+        let (events, start, end) = replay_tail(&archive, last_turn.len()).unwrap();
+        assert_eq!(events.len(), 3);
+        assert_eq!(start, (old.len() + 1) as u64);
+        assert_eq!(end, text.len() as u64);
     }
 
     #[test]
