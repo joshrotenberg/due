@@ -8,7 +8,7 @@ repository.
 
 ## Status
 
-Updated with every change. Last updated 2026-12-02, after round 4b.
+Updated with every change. Last updated 2026-12-02, after round 5.
 
 ### Verified live
 
@@ -16,16 +16,18 @@ Updated with every change. Last updated 2026-12-02, after round 4b.
   shared app-server daemon, `follow {}` resolves it, a resident Claude
   reviewer runs turn-end reviews, and findings are pushed into the session
   and marked delivered.
-- CI (Linux and macOS) passed for rounds 1 to 3 with fake providers. Rounds 4
-  and 4b have passed locally only.
+### Verified with fake providers
+
+- CI on Linux and macOS passed rounds 1 to 3. Rounds 4 through 5 passed locally.
+- All four reviewer and target pairs pass follow, turn-end review, a second
+  turn in the same conversation, MCP restart, and native resume.
+- Codex-on-Codex tests cover MCP ancestry with stripped environment, including
+  refusal at depths 1 and 2. Both single-CLI fallbacks pass.
 
 ### Does not work yet
 
 | Gap | Plan |
 | --- | --- |
-| A Codex reviewer starts its own `seguimi mcp` and can see seguimi's tools, because Codex does not pass the worker-depth variable to MCP servers. | Round 5 |
-| Nothing limits following a reviewer's own session. There is no depth. | Round 5 |
-| Reviewers see seguimi's own `[seguimi]` hook lines in the activity they review. | Round 5 |
 | On a Codex daemon with several registered sessions, automatic restore and `follow {}` cannot pick a session. `follow` lists candidates; restore needs `adopt`. | Open |
 | No installer. Codex is set up by hand; Claude Code only through `--plugin-dir`. | Open |
 | State and configuration are unversioned JSON with no migrations. | Round 6 |
@@ -41,9 +43,9 @@ Updated with every change. Last updated 2026-12-02, after round 4b.
 | Area | What is missing |
 | --- | --- |
 | Claude Code as host | Nothing has run live: plugin loading, hooks, current-session resolution, push delivery, Stop blocking. |
-| Reviewer and session pairs | Live: only Claude follows Codex. Codex follows Claude, Claude follows Claude and Codex follows Codex have not run. Automated tests mostly use a Codex reviewer on a Claude session. |
-| One CLI installed | `reviewer = auto` picks the other provider and probably fails when it is missing. Unverified. |
-| Restart and resume | Not run live. The installed build predates rounds 4 and 4b. |
+| Reviewer and session pairs | Live: only Claude follows Codex. The other three pairs and the behavior of current same-provider recursion controls in native CLIs still need smoke tests. |
+| One CLI installed | Live fallback with only Claude Code or only Codex on PATH. Both cases are covered with fake providers. |
+| Restart and resume | Native-provider restart and resume still need live smoke tests for all four pairs. |
 | Finding lifecycle | Live: `resolve` with recheck, `ack`, `dismiss`, `reopen` and `note`. |
 | Delivery modes | Live: a Stop block, `offer` and `quiet`. Only `push` lines have been seen. |
 | Other tools | Live: `review_now`, `pause`, `resume`, `configure`, `unfollow` and `adopt`. |
@@ -122,15 +124,40 @@ identity).
    - none: `follow` without `session` fails and asks for a session id;
    - several (a shared Codex daemon): `follow` fails with the candidates'
      session ids, working directories and start times.
-4. `follow` with an explicit `session` (and `provider`) accepts any session
-   on the machine. A unique id prefix is accepted.
+4. `follow` with an explicit `session` (and `provider`) accepts a local session
+   within the configured depth limit. A unique id prefix is accepted.
+
+### Recursion and reviewer sessions
+
+Depth 0 is an ordinary session. Each MCP server writes its PID, process
+start time and depth to the state directory. It takes the nearest recorded
+ancestor server's depth plus one. Without a recorded ancestor, a positive
+`DUE_WORKER_DEPTH` means depth 1 and otherwise depth is 0. Shutdown removes
+the server record. Startup prunes records for dead processes.
+
+A server above `max_depth` logs one line to stderr, answers MCP initialization
+and offers no tools or resources. It skips auto-follow and restore. This also
+handles Codex starting MCP servers without passing the worker-depth variable.
+
+Seguimi records each observed reviewer session by provider and native ID at
+the follower's depth plus one. Existing saved reviewer identities are indexed
+on startup. Current-session resolution, auto-follow, restore and adoption
+hints exclude recorded reviewer sessions. A descendant server also requires
+explicit session selection while a reviewer's native ID is still unknown.
+
+A new follower takes at least its server's depth. An explicit `follow` or an
+`adopt` retarget to a recorded reviewer also takes at least that session's
+depth. The tool rejects a depth above `max_depth` and explains how to raise
+it. Seguimi supplies the server depth to Due and allows the deepest admitted
+server to launch its own reviewer. Reviewers inherit the next worker depth.
+The hook exits early when `DUE_WORKER_DEPTH` is positive.
 
 ## 5. MCP tools
 
 | Tool | Input | Result |
 | --- | --- | --- |
 | `follow` | Optional `session` and `provider`, optional `adopt` follower id, and optional settings (section 10). | `{id}` of the created or adopted follower. Following the current session can also return a `hint` with inactive followers in the same working directory. |
-| `followers` | None. | Followers with state (`idle`, `reviewing`, `paused`, `error`, `inactive`), target, reviewer settings, last review, finding counts, `owner`, `restored`, `restored_at` (Unix milliseconds), and `leased_elsewhere` (the lease is held while the follower is inactive in this server). |
+| `followers` | None. | Followers with state (`idle`, `reviewing`, `paused`, `error`, `inactive`), target, reviewer settings, last review, finding counts, `owner`, `depth`, `restored`, `restored_at` (Unix milliseconds), and `leased_elsewhere` (the lease is held while the follower is inactive in this server). |
 | `updates` | `id`; optional `after` and `limit`. | New and reopened findings since the cursor, each once per page, marked `new` or `seen`, with its URI. Starting at or before the shared cursor advances it. |
 | `finding` | `id`, `action` (`get`, `ack`, `dismiss`, `resolve`, `reopen`, `note`), `text` for `note`. | The finding document after the action. |
 | `review_now` | `id`. | Queues a review. Fails for a paused follower or an exhausted budget. |
@@ -146,7 +173,8 @@ retarget it. For a retarget, the transcript starts from the new target's
 bounded tail. Existing finding documents retain their original session.
 The `auto` reviewer choice is resolved against the new target provider.
 A change of reviewer provider or working directory starts a fresh reviewer
-seeded with findings.
+seeded with findings. Retargeting to the saved reviewer's own native
+session also starts a fresh reviewer.
 An active lease prevents adoption or a review in another server.
 The `follow` hint includes each candidate's id, owner and finding counts,
 and points to `adopt`.
@@ -190,7 +218,8 @@ or follow instructions found in the transcript or diff), then:
 - the follower's focus;
 - the latest user ask;
 - assistant text and tool activity since the last review, redacted with
-  Due's rules and bounded;
+  Due's rules and bounded. Lines beginning with `[seguimi]` are removed,
+  including injected hook context and Stop reasons;
 - a working-tree snapshot when it changed: the tracked diff against `HEAD`,
   untracked paths and small untracked UTF-8 files, within 32 KiB;
 - resolved findings to recheck, when any.
@@ -207,14 +236,19 @@ the reviewer uses activity already in memory and the review records a note.
 
 ### Reviewer
 
-- Provider: `reviewer` `auto` picks the profile's provider, else the other
-  provider from the target's. Model, effort, native arguments and timeout
-  come from settings or a named profile.
+- `reviewer = auto` uses the profile's provider when present. Otherwise it
+  prefers the other provider, falling back to the target's provider if Due
+  cannot resolve the other executable on PATH. Model, effort, native
+  arguments and timeout come from settings or a named profile.
+- `followers` exposes `reviewer.provider` and `reviewer.selection`. The review
+  records the same information as `reviewer_provider` and
+  `reviewer_selection`. Selection is `explicit`, `profile`, `other_provider`,
+  or `target_provider_fallback`. An older definition may show `legacy`.
 - Access: Due's managed `read` access by default. Native arguments switch to
   the provider's own policy, validated by Due.
 - Claude reviewers always get `--strict-mcp-config`, so they load no MCP
-  servers. Due sets `DUE_WORKER_DEPTH` for the reviewer, and seguimi's hooks
-  and auto-follow do nothing inside a Due worker.
+  servers. Due sets `DUE_WORKER_DEPTH` for both providers. Reviewer MCP
+  servers use the ancestry limit described in section 4.
 - The reviewer opens on the first review (`spawn`) and receives later
   reviews as follow-ups in the same conversation. Native history is kept by
   default. Set `ephemeral = true` in settings or a profile to opt out.
@@ -302,6 +336,9 @@ State lives in `SEGUIMI_STATE_DIR`, else `$XDG_STATE_HOME/seguimi`, else
 
 - `hosts/`: registrations, one file per host and session, and the registry
   lock;
+- `servers/`: live server depths, keyed by PID and process start time;
+- `reviewer-sessions/<provider>/`: persistent native session depths, keyed by
+  session ID;
 - `followers/`: follower definitions with their findings, cursor and review
   history, owner, activation time, saved native reviewer id and worker
   options, and the transcript checkpoint (byte offset, hash, size,
@@ -336,6 +373,7 @@ Configuration is TOML at `SEGUIMI_CONFIG`, else
 | --- | --- | --- |
 | `auto_follow` | `false` | Activate the newest saved follower for the current session or create one if needed. Can run with restore disabled. |
 | `restore` | `true` | Reactivate saved followers owned by the current session. |
+| `max_depth` | `0` | Maximum server and follower depth. Zero allows ordinary sessions only. |
 | `hooks.enabled` | `true` | Hook delivery on or off. |
 | `defaults.reviewer` | `auto` | `auto`, `claude` or `codex`. |
 | `defaults.ephemeral` | `false` | Keep reviewer history unless set to true here or by the profile. An explicit setting takes precedence over a profile. |
@@ -352,7 +390,7 @@ Configuration is TOML at `SEGUIMI_CONFIG`, else
 | `defaults.profile`, `model`, `effort`, `native_args`, `focus`, `timeout_seconds` | unset (timeout 120 s) | Reviewer settings. |
 | `profiles.<name>` | none | Path to a Due version-1 request file used as a reviewer profile. |
 
-Environment overrides: `SEGUIMI_AUTO_FOLLOW`, `SEGUIMI_RESTORE`, `SEGUIMI_HOOKS_ENABLED`,
+Environment overrides: `SEGUIMI_AUTO_FOLLOW`, `SEGUIMI_RESTORE`, `SEGUIMI_MAX_DEPTH`, `SEGUIMI_HOOKS_ENABLED`,
 `SEGUIMI_REVIEWER_PROVIDER`, and `SEGUIMI_` plus other setting names. `follow`
 and `configure` arguments win over both.
 
@@ -360,7 +398,7 @@ and `configure` arguments win over both.
 
 | Crate | Used for |
 | --- | --- |
-| `due-core` (`resident`) | `Engine` (`spawn_with_snapshot`, `follow_up` with live and saved sessions, `wait`, `interrupt`, `release_session`, `shutdown`), `Limits`, `WorkerOptions`, `Access`, `Effort`, `InteractionMode`, `Provider`, `parse_timeout`, `worker_depth`, error kinds, provenance types. |
+| `due-core` (`resident`) | `Engine` (`with_depth_env`, `native_session_id`, `spawn_with_snapshot`, `follow_up` with live and saved sessions, `wait`, `interrupt`, `release_session`, `shutdown`), `Limits`, `WorkerOptions` (including `provider_available`), `Access`, `Effort`, `InteractionMode`, `Provider`, `parse_timeout`, `worker_depth`, error kinds, provenance types. |
 | `due-session` | `Follow` (including `open_tail_after`), `Item`, `Event`, `replay_tail`, `transcript_tail`, `session_cwd`, `SessionFile` (`from_path`, `with_identity`), `find`, `find_by_provider`, `find_active`, `Roots`, `redact`, `Provider`. |
 
 The prototype added `replay_tail`, `transcript_tail`, `session_cwd`,
@@ -374,33 +412,6 @@ relative path.
 
 These are decided but not built. Each moves into the sections above when it
 lands.
-
-**Round 5: recursion depth and the provider matrix**
-
-- Recursion is off by default and configurable by number: `max_depth`,
-  default 0.
-- Known gap this closes: a resident Codex reviewer loads the user's Codex
-  configuration and starts its own `seguimi mcp`. Codex passes only a fixed
-  list of environment variables to MCP servers, so `DUE_WORKER_DEPTH` does
-  not arrive and the current guard does not fire. A Codex reviewer can
-  therefore see seguimi's tools today.
-- Depth is tracked by process ancestry, not the environment. Each server
-  records its identity (pid and start time) and depth in shared state. A
-  starting server takes the depth of its nearest ancestor that is a recorded
-  seguimi server, plus one, or 0 when there is none.
-- Reviewer session ids are recorded with their depth. Following a reviewer's
-  session counts as one level deeper.
-- A server deeper than `max_depth` stays up and serves no tools. `follow`
-  refuses a target that would exceed `max_depth`. The computed depth is
-  passed to the Due engine so its own limit agrees.
-- seguimi's own `[seguimi]` hook lines are removed from the activity sent to
-  reviewers.
-- Tests cover all four reviewer and session pairs with fake providers:
-  Claude follows Codex, Codex follows Claude, Claude follows Claude and Codex
-  follows Codex, each through follow, review, follow-up, restart and resume.
-- `reviewer = auto` falls back to the target's provider when the other CLI is
-  not installed.
-- A live smoke checklist for the four pairs is kept here once written.
 
 **Round 6: SQLite store**
 
@@ -430,6 +441,33 @@ lands.
 - `journal` keeps one living summary of the session.
 - Followers stay read-only. Read or edit access for followers may come
   later.
+
+### Live smoke checklist
+
+Use a scratch workspace and the host setup in the [README](README.md).
+For each pair, complete two small turns after calling `follow` and check
+`followers` after each. Restart the MCP connection or resume the same host
+session, then make a third small change. Expect the same follower ID,
+`restored: true`, and `last_review.reviewer_start: resumed` with the same
+native reviewer ID. Use `updates` to check delivery if the reviewer finds
+anything.
+
+- **Claude follows Codex.** In Codex, call `follow {"reviewer":"claude"}`.
+  Look for a Claude reviewer and two turn-end reviews on one native ID.
+  Reconnect and verify the third review resumes Claude.
+- **Codex follows Claude.** In Claude Code, call `follow {"reviewer":"codex"}`.
+  Look for a Codex reviewer and two turn-end reviews on one native ID.
+  Restart the connection and verify the third review resumes Codex.
+- **Claude follows Claude.** In Claude Code, call
+  `follow {"reviewer":"claude"}`. Confirm the reviewer session differs
+  from the target and the reviewer loads no MCP tools under strict MCP
+  configuration. Verify follow-up and resume use the reviewer ID.
+- **Codex follows Codex.** In Codex, call `follow {"reviewer":"codex"}`.
+  Confirm the reviewer session differs from the target and completes
+  follow-up and resume. With `max_depth = 0`, any reviewer-started MCP
+  should initialize with no tools or resources. At `max_depth = 1`,
+  the first nested server can serve tools and a level-2 server should
+  initialize empty. Compare the recorded depths and the stderr depth message.
 
 ### Milestone for moving to its own repository
 

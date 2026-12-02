@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::{HashSet, VecDeque},
     ffi::OsStr,
     fs::OpenOptions,
@@ -32,7 +33,7 @@ use crate::{
     findings::{self, Attribution, Range, ReviewReply, bounded_redaction},
     state::{
         self, Checkpoint, Definition, FileIdentity, Lease, PendingRecheck, Review, ReviewerStart,
-        SavedReviewer, Store,
+        SavedReviewer, SessionKey, Store,
     },
 };
 
@@ -108,6 +109,7 @@ impl Live {
             engine,
             store,
             id: definition.id,
+            depth: definition.depth,
             lease,
             history,
             settings,
@@ -393,8 +395,11 @@ impl History {
 
     fn record(&mut self, event: Event) {
         let entry = match event {
-            Event::Prompt { text, .. } if text.trim_start().starts_with("[seguimi]") => return,
             Event::Prompt { text, .. } => {
+                let text = without_hook_lines(&text);
+                if text.trim().is_empty() {
+                    return;
+                }
                 self.latest_ask = bounded_redaction(&text, 8192);
                 self.dirty = true;
                 return;
@@ -404,17 +409,24 @@ impl History {
                 let args = input.as_deref().map(redact_tool).unwrap_or_default();
                 format!("Tool {}: {args}", bounded_redaction(&name, 128))
             }
-            Event::Note { text, .. } => format!("Assistant: {}", bounded_redaction(&text, 4096)),
+            Event::Note { text, .. } => {
+                let text = without_hook_lines(&text);
+                if text.trim().is_empty() {
+                    return;
+                }
+                format!("Assistant: {}", bounded_redaction(&text, 4096))
+            }
             Event::Ended { text, .. } => {
                 self.ended = true;
-                format!(
-                    "Turn ended: {}",
-                    bounded_redaction(text.as_deref().unwrap_or_default(), 4096)
-                )
+                let text = without_hook_lines(text.as_deref().unwrap_or_default());
+                format!("Turn ended: {}", bounded_redaction(&text, 4096))
             }
             Event::Interrupted { reason, .. } => {
                 self.ended = true;
-                format!("Turn interrupted: {}", bounded_redaction(&reason, 256))
+                format!(
+                    "Turn interrupted: {}",
+                    bounded_redaction(&without_hook_lines(&reason), 256)
+                )
             }
             _ => return,
         };
@@ -427,12 +439,40 @@ impl History {
     }
 }
 
+fn without_hook_lines(text: &str) -> Cow<'_, str> {
+    let injected = |line: &str| line.trim_start().starts_with("[seguimi]");
+    if text.lines().any(injected) {
+        Cow::Owned(
+            text.lines()
+                .filter(|line| !injected(line))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    } else {
+        Cow::Borrowed(text)
+    }
+}
+
+fn strip_tool_context(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::String(text) => {
+            if let Cow::Owned(cleaned) = without_hook_lines(text) {
+                *text = cleaned;
+            }
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(strip_tool_context),
+        serde_json::Value::Object(items) => items.values_mut().for_each(strip_tool_context),
+        _ => {}
+    }
+}
+
 fn redact_tool(text: &str) -> String {
     if let Ok(mut value) = serde_json::from_str(text) {
+        strip_tool_context(&mut value);
         redact::redact_value(&mut value);
         bounded_redaction(&value.to_string(), 2048)
     } else {
-        bounded_redaction(text, 2048)
+        bounded_redaction(&without_hook_lines(text), 2048)
     }
 }
 
@@ -440,6 +480,7 @@ struct Task {
     engine: Arc<Engine>,
     store: Store,
     id: Uuid,
+    depth: u64,
     lease: Lease,
     history: History,
     settings: watch::Receiver<Control>,
@@ -692,6 +733,8 @@ impl Task {
             completed_at: None,
             reason: reason.to_owned(),
             reviewer_session: None,
+            reviewer_provider: Some(control.reviewer.provider),
+            reviewer_selection: Some(control.reviewer.selection),
             reviewer_start: None,
             resume_error: None,
             transcript_note,
@@ -730,6 +773,8 @@ impl Task {
         let attribution = Attribution {
             id,
             completed_at,
+            reviewer_provider: review.reviewer_provider,
+            reviewer_selection: review.reviewer_selection,
             provenance: review.provenance.clone(),
             reviewer_start: review.reviewer_start,
             resume_error: review.resume_error.clone(),
@@ -893,6 +938,23 @@ impl Task {
                 }
             }
         };
+        let native_session = self.reviewer.as_ref().map(|(_, session)| session.clone());
+        let engine = self.engine.clone();
+        let store = self.store.clone();
+        let provider = control.reviewer.provider;
+        let reviewer_depth = self.depth.saturating_add(1);
+        let observe_reviewer = async {
+            if let Some(session) = native_session {
+                loop {
+                    if let Some(id) = engine.native_session_id(&session) {
+                        store.record_reviewer(&SessionKey { provider, id }, reviewer_depth)?;
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }
+            std::future::pending::<Result<()>>().await
+        };
         let mut finished = tokio::select! {
             biased;
             () = reconfigured => {
@@ -900,11 +962,19 @@ impl Task {
                 return Ok(None);
             }
             finished = self.engine.wait(std::slice::from_ref(&run), WaitOptions::default()) => finished?,
+            observed = observe_reviewer => {
+                observed?;
+                return Ok(None);
+            }
         };
         let snapshot = finished
             .runs
             .pop()
             .ok_or("review finished without a snapshot")?;
+        if let Some(id) = self.engine.native_session_id(&snapshot.session) {
+            self.store
+                .record_reviewer(&SessionKey { provider, id }, reviewer_depth)?;
+        }
         self.engine.release_run(&run)?;
         self.active_run = None;
         Ok(Some(snapshot))

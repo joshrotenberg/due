@@ -75,6 +75,14 @@ fn ancestors() -> impl Iterator<Item = Process> {
     .take(64)
 }
 
+pub fn identity() -> Option<Identity> {
+    inspect(std::process::id()).map(|process| process.identity)
+}
+
+pub fn ancestor_identities() -> impl Iterator<Item = Identity> {
+    ancestors().map(|process| process.identity)
+}
+
 pub fn host() -> Option<Identity> {
     ancestors()
         .find(|process| {

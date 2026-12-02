@@ -117,6 +117,8 @@ pub struct Range {
 pub struct Attribution {
     pub id: Uuid,
     pub completed_at: u64,
+    pub reviewer_provider: Option<due_core::Provider>,
+    pub reviewer_selection: Option<crate::config::ReviewerSelection>,
     pub provenance: Option<serde_json::Value>,
     pub reviewer_start: Option<ReviewerStart>,
     pub resume_error: Option<String>,

@@ -20,8 +20,9 @@ registration, find the ID in Due's SessionStart context or `due session list`.
 
 ## Build and try by hand
 
-Build from the Due checkout. Both provider CLIs should be installed and signed
-in if you use the default reviewer selection.
+Build from the Due checkout. Sign in to the provider CLIs you plan to use.
+The default reviewer selection falls back to the host's provider if only that
+CLI is on PATH.
 
 ```sh
 cargo build --offline -p seguimi
@@ -40,7 +41,8 @@ Run the following commands from the directory you want the host to work in.
    ```
 
 2. Ask Claude to call seguimi's `follow` tool with `{}`, then give it a task
-   that makes a small tracked edit. The default reviewer is Codex.
+   that makes a small tracked edit. With both CLIs installed, the default
+   reviewer is Codex.
 3. On the next prompt, ask Claude to call `followers` and then `updates` with
    the returned follower ID. A completed review can return an empty findings
    page. Inspect `last_review` for the review reason, native reviewer session
@@ -74,17 +76,32 @@ Run the following commands from the directory you want the host to work in.
 
 3. Review and trust the seguimi definitions in `/hooks`, then restart Codex so
    SessionStart runs with the trusted hook. Ask Codex to call seguimi's
-   `follow` tool with `{}` and then make a small tracked edit. The default
-   reviewer is Claude Code.
+   `follow` tool with `{}` and then make a small tracked edit. With both CLIs
+   installed, the default reviewer is Claude Code.
 4. On the next prompt, ask Codex to call `followers` and `updates` with the
    follower ID.
+
+### Live smoke checklist
+
+Run the following pairs in a scratch workspace. For each, complete two small
+turns, reconnect the MCP server or resume the same host session, then complete
+one more turn. In `followers`, look for the same follower ID and native
+reviewer ID, with `reviewer_start: resumed` after reconnect.
+
+- In Codex, use `follow {"reviewer":"claude"}` and check that Claude reviews and resumes.
+- In Claude Code, use `follow {"reviewer":"codex"}` and check that Codex reviews and resumes.
+- In Claude Code, use `follow {"reviewer":"claude"}` and check that the separate reviewer session loads no MCP tools.
+- In Codex, use `follow {"reviewer":"codex"}` and check that a reviewer-started MCP initializes empty at `max_depth = 0`. At `max_depth = 1`, depth 1 can serve tools and depth 2 initializes empty.
+
+All four paths pass with fake providers. The [specification](SPEC.md#status)
+tracks live verification.
 
 ## MCP tools
 
 | Tool | Arguments and behavior |
 | --- | --- |
 | `follow` | `{}` selects the current session. The result can suggest inactive followers in the same working directory. Pass `{"session":"SESSION_ID","provider":"codex"}` to select a session explicitly. A unique ID prefix also works. Pass `{"adopt":"FOLLOWER_ID"}` to reactivate an inactive follower under your registered session. Add `session` and optionally `provider` to retarget it. Pass per-follower settings as additional fields. |
-| `followers` | Lists targets, reviewer settings, last review provenance and finding counts. States are `idle`, `reviewing`, `paused`, `error` and `inactive`. Only live followers count toward the follower limit. Inactive entries show their `owner` and whether they are `leased_elsewhere`. Restored and adopted entries include `restored: true` and `restored_at` in Unix milliseconds. |
+| `followers` | Lists targets, reviewer settings and provider selection, follower depth, last review provenance and finding counts. States are `idle`, `reviewing`, `paused`, `error` and `inactive`. Only live followers count toward the follower limit. Inactive entries show their `owner` and whether they are `leased_elsewhere`. Restored and adopted entries include `restored: true` and `restored_at` in Unix milliseconds. |
 | `updates` | `{"id":"FOLLOWER_ID","after":0,"limit":10}` pages through new and reopened findings. Omit `after` to start at the shared read cursor. Each entry has a resource URI and a `new` or `seen` marker relative to the cursor. A finding appears at most once per page. Pages that start at or before the shared cursor advance it when there is progress. |
 | `finding` | Pass the finding `id` and an `action` of `get`, `ack`, `dismiss`, `resolve`, `reopen` or `note`. Pass `text` for `note`. The tool returns the current finding document. |
 | `review_now` | Pass `id` to queue a review outside the automatic schedule. A paused follower or an exhausted hourly budget rejects the request. A first manual review can use the latest existing turn. A resolution qualifies as a change until its first recheck. |
@@ -139,6 +156,7 @@ Put TOML in `$XDG_CONFIG_HOME/seguimi/config.toml` (defaulting to
 ```toml
 auto_follow = false
 restore = true
+max_depth = 0
 
 [hooks]
 enabled = true
@@ -175,8 +193,10 @@ capture_diff = true
   startup logs the candidates. Use explicit session selection or adoption in
   that case.
 - `reviewer` accepts `auto`, `claude` or `codex`. Auto uses the profile's
-  provider if present and otherwise uses the other provider. `effort` accepts
-  `low`, `medium` or `high`.
+  provider if present. Otherwise it chooses the other provider when its
+  executable is on PATH, or falls back to the target's provider.
+  `followers` and the review record show the chosen provider and why.
+  `effort` accepts `low`, `medium` or `high`.
 - `profile` selects a name in `[profiles]`. Paths are relative to the
   configuration file. Use a Due version-1 JSON request file with
   `schema_version` and optional `provider`, `model`, `effort`, `native_args`,
@@ -189,7 +209,7 @@ capture_diff = true
 - Reviewers use Due's managed read access by default. Providing native arguments
   selects the provider's native policy and Due validates the arguments before
   launch. Claude always uses strict MCP configuration. Due sets
-  `DUE_WORKER_DEPTH`, and seguimi exits early inside workers.
+  `DUE_WORKER_DEPTH`, and seguimi hooks exit early inside workers.
 - `turn_end` reacts to transcript completion or interruption. `tool_calls`
   counts calls including edits. The interval runs only within `idle_seconds`
   of activity. Zero disables the interval or tool-count trigger. A zero
@@ -206,17 +226,31 @@ capture_diff = true
   leaves delivery to `updates`. Severities are `low`, `medium`, `high`, and
   `critical`.
 - Environment overrides use `SEGUIMI_AUTO_FOLLOW`, `SEGUIMI_RESTORE`,
-  `SEGUIMI_HOOKS_ENABLED`,
+  `SEGUIMI_MAX_DEPTH`, `SEGUIMI_HOOKS_ENABLED`,
   `SEGUIMI_REVIEWER_PROVIDER` for `reviewer`, or the other uppercase settings
   names with `SEGUIMI_` prepended. Use raw strings
   for string settings and JSON for booleans, numbers and arrays. Settings
   passed to `follow` or `configure` take precedence.
 
+### Recursion depth
+
+`max_depth` defaults to 0. A nested MCP server computes its depth from the
+nearest recorded ancestor server. That works even when Codex strips
+`DUE_WORKER_DEPTH` from the MCP process environment. A server over the limit
+initializes normally with no tools or resources. It skips restore and
+auto-follow.
+
+Reviewer session IDs are recorded so that current-session selection,
+auto-follow, restore and adoption hints exclude them. To follow a reviewer
+deliberately, pass its session ID to `follow` or retarget an adoption and
+set `max_depth` high enough for the reported depth.
+
 ## Review input and local state
 
 Each review sends the latest user ask, bounded assistant text and tool
 arguments, the focus, and a bounded working-tree snapshot when it changes.
-Seguimi applies Due's redaction rules before sending it. The snapshot includes
+Seguimi strips `[seguimi]` hook lines and Stop reasons from the activity and
+applies Due's redaction rules before sending it. The snapshot includes
 the tracked diff against HEAD, untracked paths, and the contents of small
 untracked UTF-8 text files. A missing working directory or unavailable diff
 leaves transcript review available. Workers return JSON text. Seguimi keeps

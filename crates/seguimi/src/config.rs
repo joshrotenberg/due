@@ -59,6 +59,7 @@ pub struct Settings {
 pub struct Config {
     pub auto_follow: bool,
     pub restore: bool,
+    pub max_depth: u64,
     pub hooks: Hooks,
     #[serde(deserialize_with = "strict_settings")]
     pub defaults: Settings,
@@ -70,6 +71,7 @@ impl Default for Config {
         Self {
             auto_follow: false,
             restore: true,
+            max_depth: 0,
             hooks: Hooks::default(),
             defaults: Settings::default(),
             profiles: BTreeMap::new(),
@@ -105,11 +107,24 @@ struct Profile {
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct ReviewerPlan {
     pub provider: Provider,
+    #[serde(default)]
+    pub selection: ReviewerSelection,
     pub profile: Option<String>,
     pub model: Option<String>,
     pub effort: Option<Effort>,
     pub native_args: Vec<String>,
     pub ephemeral: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewerSelection {
+    #[default]
+    Legacy,
+    Explicit,
+    Profile,
+    OtherProvider,
+    TargetProviderFallback,
 }
 
 impl ReviewerPlan {
@@ -293,6 +308,7 @@ impl Config {
         }
         config.auto_follow = env_json("AUTO_FOLLOW")?.unwrap_or(config.auto_follow);
         config.restore = env_json("RESTORE")?.unwrap_or(config.restore);
+        config.max_depth = env_json("MAX_DEPTH")?.unwrap_or(config.max_depth);
         config.hooks.enabled = env_json("HOOKS_ENABLED")?.unwrap_or(config.hooks.enabled);
         let Value::Object(mut settings) = serde_json::to_value(config.defaults)? else {
             unreachable!("settings serialize as an object");
@@ -330,18 +346,25 @@ impl Config {
             .as_deref()
             .map(|name| self.profile(name))
             .transpose()?;
+        let other = match target {
+            Provider::Claude => Provider::Codex,
+            Provider::Codex => Provider::Claude,
+        };
+        let (provider, selection) = match (
+            settings.reviewer,
+            profile.as_ref().and_then(|profile| profile.provider),
+        ) {
+            (Reviewer::Claude, _) => (Provider::Claude, ReviewerSelection::Explicit),
+            (Reviewer::Codex, _) => (Provider::Codex, ReviewerSelection::Explicit),
+            (Reviewer::Auto, Some(provider)) => (provider, ReviewerSelection::Profile),
+            (Reviewer::Auto, None) if WorkerOptions::provider_available(other) => {
+                (other, ReviewerSelection::OtherProvider)
+            }
+            (Reviewer::Auto, None) => (target, ReviewerSelection::TargetProviderFallback),
+        };
         let plan = ReviewerPlan {
-            provider: match settings.reviewer {
-                Reviewer::Claude => Provider::Claude,
-                Reviewer::Codex => Provider::Codex,
-                Reviewer::Auto => profile
-                    .as_ref()
-                    .and_then(|profile| profile.provider)
-                    .unwrap_or(match target {
-                        Provider::Claude => Provider::Codex,
-                        Provider::Codex => Provider::Claude,
-                    }),
-            },
+            provider,
+            selection,
             profile: settings.profile.clone(),
             model: settings
                 .model

@@ -43,7 +43,6 @@ fn main() -> ExitCode {
             }
             return ExitCode::SUCCESS;
         }
-        Command::Mcp if guarded() => return ExitCode::SUCCESS,
         Command::Mcp => serve(),
     };
     if let Err(error) = result {

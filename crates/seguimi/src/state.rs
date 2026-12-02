@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use crate::{
     Result,
-    config::{ReviewerPlan, Settings},
+    config::{ReviewerPlan, ReviewerSelection, Settings},
     findings::{
         Attribution, Finding, Id, Range, Record, ReviewReply, Status, Verdict, bounded_redaction,
     },
@@ -68,6 +68,8 @@ pub enum Owner {
 pub struct Definition {
     pub id: Uuid,
     pub owner: Option<Owner>,
+    #[serde(default)]
+    pub depth: u64,
     pub target: Target,
     pub settings: Settings,
     pub reviewer: ReviewerPlan,
@@ -98,6 +100,8 @@ pub struct Review {
     pub completed_at: Option<u64>,
     pub reason: String,
     pub reviewer_session: Option<String>,
+    pub reviewer_provider: Option<Provider>,
+    pub reviewer_selection: Option<ReviewerSelection>,
     pub reviewer_start: Option<ReviewerStart>,
     pub resume_error: Option<String>,
     pub transcript_note: Option<String>,
@@ -136,6 +140,13 @@ impl SavedReviewer {
 
     pub fn cwd(&self) -> Option<&Path> {
         self.worker.get("cwd")?.as_str().map(Path::new)
+    }
+
+    pub fn session_key(&self) -> Option<SessionKey> {
+        Some(SessionKey {
+            provider: self.worker.get("provider")?.as_str()?.parse().ok()?,
+            id: self.native_id.clone(),
+        })
     }
 }
 
@@ -445,6 +456,18 @@ pub struct Store {
     changed: Arc<Notify>,
 }
 
+pub struct ServerRegistration {
+    path: PathBuf,
+}
+
+impl Drop for ServerRegistration {
+    fn drop(&mut self) {
+        if let Err(error) = remove_file(&self.path) {
+            eprintln!("seguimi: could not remove server registration: {error}");
+        }
+    }
+}
+
 impl Store {
     pub fn new(root: PathBuf) -> Self {
         Self {
@@ -455,6 +478,64 @@ impl Store {
 
     pub async fn changed(&self) {
         self.changed.notified().await;
+    }
+
+    pub fn enter_server(&self) -> Result<(u64, Option<ServerRegistration>)> {
+        let fallback = u64::from(due_core::worker_depth() > 0);
+        let Some(identity) = process::identity() else {
+            return Ok((fallback, None));
+        };
+        let dir = self.root.join("servers");
+        fs::create_dir_all(&dir)?;
+        let _lock = lock_briefly(&dir.join("registry.lock"))?;
+        for entry in dir_entries(&dir)? {
+            if let Some(identity) = entry.file_name().to_str().and_then(registration_host)
+                && !process::live(identity)
+                && !entry.file_type()?.is_dir()
+            {
+                remove_file(&entry.path())?;
+            }
+        }
+        let path_for = |identity| dir.join(format!("{}.json", Self::host_prefix(identity)));
+        let depth = process::ancestor_identities()
+            .find_map(|ancestor| read_logged::<u64>(&path_for(ancestor)))
+            .map_or(fallback, |parent| parent.saturating_add(1));
+        let path = path_for(identity);
+        write(&path, &depth)?;
+        Ok((depth, Some(ServerRegistration { path })))
+    }
+
+    fn reviewer_path(&self, key: &SessionKey) -> Option<PathBuf> {
+        SessionKey::valid_id(&key.id).then(|| {
+            self.root
+                .join("reviewer-sessions")
+                .join(key.provider.as_str())
+                .join(format!("{}.json", key.id))
+        })
+    }
+
+    pub fn reviewer_depth(&self, key: &SessionKey) -> Result<Option<u64>> {
+        self.reviewer_path(key).map_or(Ok(None), |path| read(&path))
+    }
+
+    pub fn record_reviewer(&self, key: &SessionKey, depth: u64) -> Result<()> {
+        let Some(path) = self.reviewer_path(key) else {
+            // This ID is also ineligible as a target or host registration.
+            return Ok(());
+        };
+        if self
+            .reviewer_depth(key)?
+            .is_some_and(|known| known >= depth)
+        {
+            return Ok(());
+        }
+        let dir = path.parent().unwrap();
+        fs::create_dir_all(dir)?;
+        let _lock = lock_briefly(&dir.join("registry.lock"))?;
+        if self.reviewer_depth(key)?.is_none_or(|known| known < depth) {
+            write(&path, &depth)?;
+        }
+        Ok(())
     }
 
     fn hosts(&self) -> PathBuf {
@@ -608,6 +689,13 @@ impl Store {
                     write(&self.path(id), &definition)?;
                 }
                 self.add_to_index(&definition)?;
+                if let Some(key) = definition
+                    .saved_session
+                    .as_ref()
+                    .and_then(SavedReviewer::session_key)
+                {
+                    self.record_reviewer(&key, definition.depth.saturating_add(1))?;
+                }
             }
         }
         Ok(())
@@ -876,6 +964,7 @@ mod tests {
         Definition {
             id: Uuid::new_v4(),
             owner: None,
+            depth: 0,
             target: Target {
                 key: SessionKey {
                     provider: Provider::Claude,
@@ -919,6 +1008,8 @@ mod tests {
         Attribution {
             id: Uuid::new_v4(),
             completed_at: 1000,
+            reviewer_provider: None,
+            reviewer_selection: None,
             provenance: None,
             reviewer_start: None,
             resume_error: None,

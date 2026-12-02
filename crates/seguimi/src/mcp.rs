@@ -35,6 +35,7 @@ const SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
 
 struct App {
     engine: Arc<Engine>,
+    depth: u64,
     config: Config,
     store: Store,
     cwd: PathBuf,
@@ -140,10 +141,43 @@ impl std::fmt::Display for AmbiguousSession {
 impl std::error::Error for AmbiguousSession {}
 
 impl App {
-    fn registrations(&self) -> Result<Vec<Registration>> {
+    fn host_registrations(&self) -> Result<Vec<Registration>> {
         self.host
             .filter(|host| process::live(*host))
             .map_or_else(|| Ok(Vec::new()), |host| self.store.registered(host))
+    }
+
+    fn registrations(&self) -> Result<Vec<Registration>> {
+        // A descendant server's host belongs to the reviewer launch tree,
+        // even before Due first observes the reviewer's native ID.
+        if self.depth > 0 {
+            return Ok(Vec::new());
+        }
+        let mut ordinary = Vec::new();
+        for registration in self.host_registrations()? {
+            if self
+                .store
+                .reviewer_depth(&registration.target.key)?
+                .is_none()
+            {
+                ordinary.push(registration);
+            }
+        }
+        Ok(ordinary)
+    }
+
+    fn target_depth(&self, key: &SessionKey, previous: u64) -> Result<u64> {
+        let depth = self
+            .depth
+            .max(previous)
+            .max(self.store.reviewer_depth(key)?.unwrap_or(0));
+        if depth > self.config.max_depth {
+            return Err(format!(
+                "Follower depth {depth} exceeds max_depth {}. Raise max_depth or SEGUIMI_MAX_DEPTH to allow it.",
+                self.config.max_depth
+            ).into());
+        }
+        Ok(depth)
     }
 
     fn current(registrations: &[Registration]) -> Result<Option<&Target>> {
@@ -193,7 +227,9 @@ impl App {
                 )
                 .await;
         }
-        let target = Self::target(&registrations, input.session.as_deref(), provider).await?;
+        let target = self
+            .target(&registrations, input.session.as_deref(), provider)
+            .await?;
         let owner = self.owner_for(&registrations, &target);
         let settings = self.config.defaults.clone().patched(input.patch)?;
         let hint = if input.session.is_none() {
@@ -220,6 +256,7 @@ impl App {
         for id in self.store.ids()? {
             if let Some(definition) = self.store.get_readable(id)
                 && definition.target.cwd.as_ref() == Some(cwd)
+                && self.store.reviewer_depth(&definition.target.key)?.is_none()
                 && self.store.try_lease(id)?.is_some()
             {
                 candidates.push(json!({
@@ -236,6 +273,7 @@ impl App {
     }
 
     async fn target(
+        &self,
         registrations: &[Registration],
         session: Option<&str>,
         provider: Option<due_session::Provider>,
@@ -250,7 +288,8 @@ impl App {
             }
             return Ok(target.clone());
         };
-        let mut exact = registrations
+        let host_registrations = self.host_registrations()?;
+        let mut exact = host_registrations
             .iter()
             .map(|registration| &registration.target)
             .filter(|target| target.key.id == id && matches_provider(target));
@@ -292,12 +331,18 @@ impl App {
         settings: Settings,
         automatic: bool,
     ) -> Result<Option<Uuid>> {
+        if automatic && self.store.reviewer_depth(&target.key)?.is_some() {
+            return Ok(None);
+        }
+        let depth = self.target_depth(&target.key, 0)?;
         let control = self.control(&target, settings, false)?;
         let file = target.file();
         let history = tokio::task::spawn_blocking(move || History::open(file)).await??;
         let _startup_lock = if automatic {
             let lock = self.store.lock_auto_follow()?;
-            if self.has_saved_target(owner.as_ref(), &target.key)? {
+            if self.store.reviewer_depth(&target.key)?.is_some()
+                || self.has_saved_target(owner.as_ref(), &target.key)?
+            {
                 return Ok(None);
             }
             Some(lock)
@@ -310,6 +355,7 @@ impl App {
         let definition = Definition {
             id,
             owner,
+            depth,
             target,
             settings: control.settings.clone(),
             reviewer: control.reviewer.clone(),
@@ -364,7 +410,7 @@ impl App {
         let lease = self.lease(id)?;
         let definition = self.store.get(id)?.ok_or("unknown follower ID")?;
         let target = if session.is_some() {
-            Self::target(registrations, session, provider).await?
+            self.target(registrations, session, provider).await?
         } else {
             Self::current(registrations)?.ok_or_else(missing_registration)?;
             if provider
@@ -392,8 +438,10 @@ impl App {
         target: Target,
         control: Control,
         automatic: bool,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let retargeted = definition.target.key != target.key;
+        let depth =
+            self.target_depth(&target.key, if retargeted { 0 } else { definition.depth })?;
         let checkpoint = if retargeted {
             None
         } else {
@@ -410,8 +458,11 @@ impl App {
         })
         .await??;
         let mut live = self.live.lock().unwrap();
-        if automatic && self.has_live_target(&live, &owner, &target.key) {
-            return Ok(());
+        if automatic
+            && (self.store.reviewer_depth(&target.key)?.is_some()
+                || self.has_live_target(&live, &owner, &target.key))
+        {
+            return Ok(false);
         }
         live.admit()?;
         let id = definition.id;
@@ -420,6 +471,7 @@ impl App {
         // we read the transcript.
         let updated = self.store.update(id, true, |stored| {
             stored.owner = Some(owner);
+            stored.depth = depth;
             if retargeted {
                 for record in stored.findings.values_mut() {
                     record.preserve_origin(&stored.target.key);
@@ -429,11 +481,10 @@ impl App {
             stored.target = target;
             stored.settings = control.settings.clone();
             if stored.reviewer != control.reviewer
-                || stored
-                    .saved_session
-                    .as_ref()
-                    .and_then(|saved| saved.cwd())
-                    .is_some_and(|cwd| cwd != control.worker.cwd)
+                || stored.saved_session.as_ref().is_some_and(|saved| {
+                    saved.cwd().is_some_and(|cwd| cwd != control.worker.cwd)
+                        || saved.session_key().as_ref() == Some(&stored.target.key)
+                })
             {
                 stored.saved_session = None;
             }
@@ -459,7 +510,7 @@ impl App {
                 Some(restored_at),
             ),
         );
-        Ok(())
+        Ok(true)
     }
 
     fn control(&self, target: &Target, settings: Settings, paused: bool) -> Result<Control> {
@@ -820,6 +871,9 @@ impl App {
         for (_, definition) in saved {
             let id = definition.id;
             let key = &definition.target.key;
+            if self.store.reviewer_depth(key)?.is_some() {
+                continue;
+            }
             if !targets.insert((key.provider.as_str(), key.id.clone())) {
                 if logged_duplicates.insert(id) {
                     eprintln!("seguimi startup: left older duplicate {id} inactive");
@@ -886,6 +940,9 @@ impl App {
         else {
             return Ok(false);
         };
+        if self.store.reviewer_depth(key)?.is_some() {
+            return Ok(false);
+        }
         let target = if definition.target.key == current.key {
             current.clone()
         } else {
@@ -893,8 +950,7 @@ impl App {
         };
         let control = self.saved_control(&definition, &target, definition.settings.clone())?;
         self.activate_saved(&definition, lease, owner.clone(), target, control, true)
-            .await?;
-        Ok(true)
+            .await
     }
 
     async fn shutdown(&self) -> Result<()> {
@@ -942,6 +998,7 @@ fn follower_document(definition: &Definition, worker: Option<&Live>) -> Value {
         "id": definition.id,
         "paused": definition.paused,
         "owner": definition.owner,
+        "depth": definition.depth,
         "restored": worker.and_then(Live::restored_at).is_some(),
         "restored_at": worker.and_then(Live::restored_at),
         "target": definition.target,
@@ -1090,14 +1147,36 @@ fn router(app: Arc<App>) -> McpRouter {
 pub async fn serve() -> Result<()> {
     let signal = shutdown_signal()?;
     let config = Config::load()?;
+    let store = Store::new(config::state_dir()?);
+    let (depth, _registration) = store.enter_server()?;
+    let max_depth = config.max_depth;
+    if depth > max_depth {
+        eprintln!(
+            "seguimi: server depth {depth} exceeds max_depth {max_depth}; serving an empty MCP session"
+        );
+        let router = McpRouter::new().server_info("seguimi", env!("CARGO_PKG_VERSION"));
+        let mut transport = StdioTransport::new(router)
+            .protocol_support(ProtocolSupport::stable())
+            .pipes(StdioPipes::Shared);
+        return tokio::select! {
+            () = signal => Ok(()),
+            result = transport.run() => result.map_err(Into::into),
+        };
+    }
     let restore_or_follow = config.restore || config.auto_follow;
     let mut limits = Limits::default();
     limits.max_sessions = MAX_FOLLOWERS;
     limits.settlement_timeout = Duration::from_secs(3);
-    let store = Store::new(config::state_dir()?);
     store.index_saved_followers()?;
     let app = Arc::new(App {
-        engine: Arc::new(Engine::new(limits)?),
+        engine: Arc::new(Engine::with_depth_env(limits, move |name| match name {
+            "DUE_WORKER_DEPTH" => Some(depth.to_string().into()),
+            // Due compares the caller's depth strictly, and the deepest
+            // allowed server still gets to start its own reviewer.
+            "DUE_MAX_WORKER_DEPTH" => Some(max_depth.saturating_add(1).to_string().into()),
+            _ => None,
+        })?),
+        depth,
         config,
         store,
         cwd: std::env::current_dir()?,

@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
+    ffi::OsString,
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
@@ -15,6 +16,7 @@ use tokio::{
 
 use super::*;
 use crate::{
+    Provider,
     result::{ErrorKind as RunErrorKind, RunError, RunResult, Status},
     session::{CloseError, Launch, Manager, OpenOptions, SessionItems},
     types::{MAX_INPUT, validate_native_input, validate_prompt},
@@ -64,12 +66,14 @@ struct State {
 }
 struct Inner {
     limits: Limits,
-    depth_env: fn(&str) -> Option<std::ffi::OsString>,
+    depth_env: Box<DepthEnv>,
     runtime: Handle,
     state: Mutex<State>,
     changed: Notify,
     shutdown: AsyncMutex<()>,
 }
+
+type DepthEnv = dyn Fn(&str) -> Option<OsString> + Send + Sync;
 
 /// One owner of bounded native workers and immutable per-assignment results.
 ///
@@ -90,7 +94,7 @@ impl Engine {
     #[doc(hidden)]
     pub fn with_depth_env(
         limits: Limits,
-        depth_env: fn(&str) -> Option<std::ffi::OsString>,
+        depth_env: impl Fn(&str) -> Option<OsString> + Send + Sync + 'static,
     ) -> Result<Self, Error> {
         if limits.max_runs == 0 || limits.max_sessions == 0 {
             return Err(Error::new(
@@ -108,7 +112,7 @@ impl Engine {
         Ok(Self {
             inner: Arc::new(Inner {
                 limits,
-                depth_env,
+                depth_env: Box::new(depth_env),
                 runtime,
                 state: Mutex::default(),
                 changed: Notify::new(),
@@ -200,7 +204,7 @@ impl Engine {
             })
             .transpose()?;
         let launch = if let Some((options, _)) = &fresh {
-            let depth = crate::environment::WorkerDepth::from_lookup(self.inner.depth_env);
+            let depth = crate::environment::WorkerDepth::from_lookup(&self.inner.depth_env);
             depth
                 .check()
                 .map_err(|error| Error::new(ErrorKind::WorkerDepthLimit, error.message))?;
@@ -405,6 +409,19 @@ impl Engine {
     /// Return a non-consuming snapshot, including retained results of older turns.
     pub fn inspect(&self, run: &RunRef) -> Result<RunSnapshot, Error> {
         self.inner.inspect(run)
+    }
+
+    /// Return a worker's observed native identity, including for ephemeral sessions.
+    pub fn native_session_id(&self, session: &SessionRef) -> Option<String> {
+        let state = self.inner.state.lock().unwrap();
+        state
+            .sessions
+            .get(session)?
+            .worker
+            .native
+            .lock()
+            .unwrap()
+            .clone()
     }
 
     /// Subscribe to a full session journal from an exclusive cursor (zero for replay).
@@ -906,6 +923,11 @@ fn validate_duration(value: Option<Duration>) -> Result<(), Error> {
     Ok(())
 }
 impl WorkerOptions {
+    /// Whether the provider's default binary resolves on PATH.
+    pub fn provider_available(provider: Provider) -> bool {
+        which::which(provider.as_str()).is_ok()
+    }
+
     /// Validate the resident policy and resolve paths without starting a worker.
     pub fn validate(self) -> Result<Self, Error> {
         validate_worker(self, None)
