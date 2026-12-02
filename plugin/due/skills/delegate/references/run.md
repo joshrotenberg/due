@@ -321,6 +321,9 @@ worker-writable roots when those files define policy.
 
 Ctrl-C, SIGTERM and SIGHUP request cancellation and cleanup. An execution timeout
 exits 124; handled cancellation exits 130. Cleanup can extend past a deadline.
+On Linux and macOS the one-shot JSON result can report observed surviving
+processes under `cleanup`. Due sends no signals based on the report. `clean`
+means no tracked survivor was seen, and between-sample detachment can be missed.
 SIGKILL cannot be handled and may leave provider/tool processes. Cancellation
 and failure do not roll back edits; preserve results and inspect partial effects
 before an authorized follow-up. Due does not automatically retry.

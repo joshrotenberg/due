@@ -619,6 +619,14 @@ impl RunObserver for Progress {
         });
     }
 
+    fn cleanup(&self, cleanup: &due_core::result::Cleanup) {
+        self.emit("cleanup", false, |_, fields| {
+            if let Value::Object(cleanup) = json!(cleanup) {
+                fields.extend(cleanup);
+            }
+        });
+    }
+
     fn session(&self, id: &str) {
         let Some(run) = &self.trace else { return };
         let id = identifier(id);

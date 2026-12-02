@@ -38,6 +38,7 @@ Issue numbers refer to
 | Gap | Where specified | Status |
 | --- | --- | --- |
 | Stopping a running provider waits the full grace period even when the provider exits at once. | [Stop timing](lifecycle.md#compatibility-notes-stop-timing) | Open |
+| One-shot cleanup reporting can miss processes that start and detach between samples. Resident workers and MCP `release` have no equivalent report. | [Cleanup guarantees](lifecycle.md#cleanup-guarantees) | Surface parity is tracked in [#306](https://github.com/joshrotenberg/due/issues/306). |
 | A one-shot Codex run is stopped with SIGINT so it can clean up its tools. A resident Codex worker is stopped with SIGTERM. | [Launch and timing](workers.md#compatibility-notes-launch-and-timing) | Open |
 | The resume check guards `due run` and the MCP `run` tool. The CLI and library expose the check policy. An RPC session opened with `resume` has no check, and the check is not atomic with the provider start. | [Resume check](lifecycle.md#resume-check) | Surface parity is tracked in [#306](https://github.com/joshrotenberg/due/issues/306). |
 | A signal that arrives before the cancellation handlers are installed ends Due with no result, and a trace file can already exist. | [Signals](lifecycle.md#signals) | Open |

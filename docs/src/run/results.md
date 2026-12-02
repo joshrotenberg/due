@@ -112,6 +112,13 @@ trace start when tracing is initialized. The label stays with Due.
   "structured_output_present": false,
   "answer_schema_validation": "not_requested",
   "session_id": "native-thread-id",
+  "cleanup": {
+    "state": "clean",
+    "tracked": 2,
+    "tracking_truncated": false,
+    "leftovers": [],
+    "leftovers_truncated": false
+  },
   "usage": null,
   "cost_usd": null,
   "duration_ms": 1250,
@@ -245,3 +252,21 @@ for ordinary runs. With `--editor`, measurement starts after prompt editing.
 
 A `due run` refusal means the session check blocked resume before the provider
 started. See [resuming sessions](index.md#resuming-sessions) for the actions by reason.
+
+## Process cleanup
+
+A one-shot result includes `cleanup` when Due started a provider. Its `state`
+is `clean` when no tracked survivor was seen, `leftovers` when one or more were
+observed or suspected, or `unavailable` when process listing failed, timed out,
+or is unsupported. Final observation can find new survivors and adds at most
+two seconds after the provider wrapper returns. The report leaves the run's
+status and exit code unchanged.
+
+`tracked` counts distinct observed process identities, up to 4096.
+`tracking_truncated` shows that the tracking or listing limit was reached.
+`leftovers` contains up to 32 entries with `pid`, `pgid`, `name`, and
+`verified`. Verified entries carry the kernel's short process name without
+arguments. If a tracked PID still exists and its start time cannot be read, the
+entry has `verified: false`, `name: null`, and its last observed `pgid`.
+`leftovers_truncated` means more candidates were found. A process that starts
+and detaches between samples can escape observation.

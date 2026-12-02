@@ -1,10 +1,12 @@
 //! Run one native Claude Code or Codex turn in a child process.
 
 mod claude;
+mod cleanup;
 mod codex;
 mod observer;
 mod output;
 mod policy;
+mod process_table;
 mod resume;
 mod rollout;
 mod schema;

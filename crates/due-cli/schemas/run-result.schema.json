@@ -52,6 +52,39 @@
         }
       }
     },
+    "cleanup": {
+      "type": "object",
+      "description": "Process observations after a one-shot provider settles. Clean means no tracked survivor was observed. Check tracking_truncated for tracking or listing limits.",
+      "additionalProperties": false,
+      "required": ["state", "tracked", "tracking_truncated", "leftovers", "leftovers_truncated"],
+      "properties": {
+        "state": {
+          "enum": ["clean", "leftovers", "unavailable"],
+          "description": "Clean means no tracked survivor was observed. See tracking_truncated for limits on observation."
+        },
+        "tracked": { "type": "integer", "minimum": 0, "maximum": 4096 },
+        "tracking_truncated": { "type": "boolean" },
+        "leftovers": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["pid", "pgid", "name", "verified"],
+            "properties": {
+              "pid": { "type": "integer", "minimum": 1 },
+              "pgid": { "type": "integer", "minimum": 1, "description": "Last observed process group when identity is unverified." },
+              "name": { "type": ["string", "null"], "description": "Kernel short process name without arguments, or null when identity is unverified." },
+              "verified": { "type": "boolean", "description": "False when the PID still exists but Due could not verify its start time." }
+            },
+            "if": { "properties": { "verified": { "const": true } } },
+            "then": { "properties": { "name": { "type": "string" } } },
+            "else": { "properties": { "name": { "type": "null" } } }
+          }
+        },
+        "leftovers_truncated": { "type": "boolean" }
+      }
+    },
     "deny_files": {
       "type": "array",
       "description": "Claude access-mode settings files inspected for deny rules.",

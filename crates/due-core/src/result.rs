@@ -40,6 +40,8 @@ pub struct RunResult {
     pub correlation_id: Option<String>,
     /// Trace delivery summary, when tracing was enabled.
     pub trace: Option<TraceSummary>,
+    /// Observed process leftovers from a one-shot run that launched a provider.
+    pub cleanup: Option<Cleanup>,
     /// Tool permission denials reported by the provider.
     pub permission_denials: PermissionDenials,
     /// Null only when a JSON request was rejected before resolving an invocation.
@@ -80,6 +82,49 @@ pub struct RunResult {
     pub deny_files: Vec<DenyFile>,
     /// Bounded execution diagnostics.
     pub diagnostics: String,
+}
+
+/// Process observations after the one-shot wrapper settled.
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct Cleanup {
+    /// Whether any tracked process survived or a listing failed.
+    pub state: CleanupState,
+    /// Number of distinct process identities tracked, up to 4096.
+    pub tracked: usize,
+    /// Whether the tracking or process listing limit was reached.
+    pub tracking_truncated: bool,
+    /// Up to 32 observed or suspected survivors.
+    pub leftovers: Vec<LeftoverProcess>,
+    /// Whether more surviving tracked processes were found.
+    pub leftovers_truncated: bool,
+}
+
+/// Outcome of one-shot process observation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum CleanupState {
+    /// No tracked survivor was observed.
+    Clean,
+    /// At least one tracked survivor was observed or suspected.
+    Leftovers,
+    /// Process observation was unavailable, failed, or timed out.
+    Unavailable,
+}
+
+/// A process that survived or may have survived wrapper settlement.
+#[derive(Debug, Clone, Serialize)]
+#[non_exhaustive]
+pub struct LeftoverProcess {
+    /// Process ID checked during final observation.
+    pub pid: u32,
+    /// Process group ID in the final listing, or the last observed group if unverified.
+    pub pgid: u32,
+    /// Short kernel process name without arguments, when identity was verified.
+    pub name: Option<String>,
+    /// Whether Due confirmed the process was alive with the same start time.
+    pub verified: bool,
 }
 
 /// This describes Due's independent validation, not a provider's enforcement.
@@ -293,6 +338,7 @@ impl Serialize for RunResult {
             + usize::from(self.run_id.is_some())
             + usize::from(self.correlation_id.is_some())
             + usize::from(self.trace.is_some())
+            + usize::from(self.cleanup.is_some())
             + usize::from(self.resume_check.is_some())
             + usize::from(self.invocation.is_some())
             + usize::from(self.access.is_some())
@@ -309,6 +355,9 @@ impl Serialize for RunResult {
         }
         if let Some(trace) = &self.trace {
             fields.serialize_field("trace", trace)?;
+        }
+        if let Some(cleanup) = &self.cleanup {
+            fields.serialize_field("cleanup", cleanup)?;
         }
         if has_denials {
             fields.serialize_field("permission_denials", &self.permission_denials)?;
@@ -668,6 +717,7 @@ impl RunResult {
             run_id: None,
             correlation_id: None,
             trace: None,
+            cleanup: None,
             permission_denials: PermissionDenials::default(),
             provider,
             provenance: Provenance {
