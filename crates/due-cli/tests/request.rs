@@ -12,6 +12,8 @@ use tempfile::TempDir;
 
 #[path = "request/editor.rs"]
 mod editor;
+#[path = "request/profiles.rs"]
+mod profiles;
 
 struct Fixture {
     root: TempDir,
@@ -35,6 +37,12 @@ impl Fixture {
     }
 
     fn command(&self, mode: &str) -> Command {
+        let mut command = self.run_command(mode);
+        command.args(["--binary", "bin/fake-provider"]);
+        command
+    }
+
+    fn run_command(&self, mode: &str) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_due"));
         command
             .env_clear()
@@ -45,7 +53,7 @@ impl Fixture {
             )
             .env("HOME", self.root.path().join("home"))
             .env("TMPDIR", self.root.path())
-            .args(["run", "--binary", "bin/fake-provider"])
+            .arg("run")
             .current_dir(self.root.path())
             .env("DUE_TEST_DIR", self.root.path().join("capture"))
             .env("DUE_TEST_PROVIDER", self.provider)

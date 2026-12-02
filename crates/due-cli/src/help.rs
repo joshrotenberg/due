@@ -260,7 +260,8 @@ EXAMPLES:
     printf '%s\n' 'Review the diff.' | due run --provider codex --stdin
 
   Reuse a worker profile
-    due run --request worker.json -p 'Review the parser.' --dry-run
+    due run --list-profiles
+    due run --profile review -p 'Review the parser.' --dry-run
     due run --request worker.json -p 'Review the parser.' --output json
     due run --request worker.json -p Review --access read --no-net --no-env
 
@@ -329,6 +330,8 @@ PROFILES AND RESUME:
   --no-ephemeral overrides profile true. Native options after -- replace the
   entire native_args list. --clear-native-args clears it. A bare -- inherits
   it. --request - reads JSON from stdin and conflicts with --stdin.
+  --profile NAME loads NAME.json and conflicts with --request. Use
+  --profile=NAME when the name starts with a hyphen.
   See `due skills show profiles` for examples and resident-session differences.
 
 ACCESS:
@@ -399,6 +402,7 @@ PROGRESS AND DEADLINES:
 
 PLANNING AND NATIVE OPTIONS:
   --dry-run validates and prepares the invocation without starting a provider.
+  Plans and trace start records identify the selected named profile.
   JSON plans report the resolved network policy and environment changes.
   A plan does not prove authentication, model support or effective native
   permissions. Plans can include native option values and schema content.
@@ -414,7 +418,10 @@ ENVIRONMENT VARIABLES:
   TMPDIR             Temporary directory on Unix, including editor files.
   TMP                Temporary parent directory on Windows when set.
   TEMP               Windows fallback temporary parent directory.
-  HOME               Base for default native session and pilot roots.
+  DUE_PROFILES_DIR   Absolute override for the named profile directory.
+  XDG_CONFIG_HOME    Absolute base for due/profiles without DUE_PROFILES_DIR.
+  HOME               Base for profiles and native sessions. Profile lookup
+                     requires an absolute HOME when it uses this fallback.
   CLAUDE_CONFIG_DIR  Claude Code session and process-record root for resume.
   CODEX_HOME         Codex session, archive and writer-lock root for resume.
   PILOT_STATE_DIR    Pilot state and holder root for resume checks.
@@ -430,9 +437,12 @@ ENVIRONMENT VARIABLES:
   OPENAI_BASE_URL          Codex API endpoint.
 
 FILES:
-  --request FILE and --schema FILE are read as JSON. Paths in a request, such
-  as cwd and schema, resolve from the caller's working directory even when
-  the profile file lives elsewhere.
+  --request FILE, --profile NAME and --schema FILE read JSON files. Named
+  profiles use DUE_PROFILES_DIR, then XDG_CONFIG_HOME/due/profiles, then
+  HOME/.config/due/profiles. The first set variable selects the directory.
+  Set DUE_PROFILES_DIR if none is set. Named profiles must be regular files.
+  Due follows symlinks. Paths such as cwd and schema in a request or profile
+  resolve from the caller's working directory.
   --trace-file PATH creates a new JSONL log.
   --result-file PATH reserves a new file. At settlement it atomically
   replaces the empty file with the JSON result, regardless of stdout format.
@@ -445,6 +455,8 @@ FILES:
   With --access, Codex still reads ~/.codex/AGENTS.md.
 
 OUTPUT AND EXIT CODES:
+  --list-profiles prints the directory followed by one name per line.
+  It accepts only --output. JSON output has dir and profiles fields.
   Text stdout is the final answer. JSON stdout is one Due result envelope.
   Stderr carries diagnostics and progress. Inspect result.status, result.error
   and structured_output_present, then independently verify task artifacts.

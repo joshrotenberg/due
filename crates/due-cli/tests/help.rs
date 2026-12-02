@@ -65,6 +65,8 @@ mod help_layout {
             .env_clear()
             .env("PATH", scratch.join("bin"))
             .env("HOME", scratch)
+            .env("XDG_CONFIG_HOME", scratch.join("config"))
+            .env("DUE_PROFILES_DIR", scratch.join("profiles"))
             .env("USERPROFILE", scratch)
             .env("TMPDIR", scratch)
             .env("TMP", scratch)
@@ -212,7 +214,9 @@ mod help_layout {
         let arg = command
             .get_arguments()
             .find(|arg| arg.get_long() == Some("dry-run"))?;
-        Some((depth, matches.get_flag(arg.get_id().as_str())))
+        let offline = matches.get_flag(arg.get_id().as_str())
+            || (command.get_name() == "run" && matches.get_flag("list_profiles"));
+        Some((depth, offline))
     }
 
     fn planned_example(scratch: &Path, args: &[&str]) {
@@ -232,6 +236,12 @@ mod help_layout {
         fs::write(
             scratch.join("worker.json"),
             r#"{"schema_version":1,"provider":"claude"}"#,
+        )
+        .unwrap();
+        fs::create_dir(scratch.join("profiles")).unwrap();
+        fs::copy(
+            scratch.join("worker.json"),
+            scratch.join("profiles/review.json"),
         )
         .unwrap();
         fs::write(scratch.join("answer.json"), r#"{"type":"object"}"#).unwrap();

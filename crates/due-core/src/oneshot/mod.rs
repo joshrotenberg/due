@@ -288,13 +288,9 @@ impl Context {
     }
 
     pub fn invocation(&self, args: Vec<String>, prompt: &str) -> Invocation {
-        Invocation {
-            binary: self.binary.clone(),
-            cwd: self.cwd.clone(),
-            args,
-            stdin_bytes: prompt.len(),
-            env: Some(self.env_changes.clone()),
-        }
+        let mut plan = Invocation::new(self.binary.clone(), self.cwd.clone(), args, prompt.len());
+        plan.env = Some(self.env_changes.clone());
+        plan
     }
 }
 

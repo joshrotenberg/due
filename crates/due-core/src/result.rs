@@ -561,6 +561,9 @@ pub struct CloudAuthHint {
 #[derive(Debug, Clone, Serialize)]
 #[non_exhaustive]
 pub struct Invocation {
+    /// Name of the CLI request profile used to prepare this plan, if selected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     /// Executable to launch.
     #[serde(serialize_with = "serialize_path_lossy")]
     pub binary: PathBuf,
@@ -584,6 +587,7 @@ impl Invocation {
     /// Describe the command and its input size, with no environment changes.
     pub fn new(binary: PathBuf, cwd: PathBuf, args: Vec<String>, stdin_bytes: usize) -> Self {
         Self {
+            profile: None,
             binary,
             cwd,
             args,

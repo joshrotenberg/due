@@ -226,6 +226,9 @@ impl Progress {
             fields.insert("resumed".into(), json!(args.resume.is_some()));
             fields.insert("ephemeral".into(), json!(args.ephemeral));
             fields.insert("dry_run".into(), json!(args.dry_run));
+            if let Some(profile) = &args.profile {
+                fields.insert("profile".into(), json!(profile));
+            }
             if let Some(correlation_id) = correlation_id {
                 fields.insert("correlation_id".into(), json!(correlation_id));
             }

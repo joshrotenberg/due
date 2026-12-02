@@ -50,7 +50,7 @@ replaced by the literal `redacted`.
 
 | Event | When | Additional fields |
 | --- | --- | --- |
-| `run_started` | Tracing begins, after any prompt editing. | `resumed`, `ephemeral`, `dry_run` booleans. `timeout_ms` when a deadline is set. `correlation_id` when a valid caller label was supplied. |
+| `run_started` | Tracing begins, after any prompt editing. | `resumed`, `ephemeral`, `dry_run` booleans. `timeout_ms` when a deadline is set. `correlation_id` when a valid caller label was supplied. `profile` when a named profile was used. |
 | `prompt_ready` | The prompt has been read. | `prompt_bytes`. |
 | `env_warning` | A requested variable is not set, or a cloud sign-in hint exists. | `message`. |
 | `settings_warning` | A Claude settings file was skipped. | `message`. |

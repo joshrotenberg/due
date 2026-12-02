@@ -242,6 +242,38 @@ pub struct RunCommand {
     #[arg(long, value_name = "FILE|-", help_heading = "Request and prompt")]
     pub request: Option<PathBuf>,
 
+    /// Load a named request profile.
+    #[arg(
+        long_help = "Load NAME.json from the profile directory. The file uses the same \
+        schema and overrides as --request. Names use 1 to 64 ASCII letters, digits, \
+        underscores or hyphens. Use --profile=NAME for names that start with a hyphen."
+    )]
+    #[arg(
+        long,
+        value_name = "NAME",
+        conflicts_with = "request",
+        help_heading = "Request and prompt"
+    )]
+    pub profile: Option<String>,
+
+    /// List named request profiles.
+    #[arg(
+        long_help = "List the profile directory and available names without starting a \
+        provider. Combine this only with --output. JSON output has dir and profiles fields."
+    )]
+    #[arg(
+        long,
+        conflicts_with_all = [
+            "request", "profile", "provider", "prompt", "stdin", "editor", "model", "effort",
+            "access", "net", "no_net", "env_mode", "env", "no_env", "cwd", "timeout",
+            "result_file", "correlation_id", "schema", "resume", "resume_check",
+            "no_resume_check", "ephemeral", "no_ephemeral", "dry_run", "binary", "trace",
+            "trace_file", "trace_interval", "trace_detail", "clear_native_args", "native_args",
+        ],
+        help_heading = "Request and prompt"
+    )]
+    pub list_profiles: bool,
+
     /// Provider CLI.
     #[arg(
         long_help = "Select Claude Code or Codex. The selected CLI uses its existing \
@@ -250,7 +282,7 @@ pub struct RunCommand {
     #[arg(
         long,
         value_parser = provider_parser(),
-        required_unless_present = "request",
+        required_unless_present_any = ["request", "profile", "list_profiles"],
         help_heading = "Request and prompt"
     )]
     pub provider: Option<Provider>,
@@ -260,7 +292,7 @@ pub struct RunCommand {
         long_help = "Send the prompt to the provider through stdin. This replaces any prompt \
         from the request profile."
     )]
-    #[arg(short = 'p', long, value_name = "TEXT", allow_hyphen_values = true, required_unless_present_any = ["request", "stdin", "editor"], help_heading = "Request and prompt")]
+    #[arg(short = 'p', long, value_name = "TEXT", allow_hyphen_values = true, required_unless_present_any = ["request", "profile", "list_profiles", "stdin", "editor"], help_heading = "Request and prompt")]
     pub prompt: Option<String>,
 
     /// Read the prompt from stdin.
@@ -495,6 +527,7 @@ pub enum PromptSource {
 /// Fully resolved execution options.
 #[derive(Debug)]
 pub struct RunArgs {
+    pub profile: Option<String>,
     pub provider: Provider,
     pub prompt: PromptSource,
     pub model: Option<String>,

@@ -4,12 +4,22 @@ description: Read when reusing provider settings or checking which permissions a
 
 # Write and reuse JSON profiles
 
-A profile is a version-1 JSON file you own. Due has no profile search path, no
-inheritance between files, no registry and no config store. You pass the file
-explicitly, and every surface reads the same format:
+A profile is a version-1 JSON file you own. Use it in a one-shot run or a raw
+RPC resident session:
 
-- `due run --request FILE`
-- `session.open` with `"request": "FILE"` in a raw `due rpc` client
+- `due run --profile NAME` loads `NAME.json` from the selected profile directory.
+- `due run --request FILE` takes an explicit path.
+- `session.open` takes `"request": "FILE"` in a raw `due rpc` client.
+
+For named profiles, Due checks `DUE_PROFILES_DIR`, then
+`$XDG_CONFIG_HOME/due/profiles`, then `$HOME/.config/due/profiles`, and uses
+the first configured location. The selected base variable must be absolute.
+Set `DUE_PROFILES_DIR` if none is set. Names use 1 to 64 ASCII letters,
+digits, underscores or hyphens. Use `--profile=NAME` for a leading hyphen.
+Due follows symlinks and requires regular files. Use `due run --list-profiles`
+to see the selected directory and its names. Listing accepts only `--output`.
+`--profile` and `--request` conflict.
+Relative `cwd` and `schema` paths resolve from the caller's working directory.
 
 Omit permission options to use the provider's ordinary user, project and
 managed settings for the worker. Profiles do not copy the calling session's
