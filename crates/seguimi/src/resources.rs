@@ -149,7 +149,8 @@ fn snapshot(document: &Value) -> u64 {
 impl App {
     pub(super) fn resource_document(&self, uri: Uri) -> Result<Option<Value>> {
         Ok(self
-            .visible_definition(uri.follower())?
+            .store
+            .get(uri.follower())?
             .and_then(|definition| uri.document(self, &definition)))
     }
 
@@ -224,7 +225,7 @@ impl App {
         for (uri, entry) in &mut *entries {
             let definition = definitions
                 .entry(entry.uri.follower())
-                .or_insert_with(|| self.visible_definition(entry.uri.follower()));
+                .or_insert_with(|| self.store.get(entry.uri.follower()));
             let Ok(definition) = definition else {
                 continue;
             };

@@ -923,14 +923,28 @@ fn validate_duration(value: Option<Duration>) -> Result<(), Error> {
     Ok(())
 }
 impl WorkerOptions {
-    /// Whether the provider's default binary resolves on PATH.
-    pub fn provider_available(provider: Provider) -> bool {
-        which::which(provider.as_str()).is_ok()
+    /// Whether the configured binary, or the provider's default, resolves to an executable.
+    pub fn provider_available(provider: Provider, binary: Option<&std::path::Path>) -> bool {
+        std::env::current_dir()
+            .is_ok_and(|cwd| which::which(binary_request(provider, binary, &cwd)).is_ok())
     }
 
     /// Validate the resident policy and resolve paths without starting a worker.
     pub fn validate(self) -> Result<Self, Error> {
         validate_worker(self, None)
+    }
+}
+
+fn binary_request(
+    provider: Provider,
+    binary: Option<&std::path::Path>,
+    invocation: &std::path::Path,
+) -> std::path::PathBuf {
+    let requested = binary.map_or_else(|| provider.as_str().into(), std::path::Path::to_path_buf);
+    if !requested.is_absolute() && requested.components().count() > 1 {
+        invocation.join(requested)
+    } else {
+        requested
     }
 }
 
@@ -951,17 +965,8 @@ fn validate_worker(
             ));
         }
     }
-    let requested = worker
-        .binary
-        .clone()
-        .unwrap_or_else(|| worker.provider.as_str().into());
-    worker.binary = Some(if requested.is_absolute() {
-        requested
-    } else if requested.components().count() > 1 {
-        invocation.join(requested)
-    } else {
-        which::which(&requested).unwrap_or(requested)
-    });
+    let requested = binary_request(worker.provider, worker.binary.as_deref(), &invocation);
+    worker.binary = Some(which::which(&requested).unwrap_or(requested));
     validate_native_input(worker.model.as_deref(), &worker.native_args)
         .map_err(|message| Error::new(ErrorKind::InvalidInput, message))?;
     let mut options = open_options(&worker, resume);

@@ -112,6 +112,11 @@ tracks live verification.
 ## MCP resources
 
 Use `resources/list` to discover live followers and their findings indexes.
+The three resource templates and `finding get` can read any stored
+follower, including inactive or foreign-owned followers. Mutating tools
+require a live local follower and point to `adopt` if it is unavailable.
+Tool and resource timestamps use Unix milliseconds, including
+`last_review.started_at` and `completed_at`.
 `resources/templates/list` describes the available URI patterns.
 
 | Resource URI | JSON document |
@@ -177,6 +182,7 @@ capture_diff = true
 # Optional reviewer settings
 # profile = "correctness"
 # model = "native-model-name"
+# binary = "reviewer-cli"
 # effort = "medium"
 # native_args = ["-c", "approval_policy=\"never\""]
 # focus = "Error handling and regressions"
@@ -194,12 +200,14 @@ capture_diff = true
   that case.
 - `reviewer` accepts `auto`, `claude` or `codex`. Auto uses the profile's
   provider if present. Otherwise it chooses the other provider when its
-  executable is on PATH, or falls back to the target's provider.
-  `followers` and the review record show the chosen provider and why.
+  executable is available, or falls back to the target's provider.
+  `binary` in settings or a profile overrides the preferred executable.
+  Due resolves the executable, and `followers` and the review record show
+  the choice and its reason.
   `effort` accepts `low`, `medium` or `high`.
 - `profile` selects a name in `[profiles]`. Paths are relative to the
   configuration file. Use a Due version-1 JSON request file with
-  `schema_version` and optional `provider`, `model`, `effort`, `native_args`,
+  `schema_version` and optional `provider`, `binary`, `model`, `effort`, `native_args`,
   `ephemeral` and `timeout` fields. seguimi supplies the prompt and working
   directory. Set settings fields to override profile defaults. An empty
   `native_args` list clears profile arguments. The default deadline is 120
@@ -234,16 +242,19 @@ capture_diff = true
 
 ### Recursion depth
 
-`max_depth` defaults to 0. A nested MCP server computes its depth from the
-nearest recorded ancestor server. That works even when Codex strips
-`DUE_WORKER_DEPTH` from the MCP process environment. A server over the limit
-initializes normally with no tools or resources. It skips restore and
-auto-follow.
+`max_depth` defaults to 0. A nested MCP server finds its launching server
+through a private per-user breadcrumb in `/tmp`. It inherits the launcher’s
+state and config paths and uses the larger of its ancestry depth and
+`DUE_WORKER_DEPTH`. A server over the limit initializes normally with no
+tools or resources, and skips restore and auto-follow. Hooks also skip work
+when either the worker-depth variable or a breadcrumb identifies a reviewer.
 
 Reviewer session IDs are recorded so that current-session selection,
-auto-follow, restore and adoption hints exclude them. To follow a reviewer
-deliberately, pass its session ID to `follow` or retarget an adoption and
-set `max_depth` high enough for the reported depth.
+auto-follow, restore and adoption hints exclude them. Records are pruned
+after 30 days or when their followers are removed. An interactive
+SessionStart makes the resumed reviewer session ordinary again. To follow
+a reviewer deliberately, pass its session ID to `follow` or retarget an
+adoption and set `max_depth` high enough for the reported depth.
 
 ## Review input and local state
 
@@ -253,9 +264,10 @@ Seguimi strips `[seguimi]` hook lines and Stop reasons from the activity and
 applies Due's redaction rules before sending it. The snapshot includes
 the tracked diff against HEAD, untracked paths, and the contents of small
 untracked UTF-8 text files. A missing working directory or unavailable diff
-leaves transcript review available. Workers return JSON text. Seguimi keeps
-readable items, reports skipped items in review warnings, and discards
-duplicate fingerprints within a follower.
+leaves transcript review available. Seguimi prefers the last JSON answer,
+with fenced blocks taking precedence. A missing severity defaults to low,
+irregular evidence is retained, and missing fingerprints are derived from
+titles. Skipped items name the rejected field in review warnings.
 
 Host registrations and follower state live under `SEGUIMI_STATE_DIR` or
 `$XDG_STATE_HOME/seguimi` (default `$HOME/.local/state/seguimi`). Atomic

@@ -267,6 +267,7 @@ pub struct ReviewReply {
     pub findings: Vec<Finding>,
     pub rechecks: Vec<RecheckResult>,
     pub skipped: usize,
+    pub warnings: Vec<String>,
 }
 
 fn has_findings(value: &serde_json::Value) -> bool {
@@ -276,13 +277,22 @@ fn has_findings(value: &serde_json::Value) -> bool {
 }
 
 fn parseable(value: &serde_json::Value) -> bool {
-    has_findings(value) || value.is_array() || value.get("fingerprint").is_some()
+    has_findings(value)
+        || value
+            .as_array()
+            .is_some_and(|items| items.is_empty() || items.iter().any(serde_json::Value::is_object))
+        || value.get("title").is_some()
+        || value.get("fingerprint").is_some()
 }
 
 pub fn parse(text: &str) -> Option<ReviewReply> {
     use serde_json::Value;
 
-    let text = head(text, 64 * 1024);
+    let mut start = text.len().saturating_sub(64 * 1024);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    let text = &text[start..];
     let fenced = text
         .split("```")
         .skip(1)
@@ -295,25 +305,28 @@ pub fn parse(text: &str) -> Option<ReviewReply> {
                 .unwrap_or(body);
             serde_json::from_str(body.trim()).ok()
         })
-        .find(parseable);
+        .filter(parseable)
+        .last();
 
     let value = fenced.or_else(|| {
-        let mut fallback = None;
+        let mut last = None;
+        let mut consumed = 0;
         for (index, _) in text.match_indices(['[', '{']) {
-            let Some(Ok(value)) = serde_json::Deserializer::from_str(&text[index..])
-                .into_iter::<Value>()
-                .next()
-            else {
+            if index < consumed {
+                continue;
+            }
+            let mut json = serde_json::Deserializer::from_str(&text[index..]).into_iter::<Value>();
+            let Some(Ok(value)) = json.next() else {
                 continue;
             };
-            if has_findings(&value) {
-                return Some(value);
-            }
-            if fallback.is_none() && parseable(&value) {
-                fallback = Some(value);
+            // A finding nested in a valid array or wrapped result does not
+            // count as a separate answer.
+            consumed = index + json.byte_offset();
+            if parseable(&value) {
+                last = Some(value);
             }
         }
-        fallback
+        last
     })?;
 
     let mut reply = ReviewReply::default();
@@ -334,52 +347,62 @@ pub fn parse(text: &str) -> Option<ReviewReply> {
         }
         single => vec![single],
     };
-    for item in items {
-        match parse_finding(item) {
-            Some(finding) if reply.findings.len() < 32 => reply.findings.push(finding),
-            Some(_) => {}
-            None => reply.skipped += 1,
+    for (index, item) in items.into_iter().enumerate() {
+        match parse_finding(&item) {
+            Ok(finding) if reply.findings.len() < 32 => reply.findings.push(finding),
+            Ok(_) => {}
+            Err(field) => {
+                reply.skipped += 1;
+                if reply.warnings.len() < 32 {
+                    let title = item
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|title| !title.is_empty());
+                    let label = title.map_or_else(
+                        || format!("Finding item {}", index + 1),
+                        |title| format!("Finding {:?}", bounded_redaction(title, 200)),
+                    );
+                    reply
+                        .warnings
+                        .push(format!("{label}: unreadable {field} field."));
+                }
+            }
         }
     }
     Some(reply)
 }
 
-fn parse_finding(mut value: serde_json::Value) -> Option<Finding> {
+fn parse_finding(value: &serde_json::Value) -> Result<Finding, &'static str> {
     use serde_json::Value;
 
-    let object = value.as_object_mut()?;
-    let severity = object.get("severity")?.as_str()?.to_ascii_lowercase();
-    let severity = match severity.as_str() {
+    let object = value.as_object().ok_or("item")?;
+    let severity = object
+        .get("severity")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let severity = match severity.to_ascii_lowercase().as_str() {
         "medium" => Severity::Medium,
         "high" => Severity::High,
         "critical" => Severity::Critical,
         _ => Severity::Low,
     };
-    object.insert("severity".into(), Value::String(severity.label().into()));
-    // A finding is kept whenever it has a title. Reviewers vary the shape of
-    // the other fields, so normalize them instead of dropping the item.
-    let title = object.get("title")?.as_str()?.trim().to_owned();
-    if title.is_empty() {
-        return None;
-    }
-    let evidence = normalize_evidence(object.remove("evidence"));
-    object.insert("evidence".into(), evidence);
-    if !object.get("detail").is_some_and(Value::is_string) {
-        let detail = match object.remove("detail") {
-            None | Some(Value::Null) => String::new(),
-            Some(other) => other.to_string(),
-        };
-        object.insert("detail".into(), Value::String(detail));
-    }
-    let fingerprint = normalize_fingerprint(object.get("fingerprint"), &title);
-    object.insert("fingerprint".into(), Value::String(fingerprint));
-    let mut finding: Finding = serde_json::from_value(value).ok()?;
-    finding.title = bounded_redaction(&finding.title, 1024)
-        .chars()
-        .take(200)
-        .collect();
-    finding.detail = bounded_redaction(&finding.detail, 1600);
-    match &mut finding.evidence {
+    // Preserve irregular fields by normalizing them rather than losing the finding.
+    let title = object
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .ok_or("title")?;
+    let mut evidence: Evidence =
+        serde_json::from_value(normalize_evidence(object.get("evidence").cloned()))
+            .map_err(|_| "evidence")?;
+    let detail = match object.get("detail") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(text)) => bounded_redaction(text, 1600),
+        Some(other) => bounded_redaction(&other.to_string(), 1600),
+    };
+    match &mut evidence {
         Evidence::Text(text) => *text = bounded_redaction(text, 1000),
         Evidence::Locations(locations) => {
             locations.truncate(16);
@@ -388,7 +411,13 @@ fn parse_finding(mut value: serde_json::Value) -> Option<Finding> {
             }
         }
     }
-    Some(finding)
+    Ok(Finding {
+        severity,
+        title: bounded_redaction(title, 1024).chars().take(200).collect(),
+        detail,
+        evidence,
+        fingerprint: normalize_fingerprint(object.get("fingerprint"), title),
+    })
 }
 
 /// Keep a list made only of locations as locations. Anything else becomes
@@ -441,23 +470,30 @@ fn normalize_evidence(evidence: Option<serde_json::Value>) -> serde_json::Value 
 /// A usable fingerprint: the reviewer's, with other characters replaced, or
 /// one derived from the title when it gave none.
 fn normalize_fingerprint(fingerprint: Option<&serde_json::Value>, title: &str) -> String {
-    let allowed = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.:".contains(&byte);
-    let clean: String = fingerprint
+    fn hash(text: &str) -> u64 {
+        text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+        })
+    }
+
+    let Some(original) = fingerprint
         .and_then(serde_json::Value::as_str)
-        .unwrap_or_default()
+        .filter(|text| !text.trim().is_empty())
+    else {
+        return format!("title-{:016x}", hash(title));
+    };
+    let allowed = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.:".contains(&byte);
+    let clean: String = original
         .trim()
         .bytes()
         .map(|byte| if allowed(byte) { byte as char } else { '-' })
         .take(128)
         .collect();
-    if clean.bytes().any(|byte| byte.is_ascii_alphanumeric()) {
+    if clean == original {
         return clean;
     }
-    // FNV-1a over the title keeps the fallback stable across reviews.
-    let hash = title.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
-        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
-    });
-    format!("title-{hash:016x}")
+    let suffix = format!("-{:016x}", hash(original));
+    format!("{}{suffix}", head(&clean, 128 - suffix.len()))
 }
 
 pub fn bounded_redaction(text: &str, limit: usize) -> String {
@@ -496,6 +532,60 @@ mod tests {
     }
 
     #[test]
+    fn prefers_the_last_answer_without_selecting_objects_inside_it() {
+        let last = r#"{"findings":[{"title":"One"},{"title":"Two"}],"rechecks":[{"id":"b","verdict":"confirmed"}]}"#;
+        let text = format!(r#"Example: [{FINDING}]. Answer: {last}"#);
+        let reply = parse(&text).unwrap();
+        assert_eq!(reply.findings.len(), 2);
+        assert_eq!(reply.findings[1].title, "Two");
+        assert_eq!(reply.rechecks[0].id, "b");
+
+        let fenced = format!("```json\n{FINDING}\n```\n```json\n{last}\n```\n{FINDING}");
+        assert_eq!(parse(&fenced).unwrap().findings[1].title, "Two");
+        assert!(
+            parse(&format!("{FINDING}\n[]"))
+                .unwrap()
+                .findings
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn keeps_fingerprintless_findings_and_names_rejected_fields() {
+        for text in [r#"{"title":"Bare"}"#, r#"{"title":"Bare","severity":42}"#] {
+            let finding = parse(text).unwrap().findings.remove(0);
+            assert_eq!(finding.severity, Severity::Low);
+            assert!(finding.fingerprint.starts_with("title-"));
+        }
+        let reply =
+            parse(r#"[null,{"title":false,"severity":"high"},{"title":"Kept","severity":{}}]"#)
+                .unwrap();
+        assert_eq!(reply.findings.len(), 1);
+        assert_eq!(reply.findings[0].severity, Severity::Low);
+        assert_eq!(
+            reply.warnings,
+            [
+                "Finding item 1: unreadable item field.",
+                "Finding item 2: unreadable title field.",
+            ]
+        );
+    }
+
+    #[test]
+    fn fingerprints_keep_distinct_originals_after_cleanup_or_truncation() {
+        let normal = |key: &str| normalize_fingerprint(Some(&serde_json::json!(key)), "Title");
+        assert_eq!(normal("a-b"), "a-b");
+        assert_ne!(normal("a/b"), normal("a b"));
+        assert_ne!(normal("a/b"), normal("a-b"));
+        let prefix = "a".repeat(128);
+        let first = normal(&format!("{prefix}x"));
+        let second = normal(&format!("{prefix}y"));
+        assert_ne!(first, second);
+        assert_eq!(first.len(), 128);
+        assert_eq!(first, normal(&format!("{prefix}x")));
+    }
+
+    #[test]
     fn keeps_findings_whose_fields_have_other_shapes() {
         // The shape a live reviewer returned: locations and a text note in one list.
         let mixed = r#"[{"severity":"low","title":"Empty input","detail":"D",
@@ -523,7 +613,11 @@ mod tests {
         let findings = parse(loose).unwrap().findings;
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].detail, "");
-        assert_eq!(findings[0].fingerprint, "src-c.rs:-loose-fields");
+        assert!(
+            findings[0]
+                .fingerprint
+                .starts_with("src-c.rs:-loose-fields-")
+        );
         assert!(matches!(&findings[0].evidence, Evidence::Text(text) if text == "c.rs:3"));
 
         // A missing fingerprint is derived from the title and is stable.

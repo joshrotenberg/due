@@ -361,6 +361,7 @@ impl App {
             reviewer: control.reviewer.clone(),
             reviewer_timeout: Some(control.timeout),
             saved_session: None,
+            reviewer_indexed: true,
             activated_at: Some(crate::state::now_ms()),
             transcript: None,
             attempted_rechecks: Default::default(),
@@ -587,9 +588,6 @@ impl App {
             let local = worker.is_some_and(Live::active);
             let leased_elsewhere = !local && self.store.try_lease(id)?.is_none();
             let owned = self.owns(current.as_ref(), &definition);
-            if !owned && leased_elsewhere {
-                continue;
-            }
             let mut document = follower_document(
                 &definition,
                 worker.filter(|_| local || owned && !leased_elsewhere),
@@ -608,37 +606,35 @@ impl App {
         }
     }
 
-    fn id(&self, id: &str) -> Result<Uuid> {
-        let id: Uuid = id.parse().map_err(|_| "invalid follower ID")?;
-        let current = self.owner_session()?;
-        if !self
+    fn active_id(&self, id: Uuid) -> Result<Uuid> {
+        if self
             .live
             .lock()
             .unwrap()
             .followers
             .get(&id)
             .is_some_and(Live::active)
-            && !self
-                .store
-                .get(id)?
-                .is_some_and(|definition| self.owns(current.as_ref(), &definition))
         {
-            return Err("unknown follower ID".into());
+            return Ok(id);
         }
-        Ok(id)
+        let definition = self.store.get(id)?.ok_or("unknown follower ID")?;
+        let reason = if self.store.try_lease(id)?.is_none() {
+            "leased elsewhere"
+        } else if definition.owner.is_some()
+            && !self.owns(self.owner_session()?.as_ref(), &definition)
+        {
+            "owned by another session"
+        } else {
+            "inactive"
+        };
+        Err(
+            format!("Follower {id} is {reason}. Use follow with adopt when it is available.")
+                .into(),
+        )
     }
 
-    fn visible_definition(&self, id: Uuid) -> Result<Option<Definition>> {
-        let current = self.owner_session()?;
-        Ok(self.store.get(id)?.filter(|definition| {
-            self.live
-                .lock()
-                .unwrap()
-                .followers
-                .get(&id)
-                .is_some_and(Live::active)
-                || self.owns(current.as_ref(), definition)
-        }))
+    fn mutation_id(&self, id: &str) -> Result<Uuid> {
+        self.active_id(id.parse().map_err(|_| "invalid follower ID")?)
     }
 
     fn update(
@@ -652,7 +648,7 @@ impl App {
     }
 
     fn updates(&self, input: Updates) -> Result<Value> {
-        let id = self.id(&input.id)?;
+        let id = self.mutation_id(&input.id)?;
         let limit = input.limit.unwrap_or(50);
         if !(1..=100).contains(&limit) {
             return Err("limit must be 1 to 100".into());
@@ -706,7 +702,7 @@ impl App {
                 .resource_document(resources::Uri::Finding(id))?
                 .ok_or_else(|| "unknown finding ID".into());
         }
-        let follower = self.id(&id.follower.to_string())?;
+        let follower = self.active_id(id.follower)?;
         self.update(follower, |definition| {
             let record = definition
                 .findings
@@ -739,18 +735,17 @@ impl App {
     }
 
     fn review_now(&self, input: FollowerId) -> Result<Value> {
-        let id = self.id(&input.id)?;
+        let id = self.mutation_id(&input.id)?;
         let live = self.live.lock().unwrap();
         let Some(follower) = live.followers.get(&id).filter(|worker| worker.active()) else {
-            let _lease = self.lease(id)?;
-            return Err("Follower is inactive. Use follow with adopt to start it.".into());
+            return Err("Follower became inactive. Use follow with adopt to start it.".into());
         };
         follower.review_now()?;
         Ok(json!({"id": id, "queued": true}))
     }
 
     fn pause(&self, input: FollowerId, paused: bool) -> Result<Value> {
-        let id = self.id(&input.id)?;
+        let id = self.mutation_id(&input.id)?;
         let live = self.live.lock().unwrap();
         let follower = live
             .followers
@@ -766,13 +761,8 @@ impl App {
     }
 
     fn configure(&self, input: Configure) -> Result<Value> {
-        let id = self.id(&input.id)?;
+        let id = self.mutation_id(&input.id)?;
         let live = self.live.lock().unwrap();
-        let _lease = if live.followers.get(&id).is_some_and(Live::active) {
-            None
-        } else {
-            Some(self.lease(id)?)
-        };
         let mut control = None;
         let response = self.update(id, |definition| {
             let changed = self.patch_control(definition, &definition.target, input.patch)?;
@@ -792,15 +782,7 @@ impl App {
     }
 
     async fn unfollow(&self, input: FollowerId) -> Result<Value> {
-        let id = self.id(&input.id)?;
-        let local = self
-            .live
-            .lock()
-            .unwrap()
-            .followers
-            .get(&id)
-            .is_some_and(Live::active);
-        let _lease = if local { None } else { Some(self.lease(id)?) };
+        let id = self.mutation_id(&input.id)?;
         self.store.remove(id)?;
         let follower = self.live.lock().unwrap().followers.remove(&id);
         if let Some(follower) = follower {
@@ -1146,10 +1128,33 @@ fn router(app: Arc<App>) -> McpRouter {
 
 pub async fn serve() -> Result<()> {
     let signal = shutdown_signal()?;
-    let config = Config::load()?;
-    let store = Store::new(config::state_dir()?);
-    let (depth, _registration) = store.enter_server()?;
+    let ancestor = crate::runtime::ancestor();
+    let depth = ancestor
+        .as_ref()
+        .map_or(0, |parent| parent.depth.saturating_add(1))
+        .max(due_core::worker_depth());
+    let (state_dir, config_path) = match &ancestor {
+        Some(parent) => (parent.state_dir.clone(), parent.config_path.clone()),
+        None => (
+            std::path::absolute(config::state_dir()?)?,
+            config::config_path().map(std::path::absolute).transpose()?,
+        ),
+    };
+    let mut config = Config::load_at(config_path.as_deref(), ancestor.is_none())?;
+    if let Some(parent) = ancestor {
+        config.max_depth = parent.max_depth;
+    }
     let max_depth = config.max_depth;
+    let _breadcrumb = crate::runtime::publish(depth, max_depth, state_dir.clone(), config_path)
+        .unwrap_or_else(|error| {
+            eprintln!("seguimi: could not publish server breadcrumb: {error}");
+            None
+        });
+    let store = Store::new(state_dir);
+    let _registration = store.enter_server(depth).unwrap_or_else(|error| {
+        eprintln!("seguimi: server registry unavailable at depth {depth}, using breadcrumb and worker depth: {error}");
+        None
+    });
     if depth > max_depth {
         eprintln!(
             "seguimi: server depth {depth} exceeds max_depth {max_depth}; serving an empty MCP session"
@@ -1168,12 +1173,13 @@ pub async fn serve() -> Result<()> {
     limits.max_sessions = MAX_FOLLOWERS;
     limits.settlement_timeout = Duration::from_secs(3);
     store.index_saved_followers()?;
+    let due_max_depth = due_core::max_worker_depth().max(max_depth.saturating_add(1));
     let app = Arc::new(App {
         engine: Arc::new(Engine::with_depth_env(limits, move |name| match name {
             "DUE_WORKER_DEPTH" => Some(depth.to_string().into()),
             // Due compares the caller's depth strictly, and the deepest
             // allowed server still gets to start its own reviewer.
-            "DUE_MAX_WORKER_DEPTH" => Some(max_depth.saturating_add(1).to_string().into()),
+            "DUE_MAX_WORKER_DEPTH" => Some(due_max_depth.to_string().into()),
             _ => None,
         })?),
         depth,

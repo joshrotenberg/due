@@ -66,7 +66,7 @@ mod deny;
 #[cfg(any(feature = "oneshot", feature = "resident"))]
 mod environment;
 #[cfg(any(feature = "oneshot", feature = "resident"))]
-pub use environment::worker_depth;
+pub use environment::{max_worker_depth, worker_depth};
 #[cfg(feature = "oneshot")]
 pub mod oneshot;
 #[cfg(any(feature = "oneshot", feature = "resident"))]

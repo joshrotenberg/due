@@ -8,7 +8,7 @@ repository.
 
 ## Status
 
-Updated with every change. Last updated 2026-12-02, after round 5.
+Updated with every change. Last updated 2026-12-02, after the round 5 follow-up.
 
 ### Verified live
 
@@ -16,6 +16,14 @@ Updated with every change. Last updated 2026-12-02, after round 5.
   shared app-server daemon, `follow {}` resolves it, a resident Claude
   reviewer runs turn-end reviews, and findings are pushed into the session
   and marked delivered.
+- A second Codex project was followed with a custom `focus`.
+- `review_now` ran a review, and push delivery surfaced a reissued finding.
+- `finding ack`, `note` and `resolve` worked, including a confirming recheck.
+- `pause` stopped the follower's review triggers.
+- A reviewer reproduced an issue by running code under read access.
+- A Due-launched resident Codex app-server starts the reviewer MCP directly.
+  Its process ancestry reaches the seguimi server that launched the reviewer.
+
 ### Verified with fake providers
 
 - CI on Linux and macOS passed rounds 1 to 3. Rounds 4 through 5 passed locally.
@@ -28,7 +36,8 @@ Updated with every change. Last updated 2026-12-02, after round 5.
 
 | Gap | Plan |
 | --- | --- |
-| On a Codex daemon with several registered sessions, automatic restore and `follow {}` cannot pick a session. `follow` lists candidates; restore needs `adopt`. | Open |
+| On a Codex daemon with several registered sessions, automatic restore and `follow {}` cannot pick a session. `follow` lists candidates. Restore needs `adopt`. | Open |
+| Due workers and other workers outside seguimi ancestry can register as ordinary Codex sessions when the hook environment omits the worker-depth variable. | Open |
 | No installer. Codex is set up by hand; Claude Code only through `--plugin-dir`. | Open |
 | State and configuration are unversioned JSON with no migrations. | Round 6 |
 | Findings and delivery belong to one session. Sharing across sessions is not built. | Round 6 schema, tools later |
@@ -46,9 +55,11 @@ Updated with every change. Last updated 2026-12-02, after round 5.
 | Reviewer and session pairs | Live: only Claude follows Codex. The other three pairs and the behavior of current same-provider recursion controls in native CLIs still need smoke tests. |
 | One CLI installed | Live fallback with only Claude Code or only Codex on PATH. Both cases are covered with fake providers. |
 | Restart and resume | Native-provider restart and resume still need live smoke tests for all four pairs. |
-| Finding lifecycle | Live: `resolve` with recheck, `ack`, `dismiss`, `reopen` and `note`. |
+| Finding lifecycle | Live `dismiss` and `reopen`. |
 | Delivery modes | Live: a Stop block, `offer` and `quiet`. Only `push` lines have been seen. |
-| Other tools | Live: `review_now`, `pause`, `resume`, `configure`, `unfollow` and `adopt`. |
+| Other tools | Live `resume`, `configure`, `unfollow` and `adopt`. |
+| Reviewer hooks | Hooks inside a real Codex reviewer under read access. |
+| Codex environment filtering | Live reviewer MCP with launching-server state or config paths that differ from the paths visible under the filtered environment. |
 | Resources | Whether Codex or Claude Code surface seguimi's resources and subscriptions to the agent. |
 | Subagents | The `agent_id` and `agent_type` hook fields are unverified against current Claude Code and Codex payloads. |
 | ChatGPT desktop app | Its Codex starts `seguimi mcp` from the shared configuration. Behavior there is unknown. |
@@ -129,28 +140,37 @@ identity).
 
 ### Recursion and reviewer sessions
 
-Depth 0 is an ordinary session. Each MCP server writes its PID, process
-start time and depth to the state directory. It takes the nearest recorded
-ancestor server's depth plus one. Without a recorded ancestor, a positive
-`DUE_WORKER_DEPTH` means depth 1 and otherwise depth is 0. Shutdown removes
-the server record. Startup prunes records for dead processes.
+Depth 0 is an ordinary session. Each MCP server publishes a breadcrumb
+keyed by PID and process start time in the per-user runtime directory
+`/tmp/seguimi-runtime-<uid>`, with mode 0700. The breadcrumb includes the
+server's depth, depth limit, state directory and config path. A nested server
+inherits the nearest ancestor breadcrumb's paths and limit before loading
+configuration. Its depth is the larger of the ancestor's depth plus one
+and the real `DUE_WORKER_DEPTH`. With no ancestor, the worker depth
+alone applies. Shutdown removes the record and startup prunes dead entries.
 
-A server above `max_depth` logs one line to stderr, answers MCP initialization
-and offers no tools or resources. It skips auto-follow and restore. This also
-handles Codex starting MCP servers without passing the worker-depth variable.
+The server also records itself in the state directory. A busy local
+registry is retried for up to three seconds. If it remains unavailable,
+the server logs the failure and uses its breadcrumb and worker depth.
+An over-limit server answers MCP initialization and offers no tools or
+resources. It skips auto-follow and restore.
 
 Seguimi records each observed reviewer session by provider and native ID at
-the follower's depth plus one. Existing saved reviewer identities are indexed
-on startup. Current-session resolution, auto-follow, restore and adoption
-hints exclude recorded reviewer sessions. A descendant server also requires
-explicit session selection while a reviewer's native ID is still unknown.
+the follower's depth plus one. The records identify their followers and are
+pruned on startup and unfollow after 30 days or when no associated follower
+remains. An ordinary interactive SessionStart removes that session's
+reviewer classification. The server logs write failures and tries again
+on the next review. Current-session resolution, auto-follow, restore and
+adoption hints exclude recorded reviewers. A descendant server also needs
+explicit session selection before the native ID is known.
 
 A new follower takes at least its server's depth. An explicit `follow` or an
 `adopt` retarget to a recorded reviewer also takes at least that session's
-depth. The tool rejects a depth above `max_depth` and explains how to raise
-it. Seguimi supplies the server depth to Due and allows the deepest admitted
-server to launch its own reviewer. Reviewers inherit the next worker depth.
-The hook exits early when `DUE_WORKER_DEPTH` is positive.
+depth. The tool rejects depths above `max_depth` and explains how to raise
+it. Due receives the computed depth and keeps its effective
+`DUE_MAX_WORKER_DEPTH` unless seguimi needs a higher limit to launch the
+next-depth reviewer. Hooks exit early if the worker depth is positive or
+a seguimi breadcrumb appears in their process ancestry.
 
 ## 5. MCP tools
 
@@ -166,6 +186,9 @@ The hook exits early when `DUE_WORKER_DEPTH` is positive.
 | `unfollow` | `id`. | Stops the follower, releases its reviewer, deletes its state. |
 
 At most 16 live followers per server. Inactive followers do not count.
+Mutating tools require a follower live in this server. An inactive,
+foreign-owned or elsewhere-leased follower returns its reason and points
+to `adopt`. `finding get` can read any stored finding.
 Pass `{"adopt":"FOLLOWER_ID"}` to take over an inactive follower as the
 registered calling session. Its id, settings, pause state, findings, cursor
 and compatible reviewer history carry over. Add `session` and optionally `provider` to
@@ -187,7 +210,9 @@ and points to `adopt`.
 | `seguimi://followers/{follower_id}` | Settings, target, reviewer, last review, state, counts, owner and restore information. |
 | `seguimi://followers/{follower_id}/findings` | Index of findings: id, severity, status, title, URI. |
 
-`resources/list` returns live followers and their index URIs. Clients can
+All three resource templates accept IDs for live and inactive followers,
+regardless of owner. Reads leave state untouched. `resources/list` returns
+live followers and their index URIs. Clients can
 `resources/subscribe`; the server sends `notifications/resources/updated`
 when a review or a finding action changes a document, including delivery
 changes made by hooks.
@@ -237,9 +262,12 @@ the reviewer uses activity already in memory and the review records a note.
 ### Reviewer
 
 - `reviewer = auto` uses the profile's provider when present. Otherwise it
-  prefers the other provider, falling back to the target's provider if Due
-  cannot resolve the other executable on PATH. Model, effort, native
-  arguments and timeout come from settings or a named profile.
+  prefers the other provider, falling back to the target's default executable
+  if the preferred binary is unavailable. Both checks use Due's resolver.
+  An optional `binary` setting or profile field overrides the preferred
+  executable. If neither binary resolves, `follow` reports that directly.
+  Model, effort, native arguments and timeout come from settings or a named
+  profile.
 - `followers` exposes `reviewer.provider` and `reviewer.selection`. The review
   records the same information as `reviewer_provider` and
   `reviewer_selection`. Selection is `explicit`, `profile`, `other_provider`,
@@ -263,20 +291,23 @@ the reviewer uses activity already in memory and the review records a note.
 
 ### Reply
 
-The reviewer returns a JSON array of findings, or an object with `findings`
-and `rechecks` arrays when rechecks were requested. Parsing:
+The reviewer returns a JSON array of findings, a single finding, or an object
+with `findings` and `rechecks` arrays when rechecks were requested.
 
-- a fenced JSON block or the first JSON value with a `findings` array is
-  preferred;
-- items are parsed one by one; an unknown severity becomes `low`, missing
-  evidence becomes empty, unreadable items are skipped and counted in
-  `review.warnings`;
-- a reply with no parsable findings JSON is a review error, not zero
-  findings;
-- duplicates by fingerprint within a follower are dropped.
+- The last finding-shaped JSON value wins. Fenced JSON takes precedence over
+  bare JSON.
+- Missing, non-string and unknown severities become `low`. Evidence is kept
+  as locations when possible and formatted as text otherwise.
+- A missing fingerprint is derived from the title. Fingerprints that are
+  cleaned up or truncated get a short hash suffix of the original.
+- Unreadable items are counted in `review.warnings`, with the rejected field
+  and the item's title when available. An unparseable reply records a review
+  error.
+- Duplicates by fingerprint within a follower are dropped.
 
-Each review records its reason, timing, reviewer session, errors, warnings
-and the reviewer's provenance (requested, configured and reported model,
+Review timing uses Unix milliseconds in `started_at` and `completed_at`.
+Old records with `at` in seconds are converted on read. Each review also
+records its reason, reviewer session, errors, warnings and reviewer provenance (requested, configured and reported model,
 provider CLI version). `reviewer_start` is `fresh` for a regular spawn,
 `resumed` for a successful native resume, or `fresh_after_restart` for a new
 conversation after restoration. It is null on ordinary follow-ups. A failed
@@ -337,8 +368,8 @@ State lives in `SEGUIMI_STATE_DIR`, else `$XDG_STATE_HOME/seguimi`, else
 - `hosts/`: registrations, one file per host and session, and the registry
   lock;
 - `servers/`: live server depths, keyed by PID and process start time;
-- `reviewer-sessions/<provider>/`: persistent native session depths, keyed by
-  session ID;
+- `reviewer-sessions/<provider>/`: native session depths, associated follower
+  IDs and a last-seen timestamp, keyed by session ID;
 - `followers/`: follower definitions with their findings, cursor and review
   history, owner, activation time, saved native reviewer id and worker
   options, and the transcript checkpoint (byte offset, hash, size,
@@ -376,6 +407,7 @@ Configuration is TOML at `SEGUIMI_CONFIG`, else
 | `max_depth` | `0` | Maximum server and follower depth. Zero allows ordinary sessions only. |
 | `hooks.enabled` | `true` | Hook delivery on or off. |
 | `defaults.reviewer` | `auto` | `auto`, `claude` or `codex`. |
+| `defaults.binary` | unset | Optional executable name or path for the preferred reviewer. |
 | `defaults.ephemeral` | `false` | Keep reviewer history unless set to true here or by the profile. An explicit setting takes precedence over a profile. |
 | `defaults.delivery` | `push` | `push`, `offer` or `quiet`. |
 | `defaults.turn_end` | `true` | Turn-end trigger. |

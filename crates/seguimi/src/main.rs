@@ -4,6 +4,7 @@ mod follower;
 mod hook;
 mod mcp;
 mod process;
+mod runtime;
 mod state;
 
 use std::process::ExitCode;
@@ -32,7 +33,7 @@ enum Command {
 }
 
 fn guarded() -> bool {
-    due_core::worker_depth() > 0
+    due_core::worker_depth() > 0 || runtime::ancestor().is_some()
 }
 
 fn main() -> ExitCode {

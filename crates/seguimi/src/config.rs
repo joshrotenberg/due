@@ -36,6 +36,7 @@ pub enum Reviewer {
 pub struct Settings {
     pub reviewer: Reviewer,
     pub profile: Option<String>,
+    pub binary: Option<PathBuf>,
     pub model: Option<String>,
     pub effort: Option<Effort>,
     pub native_args: Option<Vec<String>>,
@@ -96,6 +97,7 @@ impl Default for Hooks {
 struct Profile {
     schema_version: u32,
     provider: Option<Provider>,
+    binary: Option<PathBuf>,
     model: Option<String>,
     effort: Option<Effort>,
     #[serde(default)]
@@ -110,6 +112,7 @@ pub struct ReviewerPlan {
     #[serde(default)]
     pub selection: ReviewerSelection,
     pub profile: Option<String>,
+    pub binary: Option<PathBuf>,
     pub model: Option<String>,
     pub effort: Option<Effort>,
     pub native_args: Vec<String>,
@@ -130,6 +133,7 @@ pub enum ReviewerSelection {
 impl ReviewerPlan {
     pub fn worker(&self, cwd: &Path) -> Result<WorkerOptions> {
         let mut worker = WorkerOptions::new(self.provider, cwd);
+        worker.binary.clone_from(&self.binary);
         worker.model.clone_from(&self.model);
         worker.effort = self.effort;
         worker.ephemeral = self.ephemeral;
@@ -173,6 +177,8 @@ pub struct Patch {
     #[serde(default, deserialize_with = "nullable")]
     pub profile: Option<Option<String>>,
     #[serde(default, deserialize_with = "nullable")]
+    pub binary: Option<Option<PathBuf>>,
+    #[serde(default, deserialize_with = "nullable")]
     pub model: Option<Option<String>>,
     #[serde(default, deserialize_with = "nullable")]
     #[schemars(with = "Option<EffortName>")]
@@ -200,6 +206,7 @@ impl Patch {
     pub fn changes_reviewer(&self) -> bool {
         self.reviewer.is_some()
             || self.profile.is_some()
+            || self.binary.is_some()
             || self.model.is_some()
             || self.effort.is_some()
             || self.native_args.is_some()
@@ -222,6 +229,7 @@ impl Default for Settings {
         Self {
             reviewer: Reviewer::Auto,
             profile: None,
+            binary: None,
             model: None,
             effort: None,
             native_args: None,
@@ -254,6 +262,7 @@ impl Settings {
         apply!(
             reviewer,
             profile,
+            binary,
             model,
             effort,
             native_args,
@@ -292,19 +301,23 @@ impl Settings {
 
 impl Config {
     pub fn load() -> Result<Self> {
-        let path = env_path("SEGUIMI_CONFIG").or_else(|| {
-            xdg("XDG_CONFIG_HOME", ".config").map(|dir| dir.join("seguimi/config.toml"))
-        });
-        let mut config: Self = match path.as_deref().map(read_text).transpose() {
+        Self::load_at(config_path().as_deref(), true)
+    }
+
+    pub fn load_at(path: Option<&Path>, use_env: bool) -> Result<Self> {
+        let mut config: Self = match path.map(read_text).transpose() {
             Ok(Some(contents)) => toml::from_str(&contents)?,
             Ok(None) => Self::default(),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Self::default(),
             Err(error) => return Err(error.into()),
         };
-        if let Some(parent) = path.as_deref().and_then(Path::parent) {
+        if let Some(parent) = path.and_then(Path::parent) {
             for path in config.profiles.values_mut() {
                 *path = parent.join(&*path);
             }
+        }
+        if !use_env {
+            return Ok(config);
         }
         config.auto_follow = env_json("AUTO_FOLLOW")?.unwrap_or(config.auto_follow);
         config.restore = env_json("RESTORE")?.unwrap_or(config.restore);
@@ -326,7 +339,7 @@ impl Config {
                 .into_string()
                 .map_err(|_| "config override is not UTF-8")?;
             *value = match key.as_str() {
-                "reviewer" | "delivery" | "focus" | "profile" | "model" | "effort"
+                "reviewer" | "delivery" | "focus" | "profile" | "binary" | "model" | "effort"
                 | "min_severity" | "block_severity" => Value::String(raw),
                 _ => serde_json::from_str(&raw)?,
             };
@@ -350,21 +363,42 @@ impl Config {
             Provider::Claude => Provider::Codex,
             Provider::Codex => Provider::Claude,
         };
+        let mut binary = settings
+            .binary
+            .clone()
+            .or_else(|| profile.as_ref()?.binary.clone());
         let (provider, selection) = match (
             settings.reviewer,
             profile.as_ref().and_then(|profile| profile.provider),
         ) {
             (Reviewer::Claude, _) => (Provider::Claude, ReviewerSelection::Explicit),
             (Reviewer::Codex, _) => (Provider::Codex, ReviewerSelection::Explicit),
-            (Reviewer::Auto, Some(provider)) => (provider, ReviewerSelection::Profile),
-            (Reviewer::Auto, None) if WorkerOptions::provider_available(other) => {
+            (Reviewer::Auto, Some(provider)) => {
+                if !WorkerOptions::provider_available(provider, binary.as_deref()) {
+                    return Err(format!(
+                        "Reviewer executable for {provider} from the profile was not found."
+                    )
+                    .into());
+                }
+                (provider, ReviewerSelection::Profile)
+            }
+            (Reviewer::Auto, None)
+                if WorkerOptions::provider_available(other, binary.as_deref()) =>
+            {
                 (other, ReviewerSelection::OtherProvider)
             }
-            (Reviewer::Auto, None) => (target, ReviewerSelection::TargetProviderFallback),
+            (Reviewer::Auto, None) if WorkerOptions::provider_available(target, None) => {
+                binary = None;
+                (target, ReviewerSelection::TargetProviderFallback)
+            }
+            (Reviewer::Auto, None) => {
+                return Err("No reviewer executable found for either claude or codex.".into());
+            }
         };
         let plan = ReviewerPlan {
             provider,
             selection,
+            binary,
             profile: settings.profile.clone(),
             model: settings
                 .model
@@ -408,9 +442,18 @@ impl Config {
             .profiles
             .get(name)
             .ok_or_else(|| format!("unknown reviewer profile {name:?}"))?;
-        let profile: Profile = serde_json::from_str(&read_text(path)?)?;
+        let mut profile: Profile = serde_json::from_str(&read_text(path)?)?;
         if profile.schema_version != 1 {
             return Err("reviewer profile schema_version must be 1".into());
+        }
+        if let Some(binary) = &mut profile.binary
+            && !binary.is_absolute()
+            && binary.components().count() > 1
+        {
+            *binary = path
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join(&*binary);
         }
         Ok(profile)
     }
@@ -468,4 +511,9 @@ pub fn state_dir() -> Result<PathBuf> {
     env_path("SEGUIMI_STATE_DIR")
         .or_else(|| xdg("XDG_STATE_HOME", ".local/state").map(|dir| dir.join("seguimi")))
         .ok_or_else(|| "set SEGUIMI_STATE_DIR, XDG_STATE_HOME or HOME".into())
+}
+
+pub fn config_path() -> Option<PathBuf> {
+    env_path("SEGUIMI_CONFIG")
+        .or_else(|| xdg("XDG_CONFIG_HOME", ".config").map(|dir| dir.join("seguimi/config.toml")))
 }

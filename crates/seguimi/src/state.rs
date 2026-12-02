@@ -75,6 +75,8 @@ pub struct Definition {
     pub reviewer: ReviewerPlan,
     pub reviewer_timeout: Option<Duration>,
     pub saved_session: Option<SavedReviewer>,
+    #[serde(default)]
+    pub reviewer_indexed: bool,
     pub activated_at: Option<u64>,
     pub transcript: Option<Checkpoint>,
     #[serde(default, skip_serializing_if = "HashSet::is_empty")]
@@ -95,7 +97,8 @@ pub struct Definition {
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Review {
-    pub at: u64,
+    #[serde(flatten)]
+    pub start: ReviewStartTime,
     pub id: Option<Uuid>,
     pub completed_at: Option<u64>,
     pub reason: String,
@@ -109,6 +112,27 @@ pub struct Review {
     pub error: Option<String>,
     #[serde(default)]
     pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ReviewStartTime {
+    pub started_at: u64,
+}
+
+impl<'de> Deserialize<'de> for ReviewStartTime {
+    fn deserialize<D: serde::Deserializer<'de>>(value: D) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Stored {
+            started_at: Option<u64>,
+            at: Option<u64>,
+        }
+        let start = Stored::deserialize(value)?;
+        let started_at = start
+            .started_at
+            .or_else(|| start.at.map(|seconds| seconds.saturating_mul(1000)))
+            .ok_or_else(|| serde::de::Error::missing_field("started_at"))?;
+        Ok(Self { started_at })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -456,6 +480,21 @@ pub struct Store {
     changed: Arc<Notify>,
 }
 
+#[derive(Default, Deserialize, Serialize)]
+struct ReviewerRecord {
+    followers: BTreeMap<Uuid, u64>,
+    seen_at: u64,
+}
+
+const REVIEWER_RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredReviewer {
+    Current(ReviewerRecord),
+    Legacy(u64),
+}
+
 pub struct ServerRegistration {
     path: PathBuf,
 }
@@ -480,14 +519,13 @@ impl Store {
         self.changed.notified().await;
     }
 
-    pub fn enter_server(&self) -> Result<(u64, Option<ServerRegistration>)> {
-        let fallback = u64::from(due_core::worker_depth() > 0);
+    pub fn enter_server(&self, depth: u64) -> Result<Option<ServerRegistration>> {
         let Some(identity) = process::identity() else {
-            return Ok((fallback, None));
+            return Ok(None);
         };
         let dir = self.root.join("servers");
         fs::create_dir_all(&dir)?;
-        let _lock = lock_briefly(&dir.join("registry.lock"))?;
+        let _lock = lock_for(&dir.join("registry.lock"), Duration::from_secs(3))?;
         for entry in dir_entries(&dir)? {
             if let Some(identity) = entry.file_name().to_str().and_then(registration_host)
                 && !process::live(identity)
@@ -496,13 +534,9 @@ impl Store {
                 remove_file(&entry.path())?;
             }
         }
-        let path_for = |identity| dir.join(format!("{}.json", Self::host_prefix(identity)));
-        let depth = process::ancestor_identities()
-            .find_map(|ancestor| read_logged::<u64>(&path_for(ancestor)))
-            .map_or(fallback, |parent| parent.saturating_add(1));
-        let path = path_for(identity);
+        let path = dir.join(format!("{}.json", Self::host_prefix(identity)));
         write(&path, &depth)?;
-        Ok((depth, Some(ServerRegistration { path })))
+        Ok(Some(ServerRegistration { path }))
     }
 
     fn reviewer_path(&self, key: &SessionKey) -> Option<PathBuf> {
@@ -515,25 +549,121 @@ impl Store {
     }
 
     pub fn reviewer_depth(&self, key: &SessionKey) -> Result<Option<u64>> {
-        self.reviewer_path(key).map_or(Ok(None), |path| read(&path))
+        let Some(path) = self.reviewer_path(key) else {
+            return Ok(None);
+        };
+        Ok(match read(&path)? {
+            Some(StoredReviewer::Current(record))
+                if record.seen_at >= now_ms().saturating_sub(REVIEWER_RETENTION_MS) =>
+            {
+                record
+                    .followers
+                    .into_iter()
+                    .filter_map(|(id, depth)| self.path(id).exists().then_some(depth))
+                    .max()
+            }
+            Some(StoredReviewer::Legacy(depth)) => Some(depth),
+            _ => None,
+        })
     }
 
-    pub fn record_reviewer(&self, key: &SessionKey, depth: u64) -> Result<()> {
+    pub fn record_reviewer(&self, follower: Uuid, key: &SessionKey, depth: u64) -> Result<()> {
         let Some(path) = self.reviewer_path(key) else {
             // This ID is also ineligible as a target or host registration.
             return Ok(());
         };
-        if self
-            .reviewer_depth(key)?
-            .is_some_and(|known| known >= depth)
-        {
-            return Ok(());
-        }
         let dir = path.parent().unwrap();
         fs::create_dir_all(dir)?;
         let _lock = lock_briefly(&dir.join("registry.lock"))?;
-        if self.reviewer_depth(key)?.is_none_or(|known| known < depth) {
-            write(&path, &depth)?;
+        if !self.path(follower).try_exists()? {
+            return Ok(());
+        }
+        let mut record = match read(&path)? {
+            Some(StoredReviewer::Current(record)) => record,
+            stored => {
+                if self.is_registered(key)? {
+                    return Ok(());
+                }
+                let mut record = ReviewerRecord::default();
+                if let Some(StoredReviewer::Legacy(known)) = stored {
+                    record.followers.insert(follower, known);
+                }
+                record
+            }
+        };
+        let last_depth = record.followers.entry(follower).or_default();
+        if *last_depth >= depth && now_ms().saturating_sub(record.seen_at) < 60 * 60 * 1000 {
+            return Ok(());
+        }
+        *last_depth = (*last_depth).max(depth);
+        record.seen_at = now_ms();
+        write(&path, &record)
+    }
+
+    pub fn record_reviewer_logged(&self, follower: Uuid, key: &SessionKey, depth: u64) -> bool {
+        if let Err(error) = self.record_reviewer(follower, key, depth) {
+            eprintln!(
+                "seguimi: could not record reviewer for follower {follower}: {}",
+                bounded_redaction(&error.to_string(), 256)
+            );
+            return false;
+        }
+        true
+    }
+
+    fn is_registered(&self, key: &SessionKey) -> Result<bool> {
+        for entry in dir_entries(&self.hosts())? {
+            if let Some(identity) = entry.file_name().to_str().and_then(registration_host)
+                && process::live(identity)
+                && read_logged::<Registration>(&entry.path())
+                    .is_some_and(|registration| registration.target.key == *key)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn ordinary_session(&self, key: &SessionKey) -> Result<()> {
+        if let Some(path) = self.reviewer_path(key)
+            && path.parent().unwrap().is_dir()
+        {
+            let _lock = lock_briefly(&path.parent().unwrap().join("registry.lock"))?;
+            remove_file(&path)?;
+        }
+        Ok(())
+    }
+
+    pub fn prune_reviewers(&self) -> Result<()> {
+        let cutoff = now_ms().saturating_sub(REVIEWER_RETENTION_MS);
+        for provider in [Provider::Claude, Provider::Codex] {
+            let dir = self.root.join("reviewer-sessions").join(provider.as_str());
+            if !dir.is_dir() {
+                continue;
+            }
+            let _lock = lock_briefly(&dir.join("registry.lock"))?;
+            for entry in dir_entries(&dir)? {
+                let path = entry.path();
+                if !path
+                    .extension()
+                    .is_some_and(|extension| extension == "json")
+                {
+                    continue;
+                }
+                match read_logged::<StoredReviewer>(&path) {
+                    Some(StoredReviewer::Current(mut record)) if record.seen_at >= cutoff => {
+                        let previous = record.followers.len();
+                        record.followers.retain(|id, _| self.path(*id).exists());
+                        if record.followers.is_empty() {
+                            remove_file(&path)?;
+                        } else if record.followers.len() < previous {
+                            write(&path, &record)?;
+                        }
+                    }
+                    Some(_) => remove_file(&path)?,
+                    None => {}
+                }
+            }
         }
         Ok(())
     }
@@ -558,7 +688,7 @@ impl Store {
     pub fn register(&self, identity: Identity, target: Target) -> Result<()> {
         let hosts = self.hosts();
         fs::create_dir_all(&hosts)?;
-        let _lock = lock_briefly(&hosts.join("registry.lock"))?;
+        let guard = lock_briefly(&hosts.join("registry.lock"))?;
         let mut live = BTreeMap::new();
         for file in fs::read_dir(&hosts)? {
             let file = file?;
@@ -576,8 +706,10 @@ impl Store {
         let path = self.host_path(identity, &target.key);
         let started_at = read_logged::<Registration>(&path)
             .map_or_else(now_ms, |registration| registration.started_at);
+        let key = target.key.clone();
         write(&path, &Registration { target, started_at })?;
-        Ok(())
+        drop(guard);
+        self.ordinary_session(&key)
     }
 
     pub fn registered(&self, identity: Identity) -> Result<Vec<Registration>> {
@@ -679,26 +811,44 @@ impl Store {
             if let Some(mut definition) = self.get_readable(id)
                 && SessionKey::valid_id(&definition.target.key.id)
             {
-                if definition.findings.len() > MAX_FINDINGS
+                let capped = definition.findings.len() > MAX_FINDINGS
                     || definition
                         .update_log
                         .as_ref()
-                        .is_some_and(|log| log.len() > MAX_UPDATES)
-                {
+                        .is_some_and(|log| log.len() > MAX_UPDATES);
+                if capped {
                     definition.cap_history();
+                }
+                let migrated = !definition.reviewer_indexed
+                    && definition
+                        .saved_session
+                        .as_ref()
+                        .and_then(SavedReviewer::session_key)
+                        .is_none_or(|key| {
+                            self.record_reviewer_logged(
+                                id,
+                                &key,
+                                definition.depth.saturating_add(1),
+                            )
+                        });
+                if migrated || capped {
+                    definition.reviewer_indexed |= migrated;
                     write(&self.path(id), &definition)?;
                 }
                 self.add_to_index(&definition)?;
-                if let Some(key) = definition
-                    .saved_session
-                    .as_ref()
-                    .and_then(SavedReviewer::session_key)
-                {
-                    self.record_reviewer(&key, definition.depth.saturating_add(1))?;
-                }
             }
         }
+        self.prune_reviewers_logged();
         Ok(())
+    }
+
+    fn prune_reviewers_logged(&self) {
+        if let Err(error) = self.prune_reviewers() {
+            eprintln!(
+                "seguimi: could not prune reviewer records: {}",
+                bounded_redaction(&error.to_string(), 256)
+            );
+        }
     }
 
     pub fn create(&self, definition: &Definition) -> Result<Lease> {
@@ -730,11 +880,12 @@ impl Store {
         definition
             .activated_at
             .into_iter()
-            .chain(definition.last_review.iter().map(|review| {
-                review
-                    .completed_at
-                    .unwrap_or_else(|| review.at.saturating_mul(1000))
-            }))
+            .chain(
+                definition
+                    .last_review
+                    .iter()
+                    .map(|review| review.completed_at.unwrap_or(review.start.started_at)),
+            )
             .max()
             .or_else(|| {
                 let modified = self.path(definition.id).metadata().ok()?.modified().ok()?;
@@ -814,11 +965,12 @@ impl Store {
         if SessionKey::valid_id(&definition.target.key.id) {
             let _ = self.remove_from_index(id, &definition.target.key);
         }
+        self.prune_reviewers_logged();
         Ok(())
     }
 }
 
-fn registration_host(name: &str) -> Option<Identity> {
+pub(crate) fn registration_host(name: &str) -> Option<Identity> {
     let mut parts = name.strip_suffix(".json")?.split('-');
     Some(Identity {
         pid: parts.next()?.parse().ok()?,
@@ -845,7 +997,7 @@ fn ids(path: &Path) -> Result<Vec<Uuid>> {
     Ok(ids)
 }
 
-fn remove_file(path: &Path) -> io::Result<()> {
+pub(crate) fn remove_file(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         result => result,
@@ -871,19 +1023,23 @@ fn read_logged<T: DeserializeOwned>(path: &Path) -> Option<T> {
 }
 
 fn lock_briefly(path: &Path) -> Result<File> {
-    let deadline = Instant::now() + Duration::from_millis(75);
+    lock_for(path, Duration::from_millis(75))
+}
+
+fn lock_for(path: &Path, timeout: Duration) -> Result<File> {
+    let deadline = Instant::now() + timeout;
     loop {
         if let Some(file) = lock(path, false)? {
             return Ok(file);
         }
         if Instant::now() >= deadline {
-            return Err("host registry stayed busy".into());
+            return Err("registry stayed busy".into());
         }
         std::thread::sleep(Duration::from_millis(5));
     }
 }
 
-fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+pub(crate) fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -928,7 +1084,7 @@ fn lock(path: &Path, blocking: bool) -> io::Result<Option<File>> {
     }
 }
 
-fn write(path: &Path, value: &impl Serialize) -> Result<()> {
+pub(crate) fn write(path: &Path, value: &impl Serialize) -> Result<()> {
     let mut file = NamedTempFile::new_in(path.parent().unwrap())?;
     {
         let mut writer = io::BufWriter::new(file.as_file_mut());
@@ -938,13 +1094,6 @@ fn write(path: &Path, value: &impl Serialize) -> Result<()> {
     file.as_file().sync_all()?;
     file.persist(path)?;
     Ok(())
-}
-
-pub fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
 }
 
 pub fn now_ms() -> u64 {
@@ -975,11 +1124,18 @@ mod tests {
             },
             settings: Settings::default(),
             reviewer: crate::config::Config::default()
-                .reviewer(&Settings::default(), Provider::Claude)
+                .reviewer(
+                    &Settings {
+                        reviewer: crate::config::Reviewer::Codex,
+                        ..Settings::default()
+                    },
+                    Provider::Claude,
+                )
                 .unwrap()
                 .0,
             reviewer_timeout: None,
             saved_session: None,
+            reviewer_indexed: true,
             activated_at: None,
             transcript: None,
             attempted_rechecks: Default::default(),
@@ -1063,6 +1219,7 @@ mod tests {
         let reply = |verdict| ReviewReply {
             findings: Vec::new(),
             skipped: 0,
+            warnings: Vec::new(),
             rechecks: vec![RecheckResult {
                 id: id.clone(),
                 verdict,

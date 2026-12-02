@@ -728,7 +728,9 @@ impl Task {
     ) -> Result<Option<CompletedReview>> {
         let id = Uuid::new_v4();
         let mut review = Review {
-            at: state::now(),
+            start: state::ReviewStartTime {
+                started_at: state::now_ms(),
+            },
             id: Some(id),
             completed_at: None,
             reason: reason.to_owned(),
@@ -868,6 +870,7 @@ impl Task {
             if reply.findings.is_empty() {
                 review.error = Some("reviewer reply had no readable finding items".into());
             }
+            review.warnings.extend(reply.warnings.iter().cloned());
         }
         Ok(Some((reply, snapshot.saved_session)))
     }
@@ -940,43 +943,41 @@ impl Task {
         };
         let native_session = self.reviewer.as_ref().map(|(_, session)| session.clone());
         let engine = self.engine.clone();
-        let store = self.store.clone();
         let provider = control.reviewer.provider;
         let reviewer_depth = self.depth.saturating_add(1);
-        let observe_reviewer = async {
-            if let Some(session) = native_session {
-                loop {
-                    if let Some(id) = engine.native_session_id(&session) {
-                        store.record_reviewer(&SessionKey { provider, id }, reviewer_depth)?;
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+        let wait = engine.wait(std::slice::from_ref(&run), WaitOptions::default());
+        tokio::pin!(wait, reconfigured);
+        let mut observe = tokio::time::interval(Duration::from_millis(100));
+        let mut attempted = false;
+        let mut finished = loop {
+            tokio::select! {
+                biased;
+                () = &mut reconfigured => {
+                    self.retire().await?;
+                    return Ok(None);
                 }
-            }
-            std::future::pending::<Result<()>>().await
-        };
-        let mut finished = tokio::select! {
-            biased;
-            () = reconfigured => {
-                self.retire().await?;
-                return Ok(None);
-            }
-            finished = self.engine.wait(std::slice::from_ref(&run), WaitOptions::default()) => finished?,
-            observed = observe_reviewer => {
-                observed?;
-                return Ok(None);
+                result = &mut wait => break result?,
+                _ = observe.tick(), if !attempted => {
+                    if let Some(id) = native_session.as_ref().and_then(|session| engine.native_session_id(session)) {
+                        attempted = true;
+                        self.store.record_reviewer_logged(self.id, &SessionKey { provider, id }, reviewer_depth);
+                    }
+                }
             }
         };
         let snapshot = finished
             .runs
             .pop()
             .ok_or("review finished without a snapshot")?;
-        if let Some(id) = self.engine.native_session_id(&snapshot.session) {
-            self.store
-                .record_reviewer(&SessionKey { provider, id }, reviewer_depth)?;
-        }
         self.engine.release_run(&run)?;
         self.active_run = None;
+        if !attempted && let Some(id) = engine.native_session_id(&snapshot.session) {
+            self.store.record_reviewer_logged(
+                self.id,
+                &SessionKey { provider, id },
+                reviewer_depth,
+            );
+        }
         Ok(Some(snapshot))
     }
 

@@ -18,6 +18,11 @@ pub fn worker_depth() -> u64 {
     number(std::env::var_os(WORKER_DEPTH).as_deref()).unwrap_or(0)
 }
 
+/// Effective maximum caller depth for launching a Due worker.
+pub fn max_worker_depth() -> u64 {
+    number(std::env::var_os(MAX_WORKER_DEPTH).as_deref()).unwrap_or(DEFAULT_MAX_DEPTH)
+}
+
 pub(crate) struct WorkerDepth {
     caller: u64,
     maximum: u64,
