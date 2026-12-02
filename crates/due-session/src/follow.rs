@@ -222,6 +222,12 @@ impl Follow {
         self.steps.counts()
     }
 
+    /// The byte offset after the complete lines read so far. Returns `None`
+    /// while decoded items from those lines are still queued for delivery.
+    pub fn position(&self) -> Option<u64> {
+        self.ready.is_empty().then_some(self.offset)
+    }
+
     /// Looks at the file once and queues what it finds. It reads one piece
     /// at most, unless a single line is longer than that.
     fn look(&mut self) -> io::Result<()> {
@@ -372,6 +378,23 @@ mod tests {
         // One that is cut short says nothing.
         append(&file, &format!("\n{}", &STARTED[..40]));
         assert_eq!(history(&file).expect("read").1.turns, 1);
+    }
+
+    #[test]
+    fn position_waits_for_queued_items_and_excludes_partial_lines() {
+        let dir = TestDir::new();
+        let file = write(&dir, NAME, &[]);
+        let mut follow = Follow::open(&file, None, Duration::ZERO).expect("follow");
+        assert_eq!(follow.position(), Some(0));
+        append(
+            &file,
+            &format!("{STARTED}\n{PROMPT}\n{COMPLETE}\n{}", &STARTED[..40]),
+        );
+        assert!(follow.next(Duration::ZERO).unwrap().is_some());
+        assert_eq!(follow.position(), None);
+        while follow.next(Duration::ZERO).unwrap().is_some() {}
+        let complete_bytes = STARTED.len() + PROMPT.len() + COMPLETE.len() + 3;
+        assert_eq!(follow.position(), Some(complete_bytes as u64));
     }
 
     #[test]

@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use crate::{
     Result,
     config::{self, Config, Delivery},
+    findings::{Id, Status},
     process,
     state::{Definition, SessionKey, Store, Target},
 };
@@ -158,30 +159,37 @@ fn deliver(store: &Store, key: &SessionKey, event: Option<&str>) -> Result<Optio
 
 fn note_for(definition: &mut Definition, event: Option<&str>, limit: usize) -> Option<String> {
     let settings = &definition.settings;
-    let findings = definition
-        .findings
-        .iter_mut()
-        .filter(|record| record.open());
+    let follower = definition.id;
+    let at = crate::state::now_ms();
     match (settings.delivery, event) {
         (Delivery::Push, None) => {
-            let record = findings
-                .filter(|record| {
-                    !record.blocked && record.finding.severity >= settings.block_severity
+            let (index, record) = definition
+                .findings
+                .iter_mut()
+                .enumerate()
+                .filter(|(_, record)| {
+                    record.open()
+                        && !record.blocked
+                        && record.finding.severity >= settings.block_severity
                 })
-                .max_by_key(|record| record.finding.severity)?;
+                .max_by_key(|(_, record)| record.finding.severity)?;
             record.blocked = true;
-            record.delivered = true;
-            Some(record.note())
+            record.set_status(Status::Delivered, at);
+            Some(record.stop_reason(Id { follower, index }))
         }
         (Delivery::Push, Some(_)) => {
             let mut notes = String::new();
-            for record in findings
-                .filter(|record| {
-                    !record.delivered && record.finding.severity >= settings.min_severity
+            for (index, record) in definition
+                .findings
+                .iter_mut()
+                .enumerate()
+                .filter(|(_, record)| {
+                    record.status() == Status::New
+                        && record.finding.severity >= settings.min_severity
                 })
                 .take(settings.notes_per_delivery)
             {
-                let note = record.note();
+                let note = record.push_line(Id { follower, index });
                 if notes.len() + usize::from(!notes.is_empty()) + note.len() > limit {
                     break;
                 }
@@ -189,22 +197,26 @@ fn note_for(definition: &mut Definition, event: Option<&str>, limit: usize) -> O
                     notes.push('\n');
                 }
                 notes.push_str(&note);
-                record.delivered = true;
+                record.set_status(Status::Delivered, at);
             }
             (!notes.is_empty()).then_some(notes)
         }
         (Delivery::Offer, Some(_)) if limit >= 128 => {
+            let unread: std::collections::HashSet<_> = (definition.cursor
+                ..definition.update_count())
+                .map(|offset| definition.update_index(offset))
+                .collect();
             let count = definition
                 .findings
                 .iter_mut()
-                .skip(definition.cursor)
-                .filter(|record| {
-                    record.open()
-                        && !record.delivered
+                .enumerate()
+                .filter(|(index, record)| {
+                    unread.contains(index)
+                        && record.status() == Status::New
                         && !record.offered
                         && record.finding.severity >= settings.min_severity
                 })
-                .map(|record| record.offered = true)
+                .map(|(_, record)| record.offered = true)
                 .count();
             (count > 0).then(|| format!(
                 "[seguimi] {count} new finding(s). Call updates with follower ID {} to read them.",

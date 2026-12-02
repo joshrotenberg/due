@@ -1,3 +1,6 @@
+#[path = "resources.rs"]
+mod resources;
+
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -20,7 +23,7 @@ use uuid::Uuid;
 use crate::{
     Result,
     config::{self, Config, Patch, Settings},
-    findings::{Disposition, bounded_redaction},
+    findings::{Id, Status, bounded_redaction},
     follower::{Control, History, Live},
     process,
     state::{Definition, Owner, SessionKey, Store, Target},
@@ -36,6 +39,7 @@ struct App {
     cwd: PathBuf,
     host: Option<process::Identity>,
     live: Mutex<LiveFollowers>,
+    resources: resources::Subscriptions,
 }
 
 #[derive(Default)]
@@ -70,9 +74,24 @@ struct Updates {
 }
 
 #[derive(Deserialize, JsonSchema)]
-struct Mark {
+#[serde(deny_unknown_fields)]
+struct FindingInput {
+    /// The ID of a finding, as listed in updates or in the findings index.
     id: String,
-    fingerprint: String,
+    action: FindingAction,
+    /// Text to append when action is note.
+    text: Option<String>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum FindingAction {
+    Get,
+    Ack,
+    Dismiss,
+    Resolve,
+    Reopen,
+    Note,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -149,6 +168,7 @@ impl App {
             last_review: None,
             cursor: 0,
             findings: Vec::new(),
+            update_log: None,
         })?;
         live.followers.insert(
             id,
@@ -188,30 +208,7 @@ impl App {
             if !self.owns(current.as_ref(), &definition) && worker.is_none() {
                 continue;
             }
-            let active = worker.is_some_and(Live::active);
-            let state = if worker.is_some_and(Live::reviewing) {
-                "reviewing"
-            } else if !active || definition.paused {
-                "paused"
-            } else {
-                "idle"
-            };
-            let findings = &definition.findings;
-            followers.push(json!({
-                "id": id,
-                "target": definition.target,
-                "state": state,
-                "active": active,
-                "error": definition.error,
-                "last_review": definition.last_review,
-                "reviewer": definition.reviewer,
-                "settings": definition.settings,
-                "findings": {
-                    "total": findings.len(),
-                    "new": findings.len().saturating_sub(definition.cursor),
-                    "open": findings.iter().filter(|record| record.open()).count(),
-                }
-            }));
+            followers.push(follower_document(&definition, worker));
         }
         Ok(json!({"followers": followers}))
     }
@@ -238,6 +235,14 @@ impl App {
         Ok(id)
     }
 
+    fn visible_definition(&self, id: Uuid) -> Result<Option<Definition>> {
+        let current = self.current()?.map(|target| target.key);
+        Ok(self.store.get(id)?.filter(|definition| {
+            self.live.lock().unwrap().followers.contains_key(&id)
+                || self.owns(current.as_ref(), definition)
+        }))
+    }
+
     fn update(
         &self,
         id: Uuid,
@@ -257,25 +262,26 @@ impl App {
         self.update(id, |definition| {
             let previous = definition.cursor;
             let after = input.after.unwrap_or(previous);
-            if after > definition.findings.len() {
+            if after > definition.update_count() {
                 return Err("cursor is beyond the end of this follower's findings".into());
             }
-            let updates: Vec<_> = definition
-                .findings
-                .iter()
-                .enumerate()
-                .skip(after)
-                .take(limit)
-                .map(|(index, record)| {
-                    json!({
-                        "cursor": index + 1,
-                        "status": if index >= previous { "new" } else { "seen" },
-                        "finding": record.finding,
-                        "disposition": record.disposition,
-                        "delivered": record.delivered,
-                    })
+            let end = definition.update_count().min(after.saturating_add(limit));
+            let updates = (after..end)
+                .map(|offset| {
+                    let index = definition.update_index(offset);
+                    let id = definition.finding_id(index);
+                    let record = definition
+                        .findings
+                        .get(index)
+                        .ok_or("invalid finding update")?;
+                    Ok(json!({
+                        "cursor": offset + 1,
+                        "status": if offset >= previous { "new" } else { "seen" },
+                        "uri": id.uri(),
+                        "finding": record.document(id, &definition.target.key),
+                    }))
                 })
-                .collect();
+                .collect::<Result<Vec<_>>>()?;
             let cursor = after + updates.len();
             // A caller paging from its own cursor can inspect ahead without
             // accidentally acknowledging an unread gap for other callers.
@@ -286,16 +292,45 @@ impl App {
         })
     }
 
-    fn mark(&self, input: Mark, disposition: Disposition) -> Result<Value> {
-        let id = self.id(&input.id)?;
-        self.update(id, |definition| {
+    fn finding(&self, input: FindingInput) -> Result<Value> {
+        let id: Id = input.id.parse()?;
+        if input.text.is_some() && !matches!(input.action, FindingAction::Note) {
+            return Err("text is only accepted for the note action".into());
+        }
+        if matches!(input.action, FindingAction::Get) {
+            return self
+                .resource_document(resources::Uri::Finding(id))?
+                .ok_or_else(|| "unknown finding ID".into());
+        }
+        let follower = self.id(&id.follower.to_string())?;
+        self.update(follower, |definition| {
             let record = definition
                 .findings
-                .iter_mut()
-                .find(|record| record.finding.fingerprint == input.fingerprint)
-                .ok_or("unknown finding fingerprint")?;
-            record.disposition = disposition;
-            Ok(json!({"id": id, "fingerprint": input.fingerprint, "disposition": disposition}))
+                .get_mut(id.index)
+                .ok_or("unknown finding ID")?;
+            let before = record.status();
+            let at = crate::state::now_ms();
+            match input.action {
+                FindingAction::Ack => record.set_status(Status::Acked, at),
+                FindingAction::Dismiss => record.set_status(Status::Dismissed, at),
+                FindingAction::Resolve => record.set_status(Status::Resolved, at),
+                FindingAction::Reopen => record.set_status(Status::New, at),
+                FindingAction::Note => {
+                    let text = input
+                        .text
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty() && text.len() <= 4096)
+                        .ok_or("note text must be nonempty and at most 4096 bytes")?;
+                    record.add_note(bounded_redaction(text, 4096), at);
+                }
+                FindingAction::Get => unreachable!("get is read before opening a transaction"),
+            }
+            let document = record.document(id, &definition.target.key);
+            if before != Status::New && record.status() == Status::New {
+                definition.record_reopen(id.index);
+            }
+            Ok(document)
         })
     }
 
@@ -393,6 +428,34 @@ impl App {
     }
 }
 
+fn follower_document(definition: &Definition, worker: Option<&Live>) -> Value {
+    let active = worker.is_some_and(Live::active);
+    let state = if worker.is_some_and(Live::reviewing) {
+        "reviewing"
+    } else if !active || definition.paused {
+        "paused"
+    } else {
+        "idle"
+    };
+    let findings = &definition.findings;
+    json!({
+        "id": definition.id,
+        "paused": definition.paused,
+        "target": definition.target,
+        "state": state,
+        "active": active,
+        "error": definition.error,
+        "last_review": definition.last_review,
+        "reviewer": definition.reviewer,
+        "settings": definition.settings,
+        "findings": {
+            "total": findings.len(),
+            "new": definition.update_count().saturating_sub(definition.cursor),
+            "open": findings.iter().filter(|record| record.open()).count(),
+        }
+    })
+}
+
 fn explicit_target(id: &str, provider: Option<due_session::Provider>) -> Result<Target> {
     let roots = due_session::Roots::from_env();
     let file = match provider {
@@ -430,9 +493,12 @@ fn response<T: Serialize>(result: Result<T>) -> tower_mcp::Result<CallToolResult
 }
 
 fn router(app: Arc<App>) -> McpRouter {
-    McpRouter::new()
+    resources::templates(McpRouter::new(), &app)
         .server_info("seguimi", env!("CARGO_PKG_VERSION"))
-        .instructions("Attach an independent reviewer with follow. Use followers for reviewer state and updates for findings. Use ack or dismiss with a finding fingerprint.")
+        .resources_list_changed(false)
+        .tools_list_changed(false)
+        .mcp_logging(false)
+        .instructions("Attach an independent reviewer with follow. Use followers for reviewer state and updates for findings. Use finding to read or update a finding by ID.")
         .tool(ToolBuilder::new("follow").description("Follow a provider session with a resident reviewer.")
             .extractor_handler(app.clone(), |State(app): State<Arc<App>>, Json(input): Json<FollowInput>| async move {
                 response(app.follow(input))
@@ -446,13 +512,11 @@ fn router(app: Arc<App>) -> McpRouter {
             .extractor_handler(app.clone(), |State(app): State<Arc<App>>, Json(input): Json<Updates>| async move {
                 response(app.updates(input))
             }).build())
-        .tool(ToolBuilder::new("ack").description("Acknowledge a finding and suppress further hook delivery.")
-            .extractor_handler(app.clone(), |State(app): State<Arc<App>>, Json(input): Json<Mark>| async move {
-                response(app.mark(input, Disposition::Acknowledged))
-            }).build())
-        .tool(ToolBuilder::new("dismiss").description("Dismiss a finding and suppress further hook delivery.")
-            .extractor_handler(app.clone(), |State(app): State<Arc<App>>, Json(input): Json<Mark>| async move {
-                response(app.mark(input, Disposition::Dismissed))
+        .tool(ToolBuilder::new("finding").description("Read or update a finding by ID. Actions are get, ack, dismiss, resolve, reopen, and note.")
+            .extractor_handler(app.clone(), |State(app): State<Arc<App>>, Json(input): Json<FindingInput>| async move {
+                let result = app.finding(input);
+                app.refresh_subscriptions();
+                response(result)
             }).build())
         .tool(ToolBuilder::new("review_now").description("Queue a review outside the automatic trigger schedule. The budget and change check still apply.")
             .extractor_handler(app.clone(), |State(app): State<Arc<App>>, Json(input): Json<FollowerId>| async move {
@@ -489,11 +553,16 @@ pub async fn serve() -> Result<()> {
         cwd: std::env::current_dir()?,
         host: process::host(),
         live: Mutex::default(),
+        resources: resources::Subscriptions::default(),
     });
-    let mut transport = StdioTransport::without_server_notifications(router(app.clone()))
+    let resource_app = app.clone();
+    let mut transport = StdioTransport::new(router(app.clone()))
         .protocol_support(ProtocolSupport::stable())
         .drain_timeout(Duration::from_secs(5))
-        .pipes(StdioPipes::Shared);
+        .pipes(StdioPipes::Shared)
+        .layer(tower::layer::layer_fn(move |router| {
+            resources::Service::new(router, resource_app.clone())
+        }));
     let auto = async {
         if auto_follow && let Err(error) = app.auto_follow().await {
             eprintln!(
@@ -508,6 +577,7 @@ pub async fn serve() -> Result<()> {
         () = signal => Ok(()),
         result = transport.run() => result.map_err(Into::into),
         () = auto => Ok(()),
+        () = app.watch_subscriptions() => Ok(()),
     };
     result.and(app.shutdown().await)
 }

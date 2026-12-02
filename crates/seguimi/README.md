@@ -79,12 +79,51 @@ Run the following commands from the directory you want the host to work in.
 | --- | --- |
 | `follow` | `{}` selects the current session. Pass `{"session":"SESSION_ID","provider":"codex"}` to select a session explicitly. A unique ID prefix also works. Pass per-follower settings as additional fields. |
 | `followers` | Lists targets, requested reviewer settings, last review provenance, state and finding counts. |
-| `updates` | `{"id":"FOLLOWER_ID","after":0,"limit":10}` pages through findings. Omit `after` to start at the shared read cursor. Each finding is marked `new` or `seen` relative to that cursor. Pages that start at or before the shared cursor advance it. |
-| `ack`, `dismiss` | Pass `id` and `fingerprint` to record a disposition and suppress subsequent hook delivery for that finding. |
-| `review_now` | Pass `id` to queue a review outside the automatic schedule. The change check and hourly budget still apply. A first manual review can use the latest existing turn. |
+| `updates` | `{"id":"FOLLOWER_ID","after":0,"limit":10}` pages through new and reopened findings. Omit `after` to start at the shared read cursor. Each entry has a resource URI and a `new` or `seen` marker relative to the cursor. Pages that start at or before the shared cursor advance it. |
+| `finding` | Pass the finding `id` and an `action` of `get`, `ack`, `dismiss`, `resolve`, `reopen` or `note`. Pass `text` for `note`. The tool returns the current finding document. |
+| `review_now` | Pass `id` to queue a review outside the automatic schedule. The change check and hourly budget still apply. A first manual review can use the latest existing turn. Pending rechecks also qualify as a change. |
 | `pause`, `resume` | Pass `id` to suspend or resume automatic triggers. A running review can finish while paused. Manual requests remain available. |
 | `configure` | Pass `id` and settings fields, for example `{"id":"FOLLOWER_ID","delivery":"quiet"}`. A change to reviewer settings starts a fresh worker at the next review. |
 | `unfollow` | Pass `id` to stop the follower, release its worker and remove its stored definition and findings. |
+
+## MCP resources
+
+Use `resources/list` to discover live followers and their findings indexes.
+`resources/templates/list` describes the available URI patterns.
+
+| Resource URI | JSON document |
+| --- | --- |
+| `seguimi://findings/{id}` | The finding ID, follower, target session, severity, title, detail, evidence, fingerprint, status, timestamps, originating review, transcript range and notes. Evidence is free text or a list of paths with optional line numbers. |
+| `seguimi://followers/{follower_id}` | Follower settings and target, reviewer and last review, state and finding counts. |
+| `seguimi://followers/{follower_id}/findings` | The follower's findings with each ID, severity, status, title and URI. |
+
+Read any of these with `resources/read`. A finding's ID stays the same when it
+is updated or reopened. The originating review includes reviewer provenance
+and the CLI version when Due observed one. Finding timestamps and the review's
+completion time are Unix milliseconds.
+The transcript range uses byte offsets with an inclusive start and exclusive
+end. Findings created before this format have null creation times, ranges
+and review attribution when that information is unavailable.
+
+Clients can subscribe to a URI with `resources/subscribe` and unsubscribe
+with `resources/unsubscribe`. A `notifications/resources/updated` frame
+signals that the client can reread the URI. Review completions and finding
+actions update subscribers, and the server also observes delivery changes
+made by hooks.
+
+### Status and recheck
+
+New findings start as `new`. Push delivery or a Stop block moves them to
+`delivered`. An offer leaves the status unchanged. The `ack` and `dismiss`
+actions set `acked` and `dismissed` and suppress hook delivery. `note`
+appends timestamped text without changing the status. `reopen` returns a
+finding to `new` and makes it eligible for delivery again.
+
+`resolve` sets `resolved`. The next review asks the reviewer to confirm the
+fix or report it still open. Confirmation leaves the finding resolved. A
+still-open result returns it to `new`, appends a recheck note and adds an
+entry at the end of `updates`. A missing verdict leaves the recheck pending.
+Use `review_now` to request the check outside the automatic schedule.
 
 ## Configuration
 
@@ -141,9 +180,10 @@ capture_diff = true
   counts calls including edits. The interval runs only within `idle_seconds`
   of activity. Zero disables the interval or tool-count trigger. A zero
   `reviews_per_hour` budget disables all reviews.
-- `push` injects undelivered findings at or above `min_severity` in prompt
-  and post-tool hooks. Stop can block once per open finding at or above
-  `block_severity` in push mode. `offer` announces new findings once and
+- `push` injects one `[seguimi]` line per undelivered finding at or above
+  `min_severity` in prompt and post-tool hooks. The line includes severity,
+  title and the finding URI. Stop can block once per open finding at or above
+  `block_severity` in push mode and includes the finding detail. `offer` announces new findings once and
   points to `updates`. `quiet` leaves all delivery to `updates`. Severities
   are `low`, `medium`, `high`, and `critical`.
 - Environment overrides use `SEGUIMI_AUTO_FOLLOW`, `SEGUIMI_HOOKS_ENABLED`,

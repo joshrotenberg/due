@@ -35,7 +35,10 @@ impl Fixture {
             let fixture = include_str!("../../due-core/tests/fixtures/session-agent.sh").replace(
                 r#"*) finish completed "turn $count" ;;"#,
                 r#"*)
-      if [ ! -f "$DUE_SESSION_FIXTURE_DIR/hold-turn" ]; then
+      if [ -f "$DUE_SESSION_FIXTURE_DIR/review-reply" ]; then
+        IFS= read -r reply < "$DUE_SESSION_FIXTURE_DIR/review-reply"
+        finish completed "$reply"
+      elif [ ! -f "$DUE_SESSION_FIXTURE_DIR/hold-turn" ]; then
         finish completed '[{\"severity\":\"high\",\"title\":\"Finding '"$count"'\",\"detail\":\"Reviewer detail\",\"evidence\":\"fixture.rs:1\",\"fingerprint\":\"fixture-'"$count"'\"}]'
       fi
       ;;"#,
@@ -368,7 +371,11 @@ fn hook_push_offer_quiet_and_blocks_a_finding_once() {
         "UserPromptSubmit"
     );
     assert!(added_context(&first).starts_with("[seguimi] high: Marker 01"));
-    assert_eq!(fixture.state(ID)["findings"][0]["delivered"], true);
+    assert_eq!(
+        added_context(&first),
+        format!("[seguimi] high: Marker 01 (seguimi://findings/{ID}-1)")
+    );
+    assert_eq!(fixture.state(ID)["findings"][0]["status"], "delivered");
     let second = fixture.hook("claude", "PostToolUse").unwrap();
     assert_eq!(second["hookSpecificOutput"]["hookEventName"], "PostToolUse");
     assert!(added_context(&second).contains("Marker 02"));
@@ -381,6 +388,11 @@ fn hook_push_offer_quiet_and_blocks_a_finding_once() {
         reasons.push(stop["reason"].as_str().unwrap().to_owned());
     }
     assert_ne!(reasons[0], reasons[1]);
+    assert!(
+        reasons
+            .iter()
+            .all(|reason| reason.contains("\ndetail") && reason.contains("seguimi://findings/"))
+    );
     assert!(fixture.hook("claude", "Stop").is_none());
     assert_eq!(fixture.state(ID)["findings"][0]["blocked"], true);
 
@@ -429,7 +441,7 @@ fn concurrent_hooks_update_the_atomic_log_without_duplicate_or_lost_delivery() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|record| record["delivered"] == true)
+            .all(|record| record["status"] == "delivered")
     );
 }
 
@@ -438,6 +450,7 @@ struct Peer {
     output: Receiver<Value>,
     reader: Option<JoinHandle<()>>,
     next_id: u64,
+    notifications: Vec<Value>,
 }
 
 impl Peer {
@@ -460,6 +473,7 @@ impl Peer {
             output,
             reader: Some(reader),
             next_id: 1,
+            notifications: Vec::new(),
         };
         let result = peer.call(
             "initialize",
@@ -470,6 +484,7 @@ impl Peer {
             }),
         );
         assert_eq!(result["serverInfo"]["name"], "seguimi");
+        assert_eq!(result["capabilities"]["resources"]["subscribe"], true);
         peer.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
         peer
     }
@@ -478,14 +493,58 @@ impl Peer {
         writeln!(self.child.0.stdin.as_mut().unwrap(), "{request}").unwrap();
     }
 
-    fn call(&mut self, method: &str, params: Value) -> Value {
+    fn call_raw(&mut self, method: &str, params: Value) -> Value {
         let id = self.next_id;
         self.next_id += 1;
         self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}));
-        let reply = self.output.recv_timeout(WAIT).expect("MCP reply");
-        assert_eq!(reply["id"], id, "{reply}");
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let reply = self
+                .output
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("MCP reply");
+            if !reply["method"].is_null() {
+                self.notifications.push(reply);
+                continue;
+            }
+            assert_eq!(reply["id"], id, "{reply}");
+            return reply;
+        }
+    }
+
+    fn call(&mut self, method: &str, params: Value) -> Value {
+        let reply = self.call_raw(method, params);
         assert!(reply["error"].is_null(), "{reply}");
         reply["result"].clone()
+    }
+
+    fn resource(&mut self, uri: &str) -> Value {
+        let result = self.call("resources/read", json!({"uri":uri}));
+        let document = &result["contents"][0];
+        assert_eq!(document["uri"], uri);
+        assert_eq!(document["mimeType"], "application/json");
+        serde_json::from_str(document["text"].as_str().unwrap()).unwrap()
+    }
+
+    fn resource_updated(&mut self, uri: &str, timeout: Duration) -> bool {
+        let matches = |frame: &Value| {
+            frame["method"] == "notifications/resources/updated" && frame["params"]["uri"] == uri
+        };
+        if let Some(position) = self.notifications.iter().position(matches) {
+            self.notifications.remove(position);
+            return true;
+        }
+        let deadline = Instant::now() + timeout;
+        while let Ok(reply) = self
+            .output
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        {
+            if matches(&reply) {
+                return true;
+            }
+            self.notifications.push(reply);
+        }
+        false
     }
 
     fn tool_reply(&mut self, name: &str, args: Value) -> Value {
@@ -586,7 +645,14 @@ fn stdio_current_session_registration_and_delayed_auto_follow() {
     assert_eq!(missing["isError"], true);
     assert!(missing.to_string().contains("Pass the session ID"));
     let tools = peer.call("tools/list", json!({}));
-    assert_eq!(tools["tools"].as_array().unwrap().len(), 10);
+    let tools = tools["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 9);
+    assert!(tools.iter().any(|tool| tool["name"] == "finding"));
+    assert!(
+        !tools
+            .iter()
+            .any(|tool| tool["name"] == "ack" || tool["name"] == "dismiss")
+    );
     assert!(fixture.hook("codex", "SessionStart").is_none());
     let id = peer.follow(json!({}));
     assert_eq!(peer.follower(&id)["target"]["id"], ID);
@@ -742,16 +808,19 @@ fn stdio_reviews_follow_up_on_one_worker_and_leave_findings_for_tools() {
     assert_eq!(page["updates"][0]["status"], "new");
     assert_eq!(page["updates"][0]["finding"]["fingerprint"], "fixture-1");
     assert_eq!(
-        peer.tool("ack", json!({"id":id,"fingerprint":"fixture-1"}))["disposition"],
-        "acknowledged"
+        peer.tool("finding", json!({"id":format!("{id}-1"),"action":"ack"}))["status"],
+        "acked"
     );
     assert_eq!(
-        peer.tool("dismiss", json!({"id":id,"fingerprint":"fixture-2"}))["disposition"],
+        peer.tool(
+            "finding",
+            json!({"id":format!("{id}-2"),"action":"dismiss"})
+        )["status"],
         "dismissed"
     );
     let history = peer.tool("updates", json!({"id":id,"after":0}));
     assert_eq!(history["updates"][0]["status"], "seen");
-    assert_eq!(history["updates"][0]["disposition"], "acknowledged");
+    assert_eq!(history["updates"][0]["finding"]["status"], "acked");
     assert_eq!(history["updates"][1]["status"], "new");
     assert_eq!(history["cursor"], 4);
     assert_eq!(peer.tool("updates", json!({"id":id}))["updates"], json!([]));
@@ -830,6 +899,187 @@ fn stdio_eof_interrupts_an_active_review_and_releases_its_worker() {
     thread::sleep(Duration::from_millis(500));
     assert_eq!(requests(&fixture.provider_log("codex"), "turn/start"), 1);
 
+    assert!(peer.close().unwrap().success());
+    fixture.assert_stopped("codex");
+}
+
+#[test]
+fn stdio_resources_status_actions_and_review_recheck() {
+    let fixture = Fixture::new();
+    let transcript = fixture.transcript("claude");
+    let mut peer = Peer::start(&fixture, |_| {});
+    let empty = peer.call("resources/list", json!({}));
+    assert_eq!(empty["resources"], json!([]));
+    let response = peer.call("resources/templates/list", json!({}));
+    let mut patterns: Vec<_> = response["resourceTemplates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|template| template["uriTemplate"].as_str().unwrap())
+        .collect();
+    patterns.sort_unstable();
+    assert_eq!(
+        patterns,
+        [
+            "seguimi://findings/{id}",
+            "seguimi://followers/{follower_id}",
+            "seguimi://followers/{follower_id}/findings",
+        ]
+    );
+
+    let follower = peer.follow(json!({"session": ID, "provider":"claude", "capture_diff":false}));
+    let follower_uri = format!("seguimi://followers/{follower}");
+    let index_uri = format!("{follower_uri}/findings");
+    let finding = format!("{follower}-1");
+    let uri = format!("seguimi://findings/{finding}");
+    assert_eq!(peer.resource(&follower_uri)["state"], "idle");
+    assert_eq!(peer.resource(&index_uri)["findings"], json!([]));
+    assert_eq!(
+        peer.call_raw("resources/subscribe", json!({"uri":uri}))["error"]["code"],
+        -32602
+    );
+    peer.call("resources/subscribe", json!({"uri":index_uri}));
+
+    let write_reply = |reply: Value| {
+        let escaped = serde_json::to_string(&reply.to_string()).unwrap();
+        fs::write(
+            fixture.root().join("codex/review-reply"),
+            format!("{}\n", &escaped[1..escaped.len() - 1]),
+        )
+        .unwrap();
+    };
+    write_reply(json!([{
+        "severity":"high", "title":"Sample finding", "detail":"Actionable explanation",
+        "evidence":[{"path":"example.rs","line":7},{"path":"other.rs"}], "fingerprint":"sample",
+    }]));
+    append(
+        &transcript,
+        &[
+            claude_prompt(&fixture.cwd, "Review the change"),
+            claude_end("one"),
+        ],
+    );
+    assert!(peer.resource_updated(&index_uri, WAIT));
+    let listed = peer.call("resources/list", json!({}));
+    let mut uris: Vec<_> = listed["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|resource| resource["uri"].as_str().unwrap())
+        .collect();
+    uris.sort_unstable();
+    assert_eq!(uris, [follower_uri.as_str(), index_uri.as_str()]);
+    assert_eq!(
+        peer.resource(&index_uri)["findings"],
+        json!([{
+            "id":finding, "severity":"high", "status":"new", "title":"Sample finding", "uri":uri
+        }])
+    );
+    assert_eq!(peer.resource(&follower_uri)["findings"]["total"], 1);
+    let original = peer.resource(&uri);
+    assert_eq!(original["id"], finding);
+    assert_eq!(original["follower"], follower);
+    assert_eq!(original["session"], json!({"provider":"claude", "id":ID}));
+    assert_eq!(original["detail"], "Actionable explanation");
+    assert_eq!(
+        original["evidence"],
+        json!([{"path":"example.rs","line":7},{"path":"other.rs"}])
+    );
+    assert_eq!(
+        original["review"]["id"],
+        peer.follower(&follower)["last_review"]["id"]
+    );
+    assert_eq!(
+        original["review"]["provenance"]["cli"]["version"],
+        "0.149.0"
+    );
+    assert_eq!(original["review"]["completed_at"], original["created_at"]);
+    assert_eq!(original["updated_at"], original["created_at"]);
+    assert_eq!(
+        original["range"],
+        json!({"start_byte":0,"end_byte":fs::metadata(&transcript).unwrap().len()})
+    );
+    assert_eq!(original["notes"], json!([]));
+    assert_eq!(
+        peer.tool("finding", json!({"id":finding,"action":"get"})),
+        original
+    );
+    assert_eq!(peer.tool("updates", json!({"id":follower}))["cursor"], 1);
+    peer.call("resources/subscribe", json!({"uri":uri}));
+
+    let pushed = fixture.hook("claude", "PostToolUse").unwrap();
+    assert_eq!(
+        added_context(&pushed),
+        format!("[seguimi] high: Sample finding ({uri})")
+    );
+    assert!(peer.resource_updated(&uri, WAIT));
+    assert_eq!(peer.resource(&uri)["status"], "delivered");
+
+    for (action, status) in [
+        ("ack", "acked"),
+        ("dismiss", "dismissed"),
+        ("reopen", "new"),
+        ("resolve", "resolved"),
+    ] {
+        let result = peer.tool("finding", json!({"id":finding,"action":action}));
+        assert_eq!(result["status"], status);
+        assert!(peer.resource_updated(&uri, WAIT));
+    }
+    assert_eq!(
+        peer.tool_reply("finding", json!({"id":finding,"action":"note"}))["isError"],
+        true
+    );
+    let noted = peer.tool(
+        "finding",
+        json!({"id":finding,"action":"note","text":"Fix is ready for recheck."}),
+    );
+    assert_eq!(noted["status"], "resolved");
+    assert_eq!(noted["notes"][0]["text"], "Fix is ready for recheck.");
+    assert!(peer.resource_updated(&uri, WAIT));
+    assert_eq!(peer.tool("updates", json!({"id":follower}))["cursor"], 2);
+
+    write_reply(
+        json!({"findings":[], "rechecks":[{"id":finding,"verdict":"still_open","detail":"The error is still ignored."}]}),
+    );
+    peer.tool("review_now", json!({"id":follower}));
+    assert!(peer.resource_updated(&uri, WAIT));
+    let log = fixture.provider_log("codex");
+    let prompt = log
+        .iter()
+        .rev()
+        .find(|frame| frame["method"] == "turn/start")
+        .unwrap()
+        .to_string();
+    assert!(
+        prompt.contains("Resolved findings to recheck")
+            && prompt.contains(&finding)
+            && prompt.contains("Sample finding")
+    );
+    let reopened = peer.resource(&uri);
+    assert_eq!(reopened["status"], "new");
+    assert!(
+        reopened["notes"][1]["text"]
+            .as_str()
+            .unwrap()
+            .contains("The error is still ignored.")
+    );
+    assert_eq!(reopened["review"], original["review"]);
+    let updates = peer.tool("updates", json!({"id":follower}));
+    assert_eq!(updates["cursor"], 3);
+    assert_eq!(updates["updates"][0]["finding"]["id"], finding);
+    assert_eq!(updates["updates"][0]["status"], "new");
+
+    peer.call("resources/unsubscribe", json!({"uri":uri}));
+    let redelivered = fixture.hook("claude", "PostToolUse").unwrap();
+    assert_eq!(added_context(&redelivered), added_context(&pushed));
+    assert!(!peer.resource_updated(&uri, Duration::from_millis(450)));
+    assert_eq!(peer.resource(&uri)["status"], "delivered");
+    peer.call("resources/unsubscribe", json!({"uri":index_uri}));
+    peer.tool("unfollow", json!({"id":follower}));
+    assert_eq!(
+        peer.call("resources/list", json!({}))["resources"],
+        json!([])
+    );
     assert!(peer.close().unwrap().success());
     fixture.assert_stopped("codex");
 }
