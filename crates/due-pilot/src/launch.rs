@@ -226,7 +226,7 @@ impl Driver<'_> {
             .host
             .executable(settings.provider.name())
             .ok_or(Error::NotFound(settings.provider.name()))?;
-        let (args, deny_files) = self.launch_args(settings, id.as_deref())?;
+        let (args, deny_files) = self.launch_args(settings, id.as_deref(), &binary)?;
         let script = format!(
             "exec {} {}\n",
             quote(checked_path(&binary)?),
@@ -359,6 +359,7 @@ impl Driver<'_> {
         &self,
         settings: &Start,
         id: Option<&str>,
+        binary: &std::path::Path,
     ) -> Result<(Vec<String>, Vec<DenyFile>), Error> {
         let access = if settings.edit {
             Access::Edit
@@ -410,6 +411,9 @@ impl Driver<'_> {
                     ["-c", "check_for_update_on_startup=false", "--no-alt-screen"]
                         .map(str::to_owned),
                 );
+                if self.codex_has_shared_server(binary)? {
+                    args.push("--no-daemon".into());
+                }
                 (args, Vec::new())
             }
         };
@@ -422,6 +426,22 @@ impl Driver<'_> {
             args.extend([flag.into(), model.clone()]);
         }
         Ok((args, deny_files))
+    }
+
+    /// Codex can run commands in a shared background server, which keeps the
+    /// environment it was first started with. The filtered environment only
+    /// reaches commands when the TUI runs without that server.
+    fn codex_has_shared_server(&self, binary: &std::path::Path) -> Result<bool, Error> {
+        let help = self
+            .host
+            .run(checked_path(binary)?, &["--help"], Mode::Capture)?;
+        if !help.success {
+            return Err(Error::Failed(format!(
+                "codex --help failed, so Pilot cannot tell whether Codex shares a background server: {}",
+                help.detail()
+            )));
+        }
+        Ok(help.text().contains("--no-daemon"))
     }
 
     fn start_server(&self, env: &BTreeMap<String, String>, token: &str) -> Result<String, Error> {

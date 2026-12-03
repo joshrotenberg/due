@@ -85,7 +85,7 @@ one-shot run.
 | Environment | The filtered environment, for the provider and the tmux server. In addition `TMUX` and `TMUX_PANE` are always removed and cannot be passed through. The Claude model and effort variables are removed for both providers. `--net` does not change the filter: unlike `due run --net`, `SSH_AUTH_SOCK` is kept when it passes the filter and can be passed through. |
 | Claude arguments | As for a run, without `--permission-prompts none`. `--manual` selects permission mode `manual` in place of `dontAsk`, so the provider can ask in the terminal. |
 | Claude `--net` | The outbound wildcard and weaker network isolation only. No socket list and no local binding setting. |
-| Codex arguments | The `--disable` options and `-c` settings of a run, without `--ignore-user-config`, `--ignore-rules` and `--skip-git-repo-check`, which the interactive Codex does not accept. |
+| Codex arguments | `--no-daemon` when the installed Codex has it, because its shared background server runs commands in an unfiltered environment. The `--disable` options and `-c` settings of a run, without `--ignore-user-config`, `--ignore-rules` and `--skip-git-repo-check`, which the interactive Codex does not accept. |
 | Session selection | Claude: `--session-id ID` for a new session, with an ID Pilot generates, or `--resume ID`. Codex: `resume ID` for a resume. |
 | Effort | Claude: `--effort E`. Codex: `-c model_reasoning_effort="E"`. |
 

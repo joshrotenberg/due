@@ -350,7 +350,7 @@ fn say_reports_live_progress_and_quiet_then_wait_collects_the_answer() {
 fn codex_start_warns_and_terminal_commands_reject_json() {
     let cli = Cli::new();
     cli.executable("tmux", TMUX);
-    cli.executable("codex", "#!/bin/sh\nexit 99\n");
+    cli.executable("codex", "#!/bin/sh\n[ \"$1\" = --help ] || exit 99\n");
     let result = document(cli.run(&["start", "codex", "--output", "json"]), 0);
     assert!(
         result["warning"]
