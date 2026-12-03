@@ -15,6 +15,10 @@ use crate::state::{checked_path, millis};
 use crate::tmux::{quote, tmux_arg};
 use crate::{Driver, Error, Holder, Mode, Pilot, Provider, Refusal};
 
+/// How long to wait for Codex to replace its startup composer. A version whose
+/// finished composer looks the same is ready after this long.
+const STARTUP_COMPOSER: Duration = Duration::from_secs(3);
+
 const STATUS_HINT: &str = "#{?client_readonly,READ-ONLY: you cannot type. C-b d leaves,keyboard is yours. C-b d hands it back}";
 
 /// Settings fixed when the TUI starts.
@@ -315,6 +319,7 @@ impl Driver<'_> {
         let pane = self.start_server(&env, &token)?;
         slot.write("pane", &pane)?;
         let began = Instant::now();
+        let mut composer_since = None;
         loop {
             let view = self.capture(slot, &pane)?;
             if self.dead(slot, &pane)? {
@@ -333,7 +338,10 @@ impl Driver<'_> {
                     ),
                 ));
             }
-            if view.at_prompt {
+            let starting = settings.provider == Provider::Codex
+                && codex_is_starting(&view.text)
+                && composer_since.get_or_insert_with(Instant::now).elapsed() < STARTUP_COMPOSER;
+            if view.at_prompt && !starting {
                 return Ok((
                     Pilot {
                         cwd: Some(self.cwd.clone()),
@@ -524,4 +532,15 @@ impl Driver<'_> {
         }
         error
     }
+}
+
+/// Codex draws a composer before it knows whether to show a dialog or a resumed
+/// session. Its footer has only the shortcut hint. The finished one also names
+/// the model and folder.
+fn codex_is_starting(screen: &str) -> bool {
+    let mut lines = screen.lines().rev().filter(|line| !line.trim().is_empty());
+    lines
+        .next()
+        .is_some_and(|line| line.trim() == "? for shortcuts")
+        && lines.next().is_some_and(|line| line.starts_with('›'))
 }

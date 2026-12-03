@@ -36,6 +36,11 @@ requires tmux 3.7 or newer and is not in the default build.
 | `stop` | Stop the provider and its tmux server. The session file stays available for resume. |
 | `list` | List pilots in all working directories. |
 
+`start` returns when the pane is at its prompt. Codex first draws a composer
+whose footer is only `? for shortcuts`, then replaces it with a dialog, a
+resumed session or the finished composer. `start` waits up to 3 seconds for
+that.
+
 `start`, `say`, `wait`, `list` and `stop` accept `--output text|json`. JSON
 results carry `outcome`: `ok`, `refused` or `failed`, and for refusals a
 `reason`.

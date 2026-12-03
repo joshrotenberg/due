@@ -571,6 +571,27 @@ fn codex_runs_without_its_shared_server_when_it_has_one() {
 }
 
 #[test]
+fn codex_is_ready_only_after_its_startup_composer() {
+    const STARTING: &str = "  Resuming session…\n› Ask Codex to do anything\n  ? for shortcuts";
+    const READY: &str =
+        "› Ask Codex to do anything\n  GPT-6-Sol medium · ~/work\n  ← for agents · ? for shortcuts";
+    let captures = |next| {
+        let setup = Setup::new();
+        setup.host.screen.set(STARTING);
+        setup.host.next_screen.set(next);
+        setup.driver().start(&Start::new(Provider::Codex)).unwrap();
+        let calls = setup.host.calls.borrow();
+        calls
+            .iter()
+            .filter(|call| call.get(2).is_some_and(|name| name == "capture-pane"))
+            .count()
+    };
+    assert_eq!(captures(Some(READY)), 2);
+    // Another version may keep this footer, so it is accepted after a while.
+    assert!(captures(None) > 10);
+}
+
+#[test]
 fn a_new_codex_file_is_discovered_only_after_the_first_prompt() {
     let setup = Setup::new();
     let driver = setup.driver();
