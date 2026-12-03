@@ -57,6 +57,8 @@ pub enum Error {
         session_id: Option<String>,
         holder: Option<Holder>,
         matches: Option<Vec<String>>,
+        /// The dialog on screen, for [`Refusal::NotAtPrompt`].
+        dialog: Option<Box<due_session::Dialog>>,
     },
     Failed(String),
     Io(io::Error),
@@ -77,6 +79,7 @@ impl Error {
             session_id,
             holder: None,
             matches: None,
+            dialog: None,
         }
     }
 

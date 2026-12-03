@@ -363,6 +363,7 @@ fn render_error(error: &Error, json: bool) {
         session_id,
         holder,
         matches,
+        dialog,
         ..
     } = error
     {
@@ -379,6 +380,9 @@ fn render_error(error: &Error, json: bool) {
                     "count": matches.len(),
                     "session_ids": matches.iter().take(5).collect::<Vec<_>>()
                 });
+            }
+            if let Some(dialog) = dialog {
+                result["dialog"] = json!({ "kind": dialog.kind.name(), "options": dialog.options });
             }
             println!("{result}");
         } else {

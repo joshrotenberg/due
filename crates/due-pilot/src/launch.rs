@@ -159,6 +159,7 @@ impl Driver<'_> {
                     session_id: None,
                     holder: None,
                     matches: Some(error.matches),
+                    dialog: None,
                 })
             })
             .transpose()?;
@@ -216,6 +217,7 @@ impl Driver<'_> {
                     session_id: Some(file.id.clone()),
                     holder: Some(holder),
                     matches: None,
+                    dialog: None,
                 });
             }
         }
@@ -482,9 +484,24 @@ impl Driver<'_> {
     }
 
     pub(crate) fn not_at_prompt(&self, view: &crate::Screen) -> Error {
-        self.slot.refused(
+        let found = due_session::dialog(&view.text);
+        let shows = match &found {
+            Some(found) if found.kind != due_session::DialogKind::Unknown => {
+                format!("The TUI shows a {} dialog.", found.kind.name())
+            }
+            Some(_) => "The TUI shows a dialog that Pilot does not recognize.".into(),
+            None => "The TUI is not at its prompt.".into(),
+        };
+        let mut error = self.slot.refused(
             Refusal::NotAtPrompt,
-            format!("The TUI is not at its prompt. Use due pilot take or due pilot key to answer it.\n{}", view.text),
-        )
+            format!(
+                "{shows} Use due pilot take or due pilot key to answer it.\n{}",
+                view.text
+            ),
+        );
+        if let Error::Refused { dialog, .. } = &mut error {
+            *dialog = found.map(Box::new);
+        }
+        error
     }
 }

@@ -86,7 +86,7 @@ tall to show in full is refused. If the draft differs, inspect it and clear it w
 | `taken` | Wait for the writable client to detach. |
 | `exited` | Inspect the final screen, stop the pilot, and resume the saved session. |
 | `turn-open` | Wait for the current turn. For an unidentified Codex rollout, use the explicit resume command in the refusal. |
-| `not-at-prompt` | Inspect the screen for a dialog or an unconfirmed paste. For a remembered Due draft, repeat the same prompt or clear it. A tab or newline requires bracketed paste. |
+| `not-at-prompt` | Inspect the screen for a dialog or an unconfirmed paste. With `--output json`, `dialog` names the dialog and lists its options. For a remembered Due draft, repeat the same prompt or clear it. A tab or newline requires bracketed paste. |
 
 If paste times out, a draft may be in the composer. If sending Enter times
 out, it may already have reached the TUI. Run `due pilot wait` to check

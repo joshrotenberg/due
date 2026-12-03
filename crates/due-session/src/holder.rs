@@ -352,13 +352,13 @@ pub struct Pilot {
     pub at_prompt: bool,
 }
 
-const MARKS: [char; 2] = ['❯', '›'];
+pub(crate) const MARKS: [char; 2] = ['❯', '›'];
 
-fn is_space(c: char) -> bool {
+pub(crate) fn is_space(c: char) -> bool {
     c.is_whitespace() || c == '\u{a0}'
 }
 
-fn screen_lines(screen: &str) -> Vec<&str> {
+pub(crate) fn screen_lines(screen: &str) -> Vec<&str> {
     screen
         .lines()
         .filter(|line| !line.trim().is_empty())
@@ -374,7 +374,7 @@ fn composer<'a>(lines: &[&'a str]) -> Option<&'a str> {
         .map(|after| after.trim_start_matches(is_space))
 }
 
-fn dialog_footer(lines: &[&str]) -> bool {
+pub(crate) fn dialog_footer(lines: &[&str]) -> bool {
     lines.iter().any(|line| {
         let line = line.to_lowercase();
         [

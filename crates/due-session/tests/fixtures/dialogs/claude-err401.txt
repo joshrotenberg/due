@@ -1,0 +1,11 @@
+ ▐▛███▛█   Claude Code v2.1.335
+▝▜██████▀  Opus 5.5 · API Usage Billing
+ ▝▝   ▝▝   /work
+⚠ Using ANTHROPIC_API_KEY instead of your Anthropic profile
+  · to use the profile: unset ANTHROPIC_API_KEY, or turn off "Use custom API key" in /config
+❯ CASE:err401
+✻ 401 invalid x-api-key · retrying in 3s · attempt 5/10
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏸ manual mode on · esc to interrupt

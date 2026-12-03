@@ -1,0 +1,12 @@
+  >_ OpenAI Codex (v0.173.0)
+     /work
+› CASE:ask
+? Which color should I use?
+  • Red
+  • Blue
+• Done.
+  Worked for <1s • 6:47 PM
+› Ask Codex to do anything
+  GPT-6-Sol default fast · /work
+  /work · CASE:ask
+  ← for agents · ? for shortcuts

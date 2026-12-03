@@ -63,7 +63,12 @@ results carry `outcome`: `ok`, `refused` or `failed`, and for refusals a
 | `taken` | A writable client is attached. |
 | `exited` | The provider in the pane has exited. |
 | `turn-open` | A turn is open. |
-| `not-at-prompt` | A dialog is showing, or a pasted draft could not be confirmed. |
+| `not-at-prompt` | A dialog is showing, or a pasted draft could not be confirmed. When a dialog is showing, the result has a `dialog` object. |
+
+`dialog` has `kind` and `options`, the labels on screen in order. The kind is
+`trust`, `login`, `setup`, `update`, `model`, `permission`, `question`,
+`plan`, `menu`, or `unknown` for a dialog that matches no known phrase. The
+kind is a hint from the screen text. The message includes the screen.
 
 A prompt is pasted with bracketed paste and submitted with one Enter. Before
 pressing Enter, Pilot MUST confirm on screen that the composer shows the
