@@ -21,6 +21,7 @@
 
 #![warn(missing_docs)]
 
+mod dialog;
 mod events;
 mod files;
 mod follow;
@@ -34,6 +35,7 @@ mod status;
 mod turn;
 mod wait;
 
+pub use dialog::{Dialog, DialogKind, dialog};
 pub use events::record_timestamp_ns;
 pub use events::{Counts, Event};
 pub use files::{NoSession, Roots, SessionFile, all, codex, find, find_active, find_new_codex_tui};

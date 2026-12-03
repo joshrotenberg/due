@@ -258,6 +258,24 @@ fn refusals_are_actionable_and_do_not_send_input() {
             .unwrap(),
         "not-at-prompt",
     );
+    let result = document(
+        cli.command(&["say", "hello", "--output", "json"])
+            .env(
+                "FAKE_SCREEN",
+                "Trust this folder?\n› 1. Trust and continue\n  2. Back\nenter continue",
+            )
+            .output()
+            .unwrap(),
+        3,
+    );
+    assert_eq!(result["dialog"]["kind"], "trust");
+    assert_eq!(result["dialog"]["options"][1], "Back");
+    assert!(
+        result["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("The TUI shows a trust dialog.")
+    );
     refusal(
         cli.command(&["--output", "json", "say", "hello"])
             .env("FAKE_CLIENTS", "0 0 tty")

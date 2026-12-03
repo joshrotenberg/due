@@ -83,7 +83,7 @@ A refusal exits 3. With `--output json`, the result commands report
 | `taken` | Have the person detach with `C-b d`. |
 | `busy` | Retry after the other Due command finishes updating state. |
 | `unsupported-tmux` | Install tmux 3.7 or newer. |
-| `not-at-prompt` | Inspect `due pilot screen`. A dialog, an unconfirmed paste, or an earlier Due draft can hold Enter. Answer the dialog or resolve the draft before retrying. A prompt with a tab or newline requires bracketed paste. |
+| `not-at-prompt` | Inspect `due pilot screen`. With `--output json`, `dialog.kind` and `dialog.options` name the dialog and its choices. Do not accept an `update` dialog: it updates the CLI and ends the session. A dialog, an unconfirmed paste, or an earlier Due draft can hold Enter. Answer the dialog or resolve the draft before retrying. A prompt with a tab or newline requires bracketed paste. |
 | `turn-open` | Wait for the turn. Use `due pilot wait` for the last prompt sent by `say` or `due session wait ID` for another turn. If the turn has been cut off and stays open, stop and resume the session. |
 | `exited` | Inspect the last screen, stop the pilot, then start it again. Resume the saved ID if available. |
 | `open-elsewhere` | Close the other holder before resuming. If the pilot was started by the original script or another tool, use that tool to drive or stop it. Due can list and inspect it. |
