@@ -23,6 +23,7 @@ struct Fake {
     missing: Cell<bool>,
     token: RefCell<String>,
     version: Cell<&'static str>,
+    codex_help: Cell<Option<&'static str>>,
     bracket: Cell<bool>,
     pane_mode: Cell<&'static str>,
     timeout_after: Cell<&'static str>,
@@ -48,6 +49,7 @@ impl Default for Fake {
             dead_status: Cell::new("1"),
             missing: Cell::new(false),
             version: Cell::new("tmux 3.8"),
+            codex_help: Cell::new(Some("--no-daemon")),
             token: RefCell::new("fake-token".into()),
             bracket: Cell::new(true),
             pane_mode: Cell::new("0"),
@@ -75,6 +77,13 @@ impl Host for Fake {
     fn run(&self, program: &str, args: &[&str], mode: Mode<'_>) -> io::Result<Output> {
         if program == "git" {
             return Ok(Output::default());
+        }
+        if args == ["--help"] {
+            return Ok(Output {
+                success: self.codex_help.get().is_some(),
+                stdout: self.codex_help.get().unwrap_or_default().into(),
+                ..Output::default()
+            });
         }
         assert_eq!(program, "tmux");
         if self.missing.get() {
@@ -543,6 +552,25 @@ fn start_creates_compatible_state_and_uses_the_claude_tui_policy() {
 }
 
 #[test]
+fn codex_runs_without_its_shared_server_when_it_has_one() {
+    let launch = |help| {
+        let setup = Setup::new();
+        setup.host.codex_help.set(help);
+        let driver = setup.driver();
+        driver
+            .start(&Start::new(Provider::Codex))
+            .map(|_| fs::read_to_string(driver.slot.dir.join("launch.sh")).unwrap())
+    };
+    assert!(launch(Some("--no-daemon")).unwrap().contains("--no-daemon"));
+    assert!(
+        !launch(Some("--no-alt-screen"))
+            .unwrap()
+            .contains("--no-daemon")
+    );
+    assert!(matches!(launch(None), Err(Error::Failed(_))));
+}
+
+#[test]
 fn a_new_codex_file_is_discovered_only_after_the_first_prompt() {
     let setup = Setup::new();
     let driver = setup.driver();
@@ -556,6 +584,7 @@ fn a_new_codex_file_is_discovered_only_after_the_first_prompt() {
         r#"default_permissions="pilot-net""#,
         "check_for_update_on_startup=false",
         "--no-alt-screen",
+        "'--no-daemon'",
     ] {
         assert!(launch.contains(argument));
     }

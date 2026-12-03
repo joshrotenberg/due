@@ -137,6 +137,13 @@ impl Host for Tmux {
         if program == "git" {
             return Ok(Output::default());
         }
+        if args == ["--help"] {
+            return Ok(Output {
+                success: true,
+                stdout: b"--no-daemon".to_vec(),
+                ..Output::default()
+            });
+        }
         assert_eq!(program, "tmux");
         if args != ["-V"] {
             assert_eq!(args[0], "-L");
