@@ -43,6 +43,9 @@ if [ "${1:-}" = --version ]; then
     printf 'codex-cli 0.172.0\n'
     exit 0
 fi
+case " $* " in
+    *" mcp list --json "*) printf '[]\n'; exit 0 ;;
+esac
 echo "$$" > "$DUE_TEST_DIR/starting" &&
     ln "$DUE_TEST_DIR/starting" "$DUE_TEST_DIR/pid" &&
     exec sleep 600

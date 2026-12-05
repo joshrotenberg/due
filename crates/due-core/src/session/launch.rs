@@ -137,7 +137,8 @@ fn list_codex_mcp(
     vars: &BTreeMap<String, String>,
     args: &[String],
 ) -> Result<Vec<u8>, String> {
-    let mut child = Command::new(binary)
+    let mut command = Command::new(binary);
+    command
         .args(args)
         .args(["mcp", "list", "--json"])
         .current_dir(cwd)
@@ -145,7 +146,26 @@ fn list_codex_mcp(
         .envs(vars)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    // Like the app server Due starts next, the listing must not outlive Due.
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        let parent = std::process::id();
+        // SAFETY: prctl, getppid and _exit are async-signal-safe.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if libc::getppid() as u32 != parent {
+                    libc::_exit(1);
+                }
+                Ok(())
+            });
+        }
+    }
+    let mut child = command
         .spawn()
         .map_err(|error| format!("{} failed to start: {error}", binary.display()))?;
     let read = |pipe: Option<Box<dyn Read + Send>>, limit: u64| {
