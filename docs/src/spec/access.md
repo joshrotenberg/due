@@ -451,6 +451,7 @@ Under `read` or `edit`, `due run` adds these arguments after its own options.
 | Arguments | Notes |
 | --- | --- |
 | `--disable plugins --disable apps --disable hooks --disable multi_agent` | |
+| `-c features.multi_agent_v2=false` | Codex 0.173 offers its collaboration tool when user config turns this feature on, even with `multi_agent` off. |
 | `-c approval_policy="never"` | |
 | `-c sandbox_mode="read-only"` | `read` without `net`. |
 | `-c sandbox_mode="workspace-write"` | `edit`. |
@@ -464,6 +465,18 @@ Under `read` or `edit`, `due run` adds these arguments after its own options.
 
 A native `--skip-git-repo-check` is dropped from the native arguments because
 Due already supplies it.
+
+A resident Codex worker gets the same arguments except the last row: the app
+server accepts no flag to ignore user configuration. It would start every MCP
+server in the user's `config.toml` and in a trusted project's
+`.codex/config.toml`. Before starting it, Due runs
+`codex <the arguments above> mcp list --json` with the worker's environment and
+directory, and adds `-c mcp_servers.NAME.enabled=false` for each server listed
+as enabled. Due never names a server Codex did not list, because Codex refuses
+a configuration that turns off an unknown server. The launch is refused if the
+listing fails, takes longer than 15 seconds, does not parse, or names a server
+with characters other than ASCII letters, digits, `_` and `-`. The count is
+reported as `mcp_servers_disabled` in `native_policy`.
 
 Codex still loads `AGENTS.md` from its home
 directory and can list standalone user skills.

@@ -1872,6 +1872,11 @@ async fn spawn_reports_access_policy_and_filters_the_resident_environment() {
         for provider in ["claude", "codex"] {
             fs::write(root.join(provider).join("capture-names"), "").unwrap();
         }
+        fs::write(
+            root.join("codex/mcp-servers"),
+            r#"[{"name":"user-server","enabled":true},{"name":"off","enabled":false}]"#,
+        )
+        .unwrap();
         let reported = if access == "inherit" {
             json!({})
         } else {
@@ -1993,11 +1998,29 @@ async fn spawn_reports_access_policy_and_filters_the_resident_environment() {
                         argv.windows(2)
                             .any(|pair| pair == ["-c", r#"approval_policy="never""#])
                     );
+                    assert!(
+                        argv.windows(2)
+                            .any(|pair| pair == ["-c", "mcp_servers.user-server.enabled=false"])
+                    );
+                    assert!(!argv.iter().any(|arg| arg.starts_with("mcp_servers.off.")));
+                    let probe = fs::read(fixture.join("mcp-argv")).unwrap();
+                    let probe: Vec<_> = probe
+                        .split(|byte| *byte == 0)
+                        .filter(|arg| !arg.is_empty())
+                        .map(|arg| std::str::from_utf8(arg).unwrap())
+                        .collect();
+                    assert_eq!(probe[probe.len() - 3..], ["mcp", "list", "--json"]);
+                    assert!(
+                        probe
+                            .windows(2)
+                            .any(|pair| pair == ["--disable", "plugins"])
+                    );
                     assert_eq!(
                         started["native_policy"],
-                        json!({"sandbox_mode":mode,"approval_policy":"never"})
+                        json!({"sandbox_mode":mode,"approval_policy":"never","mcp_servers_disabled":1})
                     );
                 } else {
+                    assert!(!fixture.join("mcp-argv").exists());
                     assert!(!argv.contains(&"-c"));
                     assert!(request["params"].get("sandbox").is_none());
                     assert!(request["params"].get("approvalPolicy").is_none());

@@ -256,6 +256,8 @@ pub enum NativePolicy {
         sandbox_mode: &'static str,
         /// Native approval policy.
         approval_policy: &'static str,
+        /// User and project MCP servers Due turned off for this launch.
+        mcp_servers_disabled: usize,
     },
 }
 

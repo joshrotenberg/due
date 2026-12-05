@@ -5,6 +5,21 @@
 # duplex parser/permission tests. IDs, counters and answer text are synthetic.
 set -eu
 
+# Due lists Codex MCP servers before starting a resident app server with access.
+previous=
+for arg in "$@"; do
+  if [ "$previous" = mcp ] && [ "$arg" = list ]; then
+    printf '%s\0' "$@" > "$DUE_SESSION_FIXTURE_DIR/mcp-argv"
+    if [ -f "$DUE_SESSION_FIXTURE_DIR/mcp-servers" ]; then
+      cat "$DUE_SESSION_FIXTURE_DIR/mcp-servers"
+    else
+      printf '[]\n'
+    fi
+    exit 0
+  fi
+  previous=$arg
+done
+
 printf '%s\0' "$@" > "$DUE_SESSION_FIXTURE_DIR/argv"
 pwd -P > "$DUE_SESSION_FIXTURE_DIR/native-cwd"
 
