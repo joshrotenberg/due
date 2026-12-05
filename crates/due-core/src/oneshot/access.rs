@@ -760,6 +760,11 @@ fn codex_policy(mode: Access, net: bool, sandbox: Vec<String>) -> impl Iterator<
         "hooks",
         "--disable",
         "multi_agent",
+        // Codex 0.173 offers its collaboration tool when user config turns on
+        // multi_agent_v2, even with multi_agent off. A config override, unlike
+        // --disable, is accepted by a Codex that does not know the feature.
+        "-c",
+        "features.multi_agent_v2=false",
         "-c",
     ]
     .into_iter()
