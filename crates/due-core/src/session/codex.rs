@@ -529,6 +529,7 @@ fn check_thread_policy(
     let result = if let Some(NativePolicy::Codex {
         sandbox_mode,
         approval_policy,
+        ..
     }) = &launch.report.native_policy
     {
         // Fail closed: the app server cannot ignore user config, so a

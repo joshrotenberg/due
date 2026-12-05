@@ -209,6 +209,7 @@ impl Engine {
                     options.provider,
                     options.access,
                     &options.cwd,
+                    options.binary.as_deref(),
                     options.managed_settings.as_deref(),
                     depth.child(),
                 )
