@@ -123,7 +123,7 @@ Inspecting a run never consumes it. A snapshot has:
 | `access` | `read`, `edit` or `inherit`. |
 | `env` | The [environment report](access.md#environment-report) for the launch. |
 | `deny_files` | The Claude settings files considered. See [deny rules](access.md#claude-deny-rules). |
-| `native_policy` | Present with access: what Due requested. Claude: `{permission_mode, sandbox_enabled}`. Codex: `{sandbox_mode, approval_policy}`. |
+| `native_policy` | Present with access: what Due requested. Claude: `{permission_mode, sandbox_enabled}`. Codex: `{sandbox_mode, approval_policy, mcp_servers_disabled}`, where `mcp_servers_disabled` counts the user and project MCP servers Due turned off ([resident Codex](access.md#codex-arguments)). |
 | `reported_policy` | Codex only, once known: `{sandbox, approval_policy}` as the provider reported them, redacted. An empty object means it reported none. |
 | `state` | The run state. |
 | `saved_session` | Null, or `{native_id, worker}` once a native ID is known and the session is not ephemeral. |

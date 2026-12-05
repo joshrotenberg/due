@@ -187,11 +187,14 @@ records each denial.
 With `inherit`, Claude uses native settings for memory, background tasks, MCP
 servers and plugins.
 
-The Codex app server cannot ignore user configuration or exec rules. Resident
-Codex loads both, and configured MCP servers, hooks and notify commands can
-run. A matching allow rule can run a command outside the sandbox. For `read`
-and `edit`, Due sends the sandbox and approval policy as thread parameters and
-fails the run before starting a turn if Codex reports a broader policy.
+The Codex app server cannot ignore user configuration or exec rules. With
+`inherit`, resident Codex loads both, and configured MCP servers, plugins,
+hooks and notify commands can run. For `read` and `edit`, Due turns off
+plugins, apps and hooks, and turns off each MCP server that Codex lists for
+the worker's directory. Notify commands and exec rules still apply, and a
+matching allow rule can run a command outside the sandbox. Due sends the
+sandbox and approval policy as thread parameters and fails the run before
+starting a turn if Codex reports a broader policy.
 
 ## Named worker profiles
 
