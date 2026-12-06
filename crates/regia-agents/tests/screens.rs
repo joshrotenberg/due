@@ -138,3 +138,20 @@ fn a_trust_dialog_with_unnumbered_choices_is_a_dialog() {
     assert_eq!(dialog.choices[0].keys.names(), ["Enter"]);
     assert_eq!(dialog.choices[1].keys.names(), ["Down", "Enter"]);
 }
+
+#[test]
+fn codex_is_starting_until_its_footer_names_the_model() {
+    use regia::agent::Agent;
+    let screen = |text: &str| Screen {
+        lines: text.lines().map(str::to_owned).collect(),
+        cursor: (0, 0),
+        size: (100, 30),
+    };
+    let codex = regia_agents::Codex::new();
+    let starting = screen(include_str!("fixtures/screens/codex-starting.ansi"));
+    assert_eq!(codex.classify(&starting), Status::Starting);
+    let ready = screen(include_str!("fixtures/screens/codex-ready.ansi"));
+    assert_eq!(codex.classify(&ready), Status::Ready);
+    // The same screens read by the shared View alone.
+    assert_eq!(View::new(&starting).status(), Status::Ready);
+}

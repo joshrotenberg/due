@@ -12,7 +12,9 @@
 //! - [`transcript`] follows a transcript file as a turn's events.
 
 mod claude;
+mod codex;
 pub mod screen;
 pub mod transcript;
 
 pub use claude::Claude;
+pub use codex::Codex;
