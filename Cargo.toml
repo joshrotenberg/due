@@ -8,6 +8,7 @@ members = [
     "crates/due-recall",
     "crates/due-session",
     "crates/due-skills",
+    "crates/regia",
     "examples/core-compare",
 ]
 default-members = ["crates/due-cli"]
