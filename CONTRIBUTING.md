@@ -18,6 +18,7 @@ select features and optional dependencies for their own targets.
 | `crates/due-core` | Provider execution, resident session lifecycle, and result contracts. |
 | `crates/due-mcp` | The MCP adapter over the resident core. |
 | `crates/due-plugin` | Managed plugin setup and native host registration. |
+| `crates/regia` | Starting and driving TUI agent sessions through tmux. Depends on no `due-*` crate. |
 | `plugin/due` | Source plugin assets for the repository marketplace and managed installer. |
 | `docs`, `examples`, `scripts` | Reference material, runnable consumers, and repository tooling. |
 
