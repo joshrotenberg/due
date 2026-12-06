@@ -13,8 +13,8 @@ repository.workspace = true
 [dependencies]
 futures-util = { workspace = true, features = ["alloc"] }
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "process", "rt", "sync"] }
+tokio = { workspace = true, features = ["io-util", "process", "rt", "sync", "time"] }
 
 [dev-dependencies]
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util", "time"] }

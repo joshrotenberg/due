@@ -4,7 +4,12 @@
 //!
 //! - [`transport`]: one tmux control-mode client per server. Commands get
 //!   framed replies, and tmux pushes notifications such as pane output.
+//! - [`server`]: a private tmux server regia owns, opened again by name
+//!   from any process.
 //!
-//! Server, pane, agent, session and fleet layers build on the transport.
+//! Pane, agent, session and fleet layers build on these.
 
+pub mod server;
 pub mod transport;
+
+pub use server::{Server, ServerError};
