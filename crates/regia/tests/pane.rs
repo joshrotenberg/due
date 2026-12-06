@@ -158,10 +158,12 @@ async fn output_streams_and_exit_status_is_reported() {
     let Some(run) = Running::start().await else {
         return;
     };
+    // The second read keeps the program alive while its output is read,
+    // so the stream is not racing the program's exit.
     let pane = within(
         run.server.spawn(
             Spawn::new("job", "/bin/sh")
-                .args(["-c", "read line; echo got-$line; exit 3"])
+                .args(["-c", "read line; echo got-$line; read rest; exit 3"])
                 .env("PATH", path()),
         ),
     )
@@ -172,15 +174,25 @@ async fn output_streams_and_exit_status_is_reported() {
     within(pane.send(&Keys::from(["Enter"]))).await.unwrap();
 
     let mut seen = Vec::new();
-    within(async {
+    let found = tokio::time::timeout(Duration::from_secs(15), async {
         while let Some(data) = output.next().await {
             seen.extend(data);
             if String::from_utf8_lossy(&seen).contains("got-abc") {
-                break;
+                return true;
             }
         }
+        false
     })
     .await;
+    if found != Ok(true) {
+        let screen = pane.capture(Capture::visible()).await;
+        let state = pane.state().await;
+        panic!(
+            "no got-abc in the output stream ({found:?}): output {:?}, screen {screen:?}, state {state:?}",
+            String::from_utf8_lossy(&seen)
+        );
+    }
+    within(pane.send(&Keys::from(["Enter"]))).await.unwrap();
     assert_eq!(within(pane.exited()).await.unwrap(), Some(3));
     assert!(!within(pane.state()).await.unwrap().alive);
 }
