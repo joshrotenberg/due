@@ -239,7 +239,7 @@ impl Server {
                     _ => {}
                 }
             }
-            for name in [TOKEN_FILE, LOCK_FILE] {
+            for name in [TOKEN_FILE, LOCK_FILE, crate::fleet::START_LOCK] {
                 remove_if_present(&dir.join(name))?;
             }
             // Leave the directory if someone else put files in it.
@@ -527,12 +527,18 @@ fn server_env(vars: impl Iterator<Item = (String, String)>) -> BTreeMap<String, 
 /// another regia process, a child process that another thread is starting
 /// can hold the lock briefly: it shares the descriptor until its exec.
 async fn lock(dir: &Path, name: &str) -> Result<File, ServerError> {
+    lock_file(dir, LOCK_FILE, name).await
+}
+
+/// Take the lock on `file` in the state directory, waiting up to
+/// [`LOCK_WAIT`].
+pub(crate) async fn lock_file(dir: &Path, file: &str, name: &str) -> Result<File, ServerError> {
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .mode(0o600)
-        .open(dir.join(LOCK_FILE))?;
+        .open(dir.join(file))?;
     let began = Instant::now();
     loop {
         match file.try_lock() {

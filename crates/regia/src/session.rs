@@ -35,10 +35,12 @@ use crate::server::SERVER_ENV;
 use crate::turn::{Cancel, Turn, TurnError, TurnRef, WeakTurn};
 
 pub(crate) const LEASE_DIR: &str = "leases";
-const AGENT_OPTION: &str = "@regia-agent";
-const CWD_OPTION: &str = "@regia-cwd";
-const SESSION_ID_OPTION: &str = "@regia-session-id";
+pub(crate) const AGENT_OPTION: &str = "@regia-agent";
+pub(crate) const CWD_OPTION: &str = "@regia-cwd";
+pub(crate) const SESSION_ID_OPTION: &str = "@regia-session-id";
 const HOLDER_OPTION: &str = "@regia-holder";
+/// Labels as `name=value` pairs joined by commas, each part escaped.
+pub(crate) const LABELS_OPTION: &str = "@regia-labels";
 /// The last submitted turn, as a [`TurnRef`].
 const TURN_OPTION: &str = "@regia-turn";
 /// The prompt of a paste that no turn has accepted yet.
@@ -140,6 +142,10 @@ pub enum SessionError {
     OtherSession { expected: String, found: String },
     #[error(transparent)]
     Turn(#[from] TurnError),
+    #[error("the fleet already has its limit of {max} sessions")]
+    Limit { max: usize },
+    #[error(transparent)]
+    Server(#[from] crate::ServerError),
     #[error("the server has no state directory to keep leases in")]
     NoStateDir,
     #[error(transparent)]
@@ -225,6 +231,8 @@ impl Server {
             pass: SERVER_ENV.iter().map(|s| (*s).to_owned()).collect(),
             size: None,
             timing: Timing::default(),
+            labels: BTreeMap::new(),
+            fleet: None,
         }
     }
 }
@@ -240,9 +248,23 @@ pub struct Starter<A: Agent> {
     pass: Vec<String>,
     size: Option<(u16, u16)>,
     timing: Timing,
+    labels: BTreeMap<String, String>,
+    fleet: Option<Arc<crate::fleet::Shared>>,
 }
 
 impl<A: Agent> Starter<A> {
+    /// Attach a label, such as `role=review`. Labels are stored with the
+    /// session and used to select sessions in a fleet.
+    pub fn label(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.labels.insert(name.into(), value.into());
+        self
+    }
+
+    pub(crate) fn in_fleet(mut self, fleet: Arc<crate::fleet::Shared>) -> Self {
+        self.fleet = Some(fleet);
+        self
+    }
+
     /// The directory to start in. The default is the current directory.
     pub fn cwd(mut self, dir: impl Into<PathBuf>) -> Self {
         self.cwd = Some(dir.into());
@@ -319,6 +341,10 @@ impl<A: Agent> Starter<A> {
         if let Some((columns, rows)) = self.size {
             spawn = spawn.size(columns, rows);
         }
+        let reservation = match &self.fleet {
+            Some(fleet) => Some(crate::fleet::reserve(fleet).await?),
+            None => None,
+        };
         let pane = self
             .server
             .spawn(spawn)
@@ -327,10 +353,11 @@ impl<A: Agent> Starter<A> {
                 PaneError::NameTaken(name) => SessionError::NameTaken(name),
                 other => other.into(),
             })?;
+        drop(reservation);
 
         let agent = Arc::new(self.agent);
-        let session = Session::assemble(agent, pane, cwd, launch.session_id, self.timing);
-        if let Err(error) = session.record().await {
+        let session = Session::assemble(agent.clone(), pane, cwd, launch.session_id, self.timing);
+        if let Err(error) = session.record(&self.labels).await {
             let _ = session.shared.pane.kill().await;
             return Err(error);
         }
@@ -341,6 +368,9 @@ impl<A: Agent> Starter<A> {
             let screen = session.capture().await.unwrap_or_default();
             let _ = session.shared.pane.kill().await;
             return Err(SessionError::ExitedAtStartup { code, screen });
+        }
+        if let Some(fleet) = &self.fleet {
+            crate::fleet::register(fleet, session.clone().erase(), agent);
         }
         Ok(session)
     }
@@ -369,7 +399,7 @@ impl<A: ?Sized + Agent> Session<A> {
         agent: Arc<A>,
     ) -> Result<Self, SessionError> {
         let pane = server.pane(name).await?;
-        let found = pane.option(AGENT_OPTION).await?;
+        let found = pane.option(AGENT_OPTION).await?.map(|v| unescape(&v));
         if found.as_deref() != Some(agent.name()) {
             return Err(SessionError::WrongAgent {
                 expected: agent.name().to_owned(),
@@ -380,7 +410,7 @@ impl<A: ?Sized + Agent> Session<A> {
             .option(CWD_OPTION)
             .await?
             .map_or_else(|| PathBuf::from("/"), PathBuf::from);
-        let session_id = pane.option(SESSION_ID_OPTION).await?;
+        let session_id = pane.option(SESSION_ID_OPTION).await?.map(|v| unescape(&v));
         Ok(Self::assemble(
             agent,
             pane,
@@ -416,13 +446,18 @@ impl<A: ?Sized + Agent> Session<A> {
     }
 
     /// Store what [`Session::open`] needs in the tmux session.
-    async fn record(&self) -> Result<(), SessionError> {
+    async fn record(&self, labels: &BTreeMap<String, String>) -> Result<(), SessionError> {
         let pane = &self.shared.pane;
-        pane.set_option(AGENT_OPTION, self.agent.name()).await?;
+        pane.set_option(AGENT_OPTION, &field(self.agent.name()))
+            .await?;
+        if !labels.is_empty() {
+            pane.set_option(LABELS_OPTION, &format_labels(labels))
+                .await?;
+        }
         pane.set_option(CWD_OPTION, &self.shared.cwd.to_string_lossy())
             .await?;
         if let Some(id) = self.session_id() {
-            pane.set_option(SESSION_ID_OPTION, &id).await?;
+            pane.set_option(SESSION_ID_OPTION, &field(&id)).await?;
         }
         Ok(())
     }
@@ -444,6 +479,25 @@ impl<A: ?Sized + Agent> Session<A> {
 
     pub fn cwd(&self) -> &Path {
         &self.shared.cwd
+    }
+
+    /// The labels the session was started with.
+    pub async fn labels(&self) -> Result<BTreeMap<String, String>, SessionError> {
+        let value = self.shared.pane.option(LABELS_OPTION).await?;
+        Ok(value.map(|v| parse_labels(&v)).unwrap_or_default())
+    }
+
+    /// The same session with another handle on its agent.
+    pub(crate) fn share<B: ?Sized + Agent>(&self, agent: Arc<B>) -> Session<B> {
+        Session {
+            agent,
+            shared: self.shared.clone(),
+            timing: self.timing,
+        }
+    }
+
+    pub(crate) fn pane_id(&self) -> &str {
+        self.shared.pane.id()
     }
 
     /// The agent's own id for the session, once it is known.
@@ -882,7 +936,7 @@ impl<A: ?Sized + Agent> Driver<A> {
         if let Some(id) = turns.session_id()
             && session.session_id().as_deref() != Some(id.as_str())
         {
-            let _ = self.pane().set_option(SESSION_ID_OPTION, &id).await;
+            let _ = self.pane().set_option(SESSION_ID_OPTION, &field(&id)).await;
             *lock(&session.shared.session_id) = Some(id);
         }
         drop(turns);
@@ -976,9 +1030,18 @@ fn found(program: &str, path: Option<&str>) -> bool {
 /// Text as a tmux option value: printable ASCII as it is, `%` and every
 /// other byte as `%XX`.
 fn escape(text: &str) -> String {
+    escape_with(text, b"")
+}
+
+/// Text as one field of a value that `|`, `,` and `=` split.
+pub(crate) fn field(text: &str) -> String {
+    escape_with(text, b"|,=")
+}
+
+fn escape_with(text: &str, special: &[u8]) -> String {
     let mut out = String::with_capacity(text.len());
     for byte in text.bytes() {
-        if (0x20..0x7f).contains(&byte) && byte != b'%' {
+        if (0x20..0x7f).contains(&byte) && byte != b'%' && !special.contains(&byte) {
             out.push(char::from(byte));
         } else {
             out.push_str(&format!("%{byte:02X}"));
@@ -987,7 +1050,23 @@ fn escape(text: &str) -> String {
     out
 }
 
-fn unescape(text: &str) -> String {
+pub(crate) fn format_labels(labels: &BTreeMap<String, String>) -> String {
+    labels
+        .iter()
+        .map(|(name, value)| format!("{}={}", field(name), field(value)))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+pub(crate) fn parse_labels(value: &str) -> BTreeMap<String, String> {
+    value
+        .split(',')
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(name, value)| (unescape(name), unescape(value)))
+        .collect()
+}
+
+pub(crate) fn unescape(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -1022,6 +1101,19 @@ mod tests {
             assert_eq!(unescape(&escaped), text);
         }
         assert_eq!(unescape("50%"), "50%");
+    }
+
+    #[test]
+    fn labels_round_trip_with_separators_in_them() {
+        let labels: BTreeMap<String, String> = [
+            ("role".to_owned(), "review".to_owned()),
+            ("odd,=|%".to_owned(), "a=b, c|d 100%".to_owned()),
+        ]
+        .into();
+        let value = format_labels(&labels);
+        assert!(!value.contains('|'));
+        assert_eq!(parse_labels(&value), labels);
+        assert!(parse_labels("").is_empty());
     }
 
     #[test]

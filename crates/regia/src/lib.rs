@@ -17,9 +17,11 @@
 //!   typing needs a [`Driver`], which holds a lease other processes see.
 //! - [`turn`]: one submitted prompt and its events.
 //!
-//! A fleet layer builds on these.
+//! - [`fleet`]: many sessions on one server, found from any process,
+//!   selected by name, label or agent, and prompted together.
 
 pub mod agent;
+pub mod fleet;
 pub mod pane;
 pub mod server;
 pub mod session;
@@ -27,6 +29,7 @@ pub mod transport;
 pub mod turn;
 
 pub use agent::{Agent, Shell, TurnSource};
+pub use fleet::{Batch, Fleet, Query, Registry};
 pub use pane::{Pane, PaneError, Spawn};
 pub use server::{Server, ServerError};
 pub use session::{AnySession, Driver, Refusal, Session, SessionError};
