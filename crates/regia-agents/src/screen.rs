@@ -107,23 +107,42 @@ impl View {
     }
 
     /// The dialog on screen, if one owns the keys.
+    ///
+    /// A choice is picked by moving from the selected one with Up or Down
+    /// and pressing Enter, which both TUIs take for numbered and
+    /// unnumbered choices alike.
     pub fn dialog(&self) -> Option<Dialog> {
         let text = self.text();
         let found = due_session::dialog(&text)?;
         let shown: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-        let shown = shown[shown.len().saturating_sub(24)..].join("\n");
+        let shown = &shown[shown.len().saturating_sub(24)..];
+        let selected = shown
+            .iter()
+            .rev()
+            .filter(|line| line.trim_start().starts_with(MARKS))
+            .find_map(|line| {
+                let label = option_label(line);
+                found.options.iter().position(|option| *option == label)
+            })
+            .unwrap_or(0);
+        let keys = |i: usize| -> Keys {
+            let step = if i > selected { "Down" } else { "Up" };
+            let mut keys = Keys::new();
+            for _ in 0..i.abs_diff(selected) {
+                keys = keys.key(step);
+            }
+            keys.key("Enter")
+        };
         Some(Dialog {
             kind: found.kind.name().to_owned(),
-            text: shown,
-            // Both CLIs pick a numbered choice by its digit.
+            text: shown.join("\n"),
             choices: found
                 .options
                 .into_iter()
-                .take(9)
                 .enumerate()
                 .map(|(i, label)| Choice {
                     label,
-                    keys: Keys::from([(i + 1).to_string()]),
+                    keys: keys(i),
                 })
                 .collect(),
         })
@@ -198,6 +217,20 @@ impl View {
             (false, false) => Draft::Partial,
         }
     }
+}
+
+/// The label of a choice row, as due-session gives it: without the mark,
+/// the number, or the description after two spaces.
+fn option_label(line: &str) -> String {
+    let text = line.trim_matches(|c| is_space(c) || MARKS.contains(&c) || c == '✔');
+    let digits = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    let text = match digits.strip_prefix(". ") {
+        Some(rest) if digits.len() < text.len() => rest,
+        _ => text,
+    };
+    let text = text.split("  ").next().unwrap_or(text);
+    text.trim_end_matches(|c| is_space(c) || c == '✔')
+        .to_owned()
 }
 
 /// Whether a paste placeholder names the size of `typed`.

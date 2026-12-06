@@ -11,5 +11,8 @@
 //!   draft, dialogs, and whether the program is busy.
 //! - [`transcript`] follows a transcript file as a turn's events.
 
+mod claude;
 pub mod screen;
 pub mod transcript;
+
+pub use claude::Claude;

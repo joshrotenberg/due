@@ -78,7 +78,7 @@ fn a_turn_in_progress_is_busy() {
 }
 
 #[test]
-fn dialogs_are_named_with_numbered_choices() {
+fn dialogs_are_named_and_choices_picked_from_the_selected_one() {
     for (name, view, kind) in [
         (
             "claude-trust",
@@ -106,8 +106,11 @@ fn dialogs_are_named_with_numbered_choices() {
         };
         assert_eq!(dialog.kind, kind, "{name}");
         assert!(!dialog.choices.is_empty(), "{name}");
+        // The first choice is selected in every one of these.
         for (i, choice) in dialog.choices.iter().enumerate() {
-            assert_eq!(choice.keys.names(), [(i + 1).to_string()], "{name}");
+            let mut keys = vec!["Down"; i];
+            keys.push("Enter");
+            assert_eq!(choice.keys.names(), keys, "{name}");
         }
         assert!(
             view.composer().is_none() || view.dialog().is_some(),
@@ -120,4 +123,18 @@ fn dialogs_are_named_with_numbered_choices() {
     let labels: Vec<_> = dialog.choices.iter().map(|c| c.label.as_str()).collect();
     assert_eq!(labels[0], "Yes");
     assert_eq!(labels[labels.len() - 1], "No");
+}
+
+#[test]
+fn a_trust_dialog_with_unnumbered_choices_is_a_dialog() {
+    let view = screen!("screens", "claude-trust.ansi");
+    let Status::Dialog(dialog) = view.status() else {
+        panic!("{:?}\n{}", view.status(), view.text());
+    };
+    assert_eq!(dialog.kind, "trust");
+    let labels: Vec<_> = dialog.choices.iter().map(|c| c.label.as_str()).collect();
+    assert_eq!(labels, ["No, exit", "Yes, I trust this folder"]);
+    // The first is selected: Enter takes it, Down then Enter the second.
+    assert_eq!(dialog.choices[0].keys.names(), ["Enter"]);
+    assert_eq!(dialog.choices[1].keys.names(), ["Down", "Enter"]);
 }

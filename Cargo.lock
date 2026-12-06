@@ -1105,11 +1105,13 @@ dependencies = [
 name = "regia-agents"
 version = "0.1.0"
 dependencies = [
+ "due-core",
  "due-session",
  "futures-util",
  "regia",
  "tempfile",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

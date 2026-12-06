@@ -9,11 +9,13 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
+due-core = { workspace = true, features = ["oneshot"] }
 due-session.workspace = true
 futures-util = { workspace = true, features = ["alloc"] }
 regia.workspace = true
 tokio = { workspace = true, features = ["sync"] }
+uuid = { workspace = true, features = ["v4"] }
 
 [dev-dependencies]
 tempfile.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "time"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
