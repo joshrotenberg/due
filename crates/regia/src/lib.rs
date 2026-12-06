@@ -13,13 +13,21 @@
 //!   what its screen means, and where a turn's events come from. Agents
 //!   perceive; the layers above act.
 //!
-//! Session and fleet layers build on these.
+//! - [`session`]: one agent program in one pane. Anyone may observe it;
+//!   typing needs a [`Driver`], which holds a lease other processes see.
+//! - [`turn`]: one submitted prompt and its events.
+//!
+//! A fleet layer builds on these.
 
 pub mod agent;
 pub mod pane;
 pub mod server;
+pub mod session;
 pub mod transport;
+pub mod turn;
 
 pub use agent::{Agent, Shell, TurnSource};
 pub use pane::{Pane, PaneError, Spawn};
 pub use server::{Server, ServerError};
+pub use session::{AnySession, Driver, Refusal, Session, SessionError};
+pub use turn::{Turn, TurnError};

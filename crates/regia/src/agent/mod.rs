@@ -48,6 +48,11 @@ pub trait Agent: Send + Sync + 'static {
         prompt.to_owned()
     }
 
+    /// Keys that submit the typed prompt. The default is Enter.
+    fn submit(&self) -> Keys {
+        Keys::from(["Enter"])
+    }
+
     /// Keys that stop the current turn.
     fn interrupt(&self) -> Keys;
 

@@ -40,7 +40,7 @@ const LOCK_WAIT: Duration = Duration::from_secs(3);
 
 /// Variables the server process keeps. Panes get their own exact
 /// environment, so the server needs only enough to run tmux and a shell.
-const SERVER_ENV: &[&str] = &[
+pub(crate) const SERVER_ENV: &[&str] = &[
     "HOME", "LANG", "LC_ALL", "LC_CTYPE", "LOGNAME", "PATH", "SHELL", "TMPDIR", "USER",
 ];
 
@@ -231,7 +231,7 @@ impl Server {
             file.remove();
         }
         if let Some(dir) = &inner.state_dir {
-            for name in [LAUNCH_DIR, BUFFER_DIR] {
+            for name in [LAUNCH_DIR, BUFFER_DIR, crate::session::LEASE_DIR] {
                 match fs::remove_dir_all(dir.join(name)) {
                     Err(error) if error.kind() != io::ErrorKind::NotFound => {
                         return Err(error.into());

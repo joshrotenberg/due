@@ -665,6 +665,26 @@ impl Pane {
         }
     }
 
+    /// A user option of the pane's session, such as `@name`.
+    pub async fn option(&self, name: &str) -> Result<Option<String>, PaneError> {
+        let reply = self
+            .server
+            .command(Cmd::new("show-options").args(["-qv", "-t", &self.id, name]))
+            .await?;
+        let value = reply.text();
+        Ok((!value.is_empty()).then_some(value))
+    }
+
+    pub async fn set_option(&self, name: &str, value: &str) -> Result<(), PaneError> {
+        self.run(Cmd::new("set-option").args(["-t", &self.id, name, value]))
+            .await
+    }
+
+    pub async fn unset_option(&self, name: &str) -> Result<(), PaneError> {
+        self.run(Cmd::new("set-option").args(["-u", "-t", &self.id, name]))
+            .await
+    }
+
     async fn watcher(&self) -> Result<Arc<dyn Transport>, PaneError> {
         let watcher =
             self.watcher
