@@ -219,6 +219,19 @@ impl View {
     }
 }
 
+/// The choice in a trust dialog that trusts the folder, such as Claude
+/// Code's "Yes, I trust this folder" or Codex's "Trust and continue".
+/// `None` for any other dialog.
+pub fn trust_choice(dialog: &Dialog) -> Option<&Choice> {
+    if dialog.kind != "trust" {
+        return None;
+    }
+    dialog
+        .choices
+        .iter()
+        .find(|choice| choice.label.starts_with("Yes") || choice.label.starts_with("Trust"))
+}
+
 /// The label of a choice row, as due-session gives it: without the mark,
 /// the number, or the description after two spaces.
 fn option_label(line: &str) -> String {

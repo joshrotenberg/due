@@ -106,6 +106,11 @@ fn dialogs_are_named_and_choices_picked_from_the_selected_one() {
         };
         assert_eq!(dialog.kind, kind, "{name}");
         assert!(!dialog.choices.is_empty(), "{name}");
+        assert_eq!(
+            regia_agents::screen::trust_choice(&dialog).is_some(),
+            kind == "trust",
+            "{name}"
+        );
         // The first choice is selected in every one of these.
         for (i, choice) in dialog.choices.iter().enumerate() {
             let mut keys = vec!["Down"; i];
@@ -134,6 +139,10 @@ fn a_trust_dialog_with_unnumbered_choices_is_a_dialog() {
     assert_eq!(dialog.kind, "trust");
     let labels: Vec<_> = dialog.choices.iter().map(|c| c.label.as_str()).collect();
     assert_eq!(labels, ["No, exit", "Yes, I trust this folder"]);
+    assert_eq!(
+        regia_agents::screen::trust_choice(&dialog).map(|c| c.label.as_str()),
+        Some("Yes, I trust this folder")
+    );
     // The first is selected: Enter takes it, Down then Enter the second.
     assert_eq!(dialog.choices[0].keys.names(), ["Enter"]);
     assert_eq!(dialog.choices[1].keys.names(), ["Down", "Enter"]);

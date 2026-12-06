@@ -11,6 +11,7 @@ use regia::server::{MIN_TMUX, tmux_version};
 use regia::transport::Socket;
 use regia::{Server, Session};
 use regia_agents::Claude;
+use regia_agents::screen::trust_choice;
 
 fn live() -> bool {
     if std::env::var_os("REGIA_LIVE").is_none_or(|v| v != "1") {
@@ -44,13 +45,9 @@ async fn ready(session: &Session<Claude>) {
             match session.status().await.unwrap() {
                 Status::Ready => return,
                 Status::Dialog(dialog) if dialog.kind == "trust" => {
-                    let yes = dialog
-                        .choices
-                        .iter()
-                        .find(|c| c.label.starts_with("Yes"))
-                        .expect("a choice to trust the folder");
+                    let trust = trust_choice(&dialog).expect("a choice to trust the folder");
                     let driver = session.drive().await.unwrap();
-                    driver.answer(yes).await.unwrap();
+                    driver.answer(trust).await.unwrap();
                 }
                 Status::Exited(code) => {
                     panic!("claude exited ({code:?}): {:?}", session.capture().await)

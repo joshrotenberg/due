@@ -2,6 +2,7 @@
 name = "regia-agents"
 version = "0.1.0"
 description = "Claude Code and Codex agents for regia"
+readme = "README.md"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
