@@ -355,8 +355,22 @@ impl<A: Agent> Starter<A> {
             })?;
         drop(reservation);
 
+        let created = match pane.state().await {
+            Ok(state) => state.created,
+            Err(error) => {
+                let _ = pane.kill().await;
+                return Err(error.into());
+            }
+        };
         let agent = Arc::new(self.agent);
-        let session = Session::assemble(agent.clone(), pane, cwd, launch.session_id, self.timing);
+        let session = Session::assemble(
+            agent.clone(),
+            pane,
+            cwd,
+            launch.session_id,
+            created,
+            self.timing,
+        );
         if let Err(error) = session.record(&self.labels).await {
             let _ = session.shared.pane.kill().await;
             return Err(error);
@@ -411,11 +425,13 @@ impl<A: ?Sized + Agent> Session<A> {
             .await?
             .map_or_else(|| PathBuf::from("/"), PathBuf::from);
         let session_id = pane.option(SESSION_ID_OPTION).await?.map(|v| unescape(&v));
+        let created = pane.state().await?.created;
         Ok(Self::assemble(
             agent,
             pane,
             cwd,
             session_id,
+            created,
             Timing::default(),
         ))
     }
@@ -425,12 +441,14 @@ impl<A: ?Sized + Agent> Session<A> {
         pane: Pane,
         cwd: PathBuf,
         session_id: Option<String>,
+        created: SystemTime,
         timing: Timing,
     ) -> Self {
         let turns = agent.turns(&Launched {
             session_id: session_id.clone(),
             cwd: cwd.clone(),
             pane: pane.clone(),
+            created,
         });
         Self {
             agent,
@@ -881,7 +899,7 @@ impl<A: ?Sized + Agent> Driver<A> {
         }
 
         let mut turns = session.shared.turns.lock().await;
-        let mark = turns.mark().await?;
+        let mark = turns.mark(prompt).await?;
         let typed = agent.input(prompt, &mark);
         self.pane()
             .set_option(PROMPT_OPTION, &escape(prompt))

@@ -12,7 +12,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures_util::stream::{self, BoxStream, StreamExt};
 use tokio::sync::OnceCell;
@@ -256,6 +256,8 @@ pub struct PaneState {
     pub command: String,
     pub cursor: (u16, u16),
     pub size: (u16, u16),
+    /// When the pane's session was created, to the second.
+    pub created: SystemTime,
 }
 
 /// A client attached to a pane's session.
@@ -491,6 +493,7 @@ impl Pane {
             "#{cursor_y}",
             "#{pane_width}",
             "#{pane_height}",
+            "#{session_created}",
             "#{pane_current_command}",
         ]
         .join(&FIELD.to_string());
@@ -758,8 +761,21 @@ fn coalesce(
 }
 
 fn parse_state(text: &str) -> Option<PaneState> {
-    let fields: Vec<&str> = text.splitn(10, FIELD).collect();
-    let [dead, status, in_mode, paste, pid, cx, cy, w, h, command] = fields[..] else {
+    let fields: Vec<&str> = text.splitn(11, FIELD).collect();
+    let [
+        dead,
+        status,
+        in_mode,
+        paste,
+        pid,
+        cx,
+        cy,
+        w,
+        h,
+        created,
+        command,
+    ] = fields[..]
+    else {
         return None;
     };
     let alive = dead != "1";
@@ -772,6 +788,7 @@ fn parse_state(text: &str) -> Option<PaneState> {
         command: command.to_owned(),
         cursor: (cx.parse().ok()?, cy.parse().ok()?),
         size: (w.parse().ok()?, h.parse().ok()?),
+        created: UNIX_EPOCH + Duration::from_secs(created.parse().ok()?),
     })
 }
 
@@ -838,7 +855,7 @@ mod tests {
         (server, fake)
     }
 
-    fn state_line(fields: [&str; 10]) -> String {
+    fn state_line(fields: [&str; 11]) -> String {
         fields.join(&FIELD.to_string())
     }
 
@@ -969,7 +986,19 @@ mod tests {
             "capture-pane" => Ok(Reply::new(["$ echo hi", "hi", "$", "", ""])),
             "display-message" => Ok(Reply::new([format!(
                 "%3{FIELD}{}",
-                state_line(["0", "", "1", "1", "4242", "2", "2", "80", "24", "claude"])
+                state_line([
+                    "0",
+                    "",
+                    "1",
+                    "1",
+                    "4242",
+                    "2",
+                    "2",
+                    "80",
+                    "24",
+                    "1700000000",
+                    "claude"
+                ])
             )])),
             _ => Ok(Reply::default()),
         });
@@ -992,6 +1021,7 @@ mod tests {
                 command: "claude".into(),
                 cursor: (2, 2),
                 size: (80, 24),
+                created: UNIX_EPOCH + Duration::from_secs(1_700_000_000),
             }
         );
     }
@@ -999,7 +1029,7 @@ mod tests {
     #[test]
     fn dead_panes_report_their_status() {
         let state = parse_state(&state_line([
-            "1", "3", "0", "0", "0", "0", "0", "80", "24", "",
+            "1", "3", "0", "0", "0", "0", "0", "80", "24", "0", "",
         ]))
         .unwrap();
         assert!(!state.alive);

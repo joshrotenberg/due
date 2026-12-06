@@ -177,7 +177,7 @@ struct Pending {
 }
 
 impl TurnSource for ShellTurns {
-    fn mark(&mut self) -> BoxFuture<'_, Result<Mark, AgentError>> {
+    fn mark(&mut self, _prompt: &str) -> BoxFuture<'_, Result<Mark, AgentError>> {
         Box::pin(async move {
             let output = self.pane.output().await?;
             let mark = Mark::new(&new_token()?[..16]);

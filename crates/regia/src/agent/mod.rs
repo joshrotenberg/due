@@ -75,9 +75,11 @@ pub trait Agent: Send + Sync + 'static {
 
 /// Reports the events of turns in one session.
 pub trait TurnSource: Send {
-    /// Note where the session is now, before a prompt is submitted. The
-    /// events of the turn that prompt starts are read from this point.
-    fn mark(&mut self) -> BoxFuture<'_, Result<Mark, AgentError>>;
+    /// Note where the session is now, before `prompt` is submitted. The
+    /// events of the turn that prompt starts are read from this point. A
+    /// source that finds its record by the prompt, such as a transcript
+    /// that only appears with the first prompt, keeps it here.
+    fn mark(&mut self, prompt: &str) -> BoxFuture<'_, Result<Mark, AgentError>>;
 
     /// The events of the turn that started after `mark`, ending with
     /// [`Event::Ended`]. The stream may end without it if the session goes
@@ -210,6 +212,9 @@ pub struct Launched {
     pub session_id: Option<String>,
     pub cwd: PathBuf,
     pub pane: Pane,
+    /// When the program's session was started, to the second. A source
+    /// opened later by another process gets the original start time.
+    pub created: SystemTime,
 }
 
 /// A point in a session that a turn's events are read from. What it
