@@ -9,11 +9,17 @@
 //! - [`pane`]: raw terminal I/O on one pane: keys, text, paste, capture,
 //!   state, and streams of output and changes.
 //!
-//! Agent, session and fleet layers build on these.
+//! - [`agent`]: what one kind of TUI agent looks like: how to launch it,
+//!   what its screen means, and where a turn's events come from. Agents
+//!   perceive; the layers above act.
+//!
+//! Session and fleet layers build on these.
 
+pub mod agent;
 pub mod pane;
 pub mod server;
 pub mod transport;
 
+pub use agent::{Agent, Shell, TurnSource};
 pub use pane::{Pane, PaneError, Spawn};
 pub use server::{Server, ServerError};
