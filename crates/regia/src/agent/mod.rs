@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime};
 use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
 
-use crate::pane::{Keys, Pane, PaneError, Screen, Spawn};
+use crate::pane::{Capture, Keys, Pane, PaneError, Screen, Spawn};
 
 pub use shell::Shell;
 
@@ -31,6 +31,15 @@ pub trait Agent: Send + Sync + 'static {
 
     /// The program to run for a new or resumed session.
     fn launch(&self, ctx: &LaunchCtx) -> Result<Launch, AgentError>;
+
+    /// How to capture the screen that [`Agent::classify`] and
+    /// [`Agent::draft`] read. The default is the visible screen as text.
+    /// An agent that tells text apart by its attributes, such as a dim
+    /// placeholder in an empty input area, asks for [`Capture::ansi`].
+    /// Errors that carry a screen report it without escape sequences.
+    fn capture(&self) -> Capture {
+        Capture::visible()
+    }
 
     /// What the program is doing, judged from its screen. Never returns
     /// [`Status::Exited`]: the session layer reports that from the pane.
@@ -75,9 +84,11 @@ pub trait Agent: Send + Sync + 'static {
 
 /// Reports the events of turns in one session.
 pub trait TurnSource: Send {
-    /// Note where the session is now, before a prompt is submitted. The
-    /// events of the turn that prompt starts are read from this point.
-    fn mark(&mut self) -> BoxFuture<'_, Result<Mark, AgentError>>;
+    /// Note where the session is now, before `prompt` is submitted. The
+    /// events of the turn that prompt starts are read from this point. A
+    /// source that finds its record by the prompt, such as a transcript
+    /// that only appears with the first prompt, keeps it here.
+    fn mark(&mut self, prompt: &str) -> BoxFuture<'_, Result<Mark, AgentError>>;
 
     /// The events of the turn that started after `mark`, ending with
     /// [`Event::Ended`]. The stream may end without it if the session goes
@@ -210,6 +221,9 @@ pub struct Launched {
     pub session_id: Option<String>,
     pub cwd: PathBuf,
     pub pane: Pane,
+    /// When the program's session was started, to the second. A source
+    /// opened later by another process gets the original start time.
+    pub created: SystemTime,
 }
 
 /// A point in a session that a turn's events are read from. What it

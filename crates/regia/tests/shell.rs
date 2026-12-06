@@ -62,10 +62,12 @@ impl Running {
         within(pane.wait_until(|s| shell.classify(s) == Status::Ready))
             .await
             .unwrap();
+        let created = within(pane.state()).await.unwrap().created;
         let turns = shell.turns(&Launched {
             session_id: None,
             cwd: dir.path().to_owned(),
             pane: pane.clone(),
+            created,
         });
         Some(Self {
             shell,
@@ -77,7 +79,7 @@ impl Running {
 
     /// Run one command as a turn and return its events.
     async fn turn(&mut self, command: &str) -> Vec<Event> {
-        let mark = within(self.turns.mark()).await.unwrap();
+        let mark = within(self.turns.mark(command)).await.unwrap();
         let line = self.shell.input(command, &mark);
         within(self.pane.paste(&line)).await.unwrap();
         let shell = &self.shell;

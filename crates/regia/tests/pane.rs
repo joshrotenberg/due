@@ -129,6 +129,10 @@ async fn typed_text_and_keys_reach_a_shell() {
     assert!(state.alive);
     assert_eq!(state.size, (80, 24));
     assert!(state.pid.is_some());
+    let age = std::time::SystemTime::now()
+        .duration_since(state.created)
+        .unwrap();
+    assert!(age < Duration::from_secs(60), "{age:?}");
 }
 
 #[tokio::test]

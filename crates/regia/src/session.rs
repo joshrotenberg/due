@@ -355,8 +355,22 @@ impl<A: Agent> Starter<A> {
             })?;
         drop(reservation);
 
+        let created = match pane.state().await {
+            Ok(state) => state.created,
+            Err(error) => {
+                let _ = pane.kill().await;
+                return Err(error.into());
+            }
+        };
         let agent = Arc::new(self.agent);
-        let session = Session::assemble(agent.clone(), pane, cwd, launch.session_id, self.timing);
+        let session = Session::assemble(
+            agent.clone(),
+            pane,
+            cwd,
+            launch.session_id,
+            created,
+            self.timing,
+        );
         if let Err(error) = session.record(&self.labels).await {
             let _ = session.shared.pane.kill().await;
             return Err(error);
@@ -411,11 +425,13 @@ impl<A: ?Sized + Agent> Session<A> {
             .await?
             .map_or_else(|| PathBuf::from("/"), PathBuf::from);
         let session_id = pane.option(SESSION_ID_OPTION).await?.map(|v| unescape(&v));
+        let created = pane.state().await?.created;
         Ok(Self::assemble(
             agent,
             pane,
             cwd,
             session_id,
+            created,
             Timing::default(),
         ))
     }
@@ -425,12 +441,14 @@ impl<A: ?Sized + Agent> Session<A> {
         pane: Pane,
         cwd: PathBuf,
         session_id: Option<String>,
+        created: SystemTime,
         timing: Timing,
     ) -> Self {
         let turns = agent.turns(&Launched {
             session_id: session_id.clone(),
             cwd: cwd.clone(),
             pane: pane.clone(),
+            created,
         });
         Self {
             agent,
@@ -511,12 +529,18 @@ impl<A: ?Sized + Agent> Session<A> {
         if !state.alive {
             return Ok(Status::Exited(state.exit));
         }
-        let screen = self.capture().await?;
+        let screen = self.observe().await?;
         Ok(self.agent.classify(&screen))
     }
 
+    /// The visible screen as text, without colors or attributes.
     pub async fn capture(&self) -> Result<Screen, SessionError> {
         Ok(self.shared.pane.capture(Capture::visible()).await?)
+    }
+
+    /// The screen as the agent reads it, which may keep attributes.
+    async fn observe(&self) -> Result<Screen, SessionError> {
+        Ok(self.shared.pane.capture(self.agent.capture()).await?)
     }
 
     /// Who besides regia is attached.
@@ -730,7 +754,7 @@ impl<A: ?Sized + Agent> Session<A> {
         let deadline = Some(Instant::now() + limit);
         let mut changes = self.shared.pane.changes().await?;
         loop {
-            let screen = self.capture().await?;
+            let screen = self.observe().await?;
             if done(&screen) {
                 return Ok((true, screen));
             }
@@ -847,7 +871,7 @@ impl<A: ?Sized + Agent> Driver<A> {
             return Err(PaneError::InvalidInput("the prompt is empty".into()).into());
         }
         self.guard().await?;
-        let screen = session.capture().await?;
+        let screen = session.observe().await?;
         let status = agent.classify(&screen);
         if let Some(turn) = session.local_turn().filter(|turn| !turn.is_over()) {
             if status != Status::Ready {
@@ -871,17 +895,25 @@ impl<A: ?Sized + Agent> Driver<A> {
                     if matches!(agent.draft(&screen, &typed), Draft::Exact | Draft::Partial) =>
                 {
                     if journaled != prompt {
-                        return Err(Refusal::DraftConflict { screen }.into());
+                        return Err(Refusal::DraftConflict {
+                            screen: screen.without_ansi(),
+                        }
+                        .into());
                     }
                     self.clear().await?;
                 }
-                _ => return Err(Refusal::DraftConflict { screen }.into()),
+                _ => {
+                    return Err(Refusal::DraftConflict {
+                        screen: screen.without_ansi(),
+                    }
+                    .into());
+                }
             },
             other => return Err(Refusal::NotReady(other).into()),
         }
 
         let mut turns = session.shared.turns.lock().await;
-        let mark = turns.mark().await?;
+        let mark = turns.mark(prompt).await?;
         let typed = agent.input(prompt, &mark);
         self.pane()
             .set_option(PROMPT_OPTION, &escape(prompt))
@@ -900,7 +932,9 @@ impl<A: ?Sized + Agent> Driver<A> {
             .await?;
         if !shown {
             return Err(SessionError::NotSubmitted {
-                reason: Refusal::DraftConflict { screen },
+                reason: Refusal::DraftConflict {
+                    screen: screen.without_ansi(),
+                },
             });
         }
         if let Err(SessionError::Refused(reason)) = self.guard().await {

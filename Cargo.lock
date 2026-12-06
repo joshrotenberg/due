@@ -1102,6 +1102,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "regia-agents"
+version = "0.1.0"
+dependencies = [
+ "due-core",
+ "due-session",
+ "futures-util",
+ "regia",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "rsqlite-vfs"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
