@@ -13,9 +13,10 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tokio::process::Command;
+use tokio::time::Instant;
 
 use crate::transport::{Cmd, ControlMode, Reply, Socket, Transport, TransportError};
 
@@ -29,6 +30,10 @@ pub const CONTROL_SESSION: &str = "_regia";
 const OWNER_OPTION: &str = "@regia-owner";
 const TOKEN_FILE: &str = "token";
 const LOCK_FILE: &str = "lock";
+/// Pane launch scripts, one per session.
+pub(crate) const LAUNCH_DIR: &str = "launch";
+/// Text staged for paste-buffer.
+pub(crate) const BUFFER_DIR: &str = "buffers";
 const IDLE: &str = "while :; do sleep 3600; done";
 const STOP_WAIT: Duration = Duration::from_secs(5);
 const LOCK_WAIT: Duration = Duration::from_secs(3);
@@ -112,15 +117,21 @@ impl Server {
         }
     }
 
-    /// A server reached through `transport`, with no socket, state
-    /// directory or owner token. For tests and custom transports.
-    /// [`Server::kill`] on it only sends `kill-server`.
-    pub fn with_transport(name: impl Into<String>, transport: Arc<dyn Transport>) -> Self {
+    /// A server reached through `transport`, with no socket or owner
+    /// token. For tests and custom transports. Pane launch scripts go in
+    /// `state_dir`. [`Server::attach_session`] returns `transport` itself,
+    /// and [`Server::kill`] only sends `kill-server` and removes the files
+    /// regia wrote.
+    pub fn with_transport(
+        name: impl Into<String>,
+        transport: Arc<dyn Transport>,
+        state_dir: Option<PathBuf>,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 name: name.into(),
                 socket: None,
-                state_dir: None,
+                state_dir,
                 token: None,
                 transport,
             }),
@@ -146,6 +157,19 @@ impl Server {
     /// Run one tmux command on this server.
     pub async fn command(&self, cmd: Cmd) -> Result<Reply, TransportError> {
         self.inner.transport.command(cmd).await
+    }
+
+    /// A separate control client attached to `session`. tmux reports pane
+    /// output and pane subscriptions only to clients attached to the
+    /// pane's session.
+    pub async fn attach_session(
+        &self,
+        session: &str,
+    ) -> Result<Arc<dyn Transport>, TransportError> {
+        match &self.inner.socket {
+            Some(socket) => Ok(Arc::new(ControlMode::attach(socket, session).await?)),
+            None => Ok(self.inner.transport.clone()),
+        }
     }
 
     /// A server option's value, or `None` if it is unset or empty.
@@ -207,6 +231,14 @@ impl Server {
             file.remove();
         }
         if let Some(dir) = &inner.state_dir {
+            for name in [LAUNCH_DIR, BUFFER_DIR] {
+                match fs::remove_dir_all(dir.join(name)) {
+                    Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                        return Err(error.into());
+                    }
+                    _ => {}
+                }
+            }
             for name in [TOKEN_FILE, LOCK_FILE] {
                 remove_if_present(&dir.join(name))?;
             }
@@ -262,6 +294,8 @@ impl Builder {
             .args(["-x", &columns, "-y", &rows, "sh", "-c", IDLE])
             .args([";", "set-option", "-s", OWNER_OPTION, &token])
             .args([";", "set-option", "-g", "remain-on-exit", "on"])
+            // The default message scrolls the program's last screen away.
+            .args([";", "set-option", "-g", "remain-on-exit-format", ""])
             .args([";", "set-option", "-g", "window-size", "manual"])
             .args([";", "set-option", "-g", "default-size", &size])
             .args([";", "set-option", "-g", "focus-events", "on"])
@@ -460,7 +494,7 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).trim().to_owned()
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     (1..=64).contains(&name.len())
         && name
             .bytes()
@@ -512,13 +546,13 @@ async fn lock(dir: &Path, name: &str) -> Result<File, ServerError> {
     }
 }
 
-fn new_token() -> io::Result<String> {
+pub(crate) fn new_token() -> io::Result<String> {
     let mut bytes = [0u8; 16];
     File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-fn write_private(path: &Path, text: &str) -> io::Result<()> {
+pub(crate) fn write_private(path: &Path, text: &str) -> io::Result<()> {
     let mut file = OpenOptions::new()
         .create(true)
         .truncate(true)
