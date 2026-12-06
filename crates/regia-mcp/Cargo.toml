@@ -1,0 +1,26 @@
+[package]
+name = "regia-mcp"
+version = "0.1.0"
+description = "MCP tools for regia fleets"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+# regia-mcp must not depend on any due-* crate, so that it can move out of
+# this repository with regia.
+[dependencies]
+futures-util = { workspace = true, features = ["alloc"] }
+humantime.workspace = true
+regia.workspace = true
+schemars.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt", "time"] }
+tower-mcp.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tower-mcp = { workspace = true, features = ["testing"] }

@@ -308,7 +308,36 @@ impl<A: Agent> Starter<A> {
 
     /// Start the program and wait until it has drawn its screen. A
     /// program that shows a dialog first is started: its status says so.
+    /// One that exits first fails with
+    /// [`SessionError::ExitedAtStartup`], and its session is ended.
     pub async fn start(self) -> Result<Session<A>, SessionError> {
+        let (session, agent, fleet) = self.launch().await?;
+        if let Status::Exited(code) = session.started().await? {
+            let screen = session.capture().await.unwrap_or_default();
+            let _ = session.shared.pane.kill().await;
+            return Err(SessionError::ExitedAtStartup { code, screen });
+        }
+        if let Some(fleet) = &fleet {
+            crate::fleet::register(fleet, session.clone().erase(), agent);
+        }
+        Ok(session)
+    }
+
+    /// Start the program without waiting for it to draw its screen. Its
+    /// status is [`Status::Starting`] until it has: wait for that with
+    /// [`Session::started`]. A program that exits first stays as an
+    /// exited session until it is stopped or killed.
+    pub async fn spawn(self) -> Result<Session<A>, SessionError> {
+        let (session, agent, fleet) = self.launch().await?;
+        if let Some(fleet) = &fleet {
+            crate::fleet::register(fleet, session.clone().erase(), agent);
+        }
+        Ok(session)
+    }
+
+    /// Run the program in a new pane and record what opens the session
+    /// again.
+    async fn launch(self) -> Result<Launching<A>, SessionError> {
         let cwd = match self.cwd {
             Some(dir) => dir,
             None => std::env::current_dir()?,
@@ -375,20 +404,12 @@ impl<A: Agent> Starter<A> {
             let _ = session.shared.pane.kill().await;
             return Err(error);
         }
-        let status = session
-            .wait_status(None, |s| !matches!(s, Status::Starting))
-            .await?;
-        if let Status::Exited(code) = status {
-            let screen = session.capture().await.unwrap_or_default();
-            let _ = session.shared.pane.kill().await;
-            return Err(SessionError::ExitedAtStartup { code, screen });
-        }
-        if let Some(fleet) = &self.fleet {
-            crate::fleet::register(fleet, session.clone().erase(), agent);
-        }
-        Ok(session)
+        Ok((session, agent, self.fleet))
     }
 }
+
+/// A launched session, its agent, and the fleet it starts in.
+type Launching<A> = (Session<A>, Arc<A>, Option<Arc<crate::fleet::Shared>>);
 
 impl<A: Agent> Session<A> {
     /// Open a session started earlier, by any process.
@@ -632,6 +653,14 @@ impl<A: ?Sized + Agent> Session<A> {
     /// Blocks. While a person is attached writable, regia types nothing.
     pub fn attach(&self, mode: Attach) -> Result<(), SessionError> {
         Ok(self.shared.pane.attach(mode)?)
+    }
+
+    /// Wait until the program has drawn its screen, and return its
+    /// status then: the first one that is not [`Status::Starting`]. A
+    /// program that exited instead gives [`Status::Exited`].
+    pub async fn started(&self) -> Result<Status, SessionError> {
+        self.wait_status(None, |s| !matches!(s, Status::Starting))
+            .await
     }
 
     /// Wait until the program is ready for a prompt. Fails with

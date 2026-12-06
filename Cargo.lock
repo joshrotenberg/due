@@ -1115,6 +1115,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "regia-mcp"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "humantime",
+ "regia",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tower-mcp",
+]
+
+[[package]]
 name = "rsqlite-vfs"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

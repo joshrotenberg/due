@@ -310,6 +310,46 @@ async fn start_failures_are_typed() {
 }
 
 #[tokio::test]
+async fn a_spawned_session_is_there_before_its_program_has_started() {
+    let Some(run) = Running::start().await else {
+        return;
+    };
+    // Draws nothing for a while, then a prompt. A shell that is not
+    // interactive drops PS1, so the script passes it on.
+    let slow = Shell::new().program(
+        "/bin/sh",
+        vec!["-c".into(), "sleep 1; PS1='regia$ ' exec /bin/sh".into()],
+    );
+    let session = within(run.server.session("slow", slow).cwd(run.dir.path()).spawn())
+        .await
+        .unwrap();
+    assert_eq!(within(session.status()).await.unwrap(), Status::Starting);
+    assert_eq!(within(session.started()).await.unwrap(), Status::Ready);
+    // Once started, it answers at once.
+    assert_eq!(within(session.started()).await.unwrap(), Status::Ready);
+
+    // A program that exits before drawing stays, for its status to be read.
+    let fails = Shell::new().program("/bin/sh", vec!["-c".into(), "exit 3".into()]);
+    let session = within(
+        run.server
+            .session("fails", fails)
+            .cwd(run.dir.path())
+            .spawn(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        within(session.started()).await.unwrap(),
+        Status::Exited(Some(3))
+    );
+    assert_eq!(
+        within(session.status()).await.unwrap(),
+        Status::Exited(Some(3))
+    );
+    within(session.kill()).await.unwrap();
+}
+
+#[tokio::test]
 async fn open_checks_the_agent_and_stop_ends_the_session() {
     let Some(run) = Running::start().await else {
         return;
