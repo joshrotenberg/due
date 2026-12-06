@@ -10,10 +10,15 @@ repository.workspace = true
 
 # regia must not depend on any due-* crate, so that it can move out of this
 # repository unchanged.
+[features]
+# Serialize and Deserialize for TurnRef and Mark.
+serde = ["dep:serde"]
+
 [dependencies]
 futures-util = { workspace = true, features = ["alloc"] }
+serde = { workspace = true, optional = true, features = ["derive"] }
 thiserror.workspace = true
-tokio = { workspace = true, features = ["io-util", "process", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "sync", "time"] }
 
 [dev-dependencies]
 tempfile.workspace = true

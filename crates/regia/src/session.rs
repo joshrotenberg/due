@@ -20,23 +20,27 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use futures_util::future::BoxFuture;
 use futures_util::stream::{BoxStream, StreamExt};
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
 use crate::Server;
 use crate::agent::{
-    Agent, AgentError, Choice, Draft, Event, Holder, LaunchCtx, Launched, Status, TurnSource,
+    Agent, AgentError, Choice, Draft, Event, Holder, LaunchCtx, Launched, Outcome, Status,
+    TurnSource,
 };
 use crate::pane::{Attach, Capture, Keys, Pane, PaneError, Screen, Spawn};
 use crate::server::SERVER_ENV;
-use crate::turn::Turn;
+use crate::turn::{Cancel, Turn, TurnError, TurnRef, WeakTurn};
 
 pub(crate) const LEASE_DIR: &str = "leases";
 const AGENT_OPTION: &str = "@regia-agent";
 const CWD_OPTION: &str = "@regia-cwd";
 const SESSION_ID_OPTION: &str = "@regia-session-id";
 const HOLDER_OPTION: &str = "@regia-holder";
+/// The last submitted turn, as a [`TurnRef`].
+const TURN_OPTION: &str = "@regia-turn";
 /// The prompt of a paste that no turn has accepted yet.
 const PROMPT_OPTION: &str = "@regia-draft-prompt";
 /// The text typed for that prompt.
@@ -45,6 +49,12 @@ const DRAFT_OPTION: &str = "@regia-draft";
 const RECHECK: Duration = Duration::from_secs(1);
 /// A lease that was just released can still look held for a moment.
 const LEASE_WAIT: Duration = Duration::from_millis(250);
+/// After an interrupt, how long a program that stopped working gets to
+/// end the turn itself before it is ended as interrupted.
+const CANCEL_GRACE: Duration = Duration::from_millis(300);
+/// How long [`Turn::cancel`] waits before pressing the interrupt keys
+/// again.
+const INTERRUPT_AGAIN: Duration = Duration::from_secs(2);
 
 /// How long the steps inside one action may take. Waits that the caller
 /// controls, such as [`Turn::wait`], have no limit of their own.
@@ -126,6 +136,10 @@ pub enum SessionError {
         expected: String,
         found: Option<String>,
     },
+    #[error("the turn belongs to session {found:?}, not {expected:?}")]
+    OtherSession { expected: String, found: String },
+    #[error(transparent)]
+    Turn(#[from] TurnError),
     #[error("the server has no state directory to keep leases in")]
     NoStateDir,
     #[error(transparent)]
@@ -174,7 +188,8 @@ struct Shared {
     cwd: PathBuf,
     session_id: StdMutex<Option<String>>,
     turns: Mutex<Box<dyn TurnSource>>,
-    current: StdMutex<Option<Turn>>,
+    /// Weak, since a turn holds its session for [`Turn::cancel`].
+    current: StdMutex<WeakTurn>,
 }
 
 impl<A: ?Sized + Agent> Clone for Session<A> {
@@ -394,7 +409,7 @@ impl<A: ?Sized + Agent> Session<A> {
                 cwd,
                 session_id: StdMutex::new(session_id),
                 turns: Mutex::new(turns),
-                current: StdMutex::new(None),
+                current: StdMutex::new(WeakTurn::default()),
             }),
             timing,
         }
@@ -460,9 +475,79 @@ impl<A: ?Sized + Agent> Session<A> {
         })
     }
 
-    /// The last turn this process submitted, if it has not been replaced.
-    pub fn current_turn(&self) -> Option<Turn> {
-        lock(&self.shared.current).clone()
+    /// The last turn submitted to this session, by this process or any
+    /// other. It may be over. A turn from another process is read again
+    /// as [`Session::turn`] reads it.
+    pub async fn current_turn(&self) -> Result<Option<Turn>, SessionError> {
+        if let Some(turn) = self.local_turn() {
+            return Ok(Some(turn));
+        }
+        match self.last_turn().await? {
+            Some(turn_ref) => Ok(Some(self.turn(&turn_ref).await?)),
+            None => Ok(None),
+        }
+    }
+
+    /// The name of the last turn submitted to this session.
+    pub async fn last_turn(&self) -> Result<Option<TurnRef>, SessionError> {
+        let value = self.shared.pane.option(TURN_OPTION).await?;
+        Ok(value.and_then(|value| value.parse().ok()))
+    }
+
+    /// Get a turn back by name, such as one submitted before a restart or
+    /// by another process. Its events are read again from its mark, as
+    /// far as the agent's records allow.
+    pub async fn turn(&self, turn_ref: &TurnRef) -> Result<Turn, SessionError> {
+        if turn_ref.session() != self.name() {
+            return Err(SessionError::OtherSession {
+                expected: self.name().to_owned(),
+                found: turn_ref.session().to_owned(),
+            });
+        }
+        if let Some(turn) = self.local_turn()
+            && turn.mark() == turn_ref.mark()
+        {
+            return Ok(turn);
+        }
+        let events = self.shared.turns.lock().await.events(turn_ref.mark());
+        let turn = Turn::spawn(turn_ref.clone(), Vec::new(), events, Some(self.canceller()));
+        *lock(&self.shared.current) = turn.downgrade();
+        Ok(turn)
+    }
+
+    fn local_turn(&self) -> Option<Turn> {
+        lock(&self.shared.current).upgrade()
+    }
+
+    fn canceller(&self) -> Arc<dyn Cancel> {
+        Arc::new(self.clone())
+    }
+
+    /// Interrupt `turn` and wait for it to end, ending it as interrupted
+    /// if the program stops working without ending it.
+    async fn cancel_turn(&self, turn: &Turn) -> Result<Outcome, SessionError> {
+        let driver = self.drive().await?;
+        if let Some(outcome) = turn.outcome() {
+            return Ok(outcome);
+        }
+        // An interrupt that lands between two commands can be lost, so it
+        // is pressed again while the program keeps working.
+        loop {
+            driver.interrupt().await?;
+            tokio::select! {
+                result = turn.wait() => return Ok(result?),
+                status = self.wait_status(Some(INTERRUPT_AGAIN), |s| !working(s)) => {
+                    if !working(&status?) {
+                        break;
+                    }
+                }
+            }
+        }
+        if let Ok(result) = tokio::time::timeout(CANCEL_GRACE, turn.wait()).await {
+            return Ok(result?);
+        }
+        turn.stop();
+        Ok(turn.wait().await?)
     }
 
     /// Hand this terminal to the session until the person detaches.
@@ -602,6 +687,17 @@ impl<A: ?Sized + Agent> Session<A> {
     }
 }
 
+impl<A: ?Sized + Agent> Cancel for Session<A> {
+    fn cancel(&self, turn: Turn) -> BoxFuture<'static, Result<Outcome, SessionError>> {
+        let session = self.clone();
+        Box::pin(async move { session.cancel_turn(&turn).await })
+    }
+}
+
+fn working(status: &Status) -> bool {
+    matches!(status, Status::Busy | Status::Starting)
+}
+
 /// Wait for a change, at most [`RECHECK`] and never past `deadline`.
 /// Returns false once the deadline has passed.
 async fn next_change(changes: &mut BoxStream<'static, ()>, deadline: Option<Instant>) -> bool {
@@ -696,12 +792,25 @@ impl<A: ?Sized + Agent> Driver<A> {
         if prompt.trim().is_empty() {
             return Err(PaneError::InvalidInput("the prompt is empty".into()).into());
         }
-        if session.current_turn().is_some_and(|turn| !turn.is_over()) {
-            return Err(Refusal::NotReady(Status::Busy).into());
-        }
         self.guard().await?;
         let screen = session.capture().await?;
-        match agent.classify(&screen) {
+        let status = agent.classify(&screen);
+        if let Some(turn) = session.local_turn().filter(|turn| !turn.is_over()) {
+            if status != Status::Ready {
+                return Err(Refusal::NotReady(Status::Busy).into());
+            }
+            // The program is waiting for input but the turn has not ended,
+            // as when another process cancelled it. Give the record a
+            // moment, then stop reading it.
+            if tokio::time::timeout(CANCEL_GRACE, turn.wait())
+                .await
+                .is_err()
+            {
+                turn.stop();
+                let _ = turn.wait().await;
+            }
+        }
+        match status {
             Status::Ready => {}
             Status::Drafting(_) => match self.journal().await? {
                 Some((journaled, typed))
@@ -778,8 +887,13 @@ impl<A: ?Sized + Agent> Driver<A> {
         }
         drop(turns);
 
-        let turn = Turn::spawn(mark, seen, events);
-        *lock(&session.shared.current) = Some(turn.clone());
+        let turn_ref = TurnRef::new(session.name(), mark);
+        let _ = self
+            .pane()
+            .set_option(TURN_OPTION, &turn_ref.to_string())
+            .await;
+        let turn = Turn::spawn(turn_ref, seen, events, Some(session.canceller()));
+        *lock(&session.shared.current) = turn.downgrade();
         Ok(turn)
     }
 

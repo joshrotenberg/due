@@ -16,7 +16,7 @@ use super::{
     Agent, AgentError, Draft, End, Event, Launch, LaunchCtx, Launched, Mark, Outcome, Status,
     TurnSource,
 };
-use crate::pane::{Keys, Pane, Screen};
+use crate::pane::{Capture, Keys, Pane, Screen};
 use crate::server::new_token;
 
 const START: &str = "regia-start";
@@ -138,6 +138,12 @@ impl Agent for Shell {
         command_line(prompt, mark.as_str())
     }
 
+    /// Ctrl-C. It stops the program in the foreground, and the shell
+    /// then goes on with the rest of the command, as it would for a
+    /// person. The turn ends with that command's status. If the shell
+    /// itself takes the signal, it drops the rest of the line and prints
+    /// no done marker; the session then sees the prompt and ends the turn
+    /// as interrupted.
     fn interrupt(&self) -> Keys {
         Keys::from(["C-c"])
     }
@@ -186,27 +192,88 @@ impl TurnSource for ShellTurns {
 
     fn events(&mut self, mark: &Mark) -> BoxStream<'static, Result<Event, AgentError>> {
         match self.pending.take() {
-            Some(pending) if pending.mark == *mark => markers(pending).boxed(),
+            Some(pending) if pending.mark == *mark => {
+                let parser = Markers::new(pending.mark.as_str());
+                markers(parser, Vec::new(), pending.output, pending.since).boxed()
+            }
             other => {
-                let mark = mark.as_str().to_owned();
-                // Output from before the call is gone, so a shell turn can
-                // only be read through the mark made for it.
                 self.pending = other;
-                stream::once(async move { Err(AgentError::UnknownMark(mark)) }).boxed()
+                reattach(self.pane.clone(), mark.clone()).boxed()
             }
         }
     }
 }
 
-fn markers(pending: Pending) -> impl futures_util::Stream<Item = Result<Event, AgentError>> {
-    let Pending {
-        mark,
-        output,
-        since,
-    } = pending;
-    let parser = Markers::new(mark.as_str());
+/// Lines of scrollback searched for a turn's markers when reattaching.
+const HISTORY: u32 = 5000;
+
+/// Read a turn this source did not mark, such as one submitted before a
+/// restart. The markers are looked for in the scrollback first and then
+/// in new output. Output written while reattaching can show up twice in
+/// the text, and `took` counts from the reattach.
+fn reattach(pane: Pane, mark: Mark) -> impl futures_util::Stream<Item = Result<Event, AgentError>> {
+    let id = mark.as_str().to_owned();
+    stream::once(async move {
+        if id.len() != 16 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(AgentError::UnknownMark(id));
+        }
+        // Subscribe before capturing, so nothing falls between the two.
+        let output = pane.output().await?;
+        let screen = pane
+            .capture(Capture::visible().history(HISTORY).join())
+            .await?;
+        let since = Instant::now();
+        let mut parser = Markers::resumed(&id);
+        let mut events = Vec::new();
+        for line in scrollback_lines(&screen) {
+            events.extend(parser.feed(format!("{}\n", line.trim_end()).as_bytes(), since));
+        }
+        Ok(markers(parser, events, output, since))
+    })
+    .map(|result| match result {
+        Ok(events) => events.boxed(),
+        Err(error) => stream::once(async move { Err(error) }).boxed(),
+    })
+    .flatten()
+}
+
+/// The complete lines of a joined capture: without trailing blank rows,
+/// and without the line the cursor is on unless the cursor is at its
+/// start, since the program is still writing it.
+fn scrollback_lines(screen: &Screen) -> &[String] {
+    let end = screen
+        .lines
+        .iter()
+        .rposition(|line| !line.trim().is_empty())
+        .map_or(0, |i| i + 1);
+    let lines = &screen.lines[..end];
+    let cursor_row_blank = screen
+        .lines
+        .get(
+            screen
+                .lines
+                .len()
+                .saturating_sub(usize::from(screen.size.1))
+                + usize::from(screen.cursor.1),
+        )
+        .is_none_or(|line| line.trim().is_empty());
+    if cursor_row_blank || lines.is_empty() {
+        lines
+    } else {
+        &lines[..lines.len() - 1]
+    }
+}
+
+/// Events already found, then events found in new output.
+fn markers(
+    parser: Markers,
+    found: Vec<Event>,
+    output: BoxStream<'static, Vec<u8>>,
+    since: Instant,
+) -> impl futures_util::Stream<Item = Result<Event, AgentError>> {
+    let over = parser.state == State::Over;
     stream::unfold(
-        (Some(output), parser, VecDeque::new()),
+        ((!over).then_some(output), parser, VecDeque::from(found)),
         move |(mut output, mut parser, mut queue)| async move {
             loop {
                 if let Some(event) = queue.pop_front() {
@@ -214,7 +281,12 @@ fn markers(pending: Pending) -> impl futures_util::Stream<Item = Result<Event, A
                 }
                 let source = output.as_mut()?;
                 match source.next().await {
-                    Some(bytes) => queue.extend(parser.feed(&bytes, since)),
+                    Some(bytes) => {
+                        queue.extend(parser.feed(&bytes, since));
+                        if parser.state == State::Over {
+                            output = None;
+                        }
+                    }
                     None => {
                         output = None;
                         queue.extend(parser.lost(since));
@@ -258,6 +330,9 @@ struct Markers {
     lines: Vec<String>,
     /// An empty line held back, since the done marker starts with one.
     blank: bool,
+    /// Accept a done marker without its start marker, which may have
+    /// scrolled out of the history.
+    resumed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -276,7 +351,20 @@ impl Markers {
             state: State::Before,
             lines: Vec::new(),
             blank: false,
+            resumed: false,
         }
+    }
+
+    fn resumed(id: &str) -> Self {
+        Self {
+            resumed: true,
+            ..Self::new(id)
+        }
+    }
+
+    fn done_code(&self, line: &str) -> Option<i32> {
+        line.strip_prefix(&self.done)
+            .and_then(|rest| rest.parse::<i32>().ok())
     }
 
     fn feed(&mut self, bytes: &[u8], since: Instant) -> Vec<Event> {
@@ -304,13 +392,13 @@ impl Markers {
                     self.state = State::Inside;
                     events.push(Event::Accepted { prompt: None });
                     events.push(Event::Started);
+                } else if let Some(code) = self.done_code(&line).filter(|_| self.resumed) {
+                    self.state = State::Over;
+                    events.push(self.end(End::Ended, Some(code), since));
                 }
             }
             State::Inside => {
-                if let Some(code) = line
-                    .strip_prefix(&self.done)
-                    .and_then(|rest| rest.parse::<i32>().ok())
-                {
+                if let Some(code) = self.done_code(&line) {
                     self.state = State::Over;
                     events.push(self.end(End::Ended, Some(code), since));
                     return;

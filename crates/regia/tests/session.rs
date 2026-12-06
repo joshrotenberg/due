@@ -117,7 +117,9 @@ async fn a_submitted_prompt_becomes_a_turn() {
     assert_eq!(outcome.end, End::Ended);
     assert_eq!(outcome.text, "hi");
     assert_eq!(outcome.code, Some(1));
-    assert!(session.current_turn().unwrap().is_over());
+    let current = within(session.current_turn()).await.unwrap().unwrap();
+    assert!(current.is_over());
+    assert_eq!(current.turn_ref(), turn.turn_ref());
 
     within(session.ready()).await.unwrap();
     let turn = within(session.submit("echo again")).await.unwrap();

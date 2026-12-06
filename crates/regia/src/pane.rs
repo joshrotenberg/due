@@ -184,6 +184,7 @@ impl<S: Into<String>, const N: usize> From<[S; N]> for Keys {
 pub struct Capture {
     history: u32,
     ansi: bool,
+    join: bool,
 }
 
 impl Capture {
@@ -201,6 +202,13 @@ impl Capture {
     /// Keep colors and attributes as escape sequences.
     pub fn ansi(mut self) -> Self {
         self.ansi = true;
+        self
+    }
+
+    /// Join lines the terminal wrapped, so each entry is one line as the
+    /// program wrote it rather than one row.
+    pub fn join(mut self) -> Self {
+        self.join = true;
         self
     }
 }
@@ -450,6 +458,9 @@ impl Pane {
         let mut cmd = Cmd::new("capture-pane").args(["-p", "-t", &self.id]);
         if capture.ansi {
             cmd = cmd.arg("-e");
+        }
+        if capture.join {
+            cmd = cmd.arg("-J");
         }
         if capture.history > 0 {
             cmd = cmd.args(["-S", &format!("-{}", capture.history)]);

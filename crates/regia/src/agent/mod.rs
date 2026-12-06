@@ -215,6 +215,8 @@ pub struct Launched {
 /// A point in a session that a turn's events are read from. What it
 /// holds depends on the agent, such as a transcript offset or a marker.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(transparent))]
 pub struct Mark(String);
 
 impl Mark {

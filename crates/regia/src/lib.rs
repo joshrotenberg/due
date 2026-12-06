@@ -30,4 +30,4 @@ pub use agent::{Agent, Shell, TurnSource};
 pub use pane::{Pane, PaneError, Spawn};
 pub use server::{Server, ServerError};
 pub use session::{AnySession, Driver, Refusal, Session, SessionError};
-pub use turn::{Turn, TurnError};
+pub use turn::{Turn, TurnError, TurnRef};
