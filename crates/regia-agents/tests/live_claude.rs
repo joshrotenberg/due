@@ -87,12 +87,20 @@ async fn a_turn_runs_is_read_back_and_the_session_stops() {
         .session_id()
         .expect("a session id before the first turn");
     ready(&session).await;
+    // Claude Code writes the record of its process a moment after it
+    // draws its composer.
+    let holder = within(15, async {
+        loop {
+            if let Ok(Some(holder)) = Claude::new().in_use(&id) {
+                return holder;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await;
     assert!(
-        matches!(
-            Claude::new().in_use(&id),
-            Ok(Some(regia::agent::Holder::Process { .. }))
-        ),
-        "the running TUI holds its session"
+        matches!(holder, regia::agent::Holder::Process { .. }),
+        "the running TUI holds its session: {holder:?}"
     );
 
     let turn = within(60, session.submit("Reply with only the word ok."))

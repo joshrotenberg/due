@@ -7,7 +7,8 @@
 //! pipelines and races are ordinary futures over [`Turn`].
 //!
 //! Dropping a fleet stops nothing. Sessions end only through
-//! [`Fleet::stop`], [`Fleet::shutdown`] or the session's own calls.
+//! [`Fleet::stop`], [`Fleet::kill`], [`Fleet::shutdown`] or the session's
+//! own calls.
 
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -415,6 +416,42 @@ impl Fleet {
                 (session.name().to_owned(), result)
             })
             .collect())
+    }
+
+    /// End every session `query` matches now, with its program, whether
+    /// or not the registry has its agent. Returns the names of the
+    /// sessions ended. A query with [`Query::ready`] matches only
+    /// sessions whose agents this fleet knows.
+    pub async fn kill(&self, query: &Query) -> Result<Vec<String>, FleetError> {
+        let mut killed = Vec::new();
+        for info in self.list().await? {
+            if !query.matches(&info) {
+                continue;
+            }
+            if query.ready {
+                let ready = match self.get(&info.name).await {
+                    Ok(session) => session.status().await? == Status::Ready,
+                    Err(FleetError::NotFound(_) | FleetError::UnknownAgent { .. }) => false,
+                    Err(error) => return Err(error),
+                };
+                if !ready {
+                    continue;
+                }
+            }
+            let pane = match self.shared.server.pane(&info.name).await {
+                Ok(pane) => pane,
+                // Gone since the listing.
+                Err(PaneError::Gone) => continue,
+                Err(error) => return Err(error.into()),
+            };
+            match pane.kill().await {
+                Ok(()) | Err(PaneError::Gone) => {}
+                Err(error) => return Err(error.into()),
+            }
+            lock(&self.shared.sessions).remove(&info.name);
+            killed.push(info.name);
+        }
+        Ok(killed)
     }
 
     /// Stop every session, killing any that does not exit in a few

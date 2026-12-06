@@ -301,6 +301,46 @@ async fn unknown_agents_are_listed_but_not_opened() {
 }
 
 #[tokio::test]
+async fn kill_ends_sessions_whatever_their_agent() {
+    let Some(run) = Running::start().await else {
+        return;
+    };
+    let fleet = run.fleet().build();
+    run.shell(&fleet, "a", "impl").await;
+    run.shell(&fleet, "b", "review").await;
+    run.shell(&fleet, "c", "review").await;
+
+    // A handle without the agent cannot open the sessions, but ends them.
+    let stranger = Fleet::builder(run.server.clone(), Registry::new()).build();
+    let killed = within(stranger.kill(&Query::all().label("role", "review")))
+        .await
+        .unwrap();
+    assert_eq!(killed, ["b", "c"]);
+    let again = within(stranger.kill(&Query::all().name("b")))
+        .await
+        .unwrap();
+    assert!(again.is_empty());
+    // Whether a session is ready is the agent's to say.
+    let ready = within(stranger.kill(&Query::all().ready())).await.unwrap();
+    assert!(ready.is_empty());
+    let names: Vec<_> = within(fleet.list())
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|i| i.name)
+        .collect();
+    assert_eq!(names, ["a"]);
+
+    let ready = within(fleet.kill(&Query::all().ready())).await.unwrap();
+    assert_eq!(ready, ["a"]);
+    assert!(within(fleet.list()).await.unwrap().is_empty());
+    assert!(matches!(
+        within(fleet.get("a")).await,
+        Err(FleetError::NotFound(_))
+    ));
+}
+
+#[tokio::test]
 async fn shutdown_stops_everything_and_the_server() {
     let Some(run) = Running::start().await else {
         return;
