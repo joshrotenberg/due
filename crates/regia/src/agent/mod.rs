@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime};
 use futures_util::future::BoxFuture;
 use futures_util::stream::BoxStream;
 
-use crate::pane::{Keys, Pane, PaneError, Screen, Spawn};
+use crate::pane::{Capture, Keys, Pane, PaneError, Screen, Spawn};
 
 pub use shell::Shell;
 
@@ -31,6 +31,15 @@ pub trait Agent: Send + Sync + 'static {
 
     /// The program to run for a new or resumed session.
     fn launch(&self, ctx: &LaunchCtx) -> Result<Launch, AgentError>;
+
+    /// How to capture the screen that [`Agent::classify`] and
+    /// [`Agent::draft`] read. The default is the visible screen as text.
+    /// An agent that tells text apart by its attributes, such as a dim
+    /// placeholder in an empty input area, asks for [`Capture::ansi`].
+    /// Errors that carry a screen report it without escape sequences.
+    fn capture(&self) -> Capture {
+        Capture::visible()
+    }
 
     /// What the program is doing, judged from its screen. Never returns
     /// [`Status::Exited`]: the session layer reports that from the pane.

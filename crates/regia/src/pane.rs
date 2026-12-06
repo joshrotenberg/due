@@ -238,6 +238,58 @@ impl Screen {
     pub fn contains(&self, needle: &str) -> bool {
         self.lines.iter().any(|line| line.contains(needle))
     }
+
+    /// The same screen with escape sequences removed, as a capture without
+    /// [`Capture::ansi`] would give it.
+    pub fn without_ansi(&self) -> Screen {
+        Screen {
+            lines: self.lines.iter().map(|line| strip_ansi(line)).collect(),
+            ..self.clone()
+        }
+    }
+}
+
+/// `line` without escape sequences (CSI such as colors, OSC such as
+/// hyperlinks and titles, character set selection) and without control
+/// characters other than tab.
+pub fn strip_ansi(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' => match chars.next() {
+                // CSI: parameters up to a final byte.
+                Some('[') => {
+                    for c in chars.by_ref() {
+                        if ('\u{40}'..='\u{7e}').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                // OSC: up to BEL or ESC \.
+                Some(']') => {
+                    while let Some(c) = chars.next() {
+                        if c == '\u{7}' {
+                            break;
+                        }
+                        if c == '\u{1b}' {
+                            chars.next_if_eq(&'\\');
+                            break;
+                        }
+                    }
+                }
+                // Character set selection takes one more character.
+                Some('(' | ')' | '*' | '+') => {
+                    chars.next();
+                }
+                _ => {}
+            },
+            '\t' => out.push(c),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// The state tmux reports for a pane.
@@ -1024,6 +1076,26 @@ mod tests {
                 created: UNIX_EPOCH + Duration::from_secs(1_700_000_000),
             }
         );
+    }
+
+    #[test]
+    fn escape_sequences_are_stripped() {
+        assert_eq!(
+            strip_ansi("\x1b[1m\x1b[38;2;186;130;255m»\x1b[0m \x1b[2mAsk\x1b[0m"),
+            "» Ask"
+        );
+        assert_eq!(
+            strip_ansi("a\x1b]8;;https://x\x1b\\link\x1b]8;;\x07b\x1b(B"),
+            "alinkb"
+        );
+        let screen = Screen {
+            lines: vec!["\x1b[2mhint\x1b[0m".into(), "plain".into()],
+            cursor: (1, 0),
+            size: (80, 24),
+        };
+        let plain = screen.without_ansi();
+        assert_eq!(plain.lines, ["hint", "plain"]);
+        assert_eq!(plain.cursor, (1, 0));
     }
 
     #[test]

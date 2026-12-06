@@ -1,0 +1,19 @@
+[package]
+name = "regia-agents"
+version = "0.1.0"
+description = "Claude Code and Codex agents for regia"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+due-session.workspace = true
+futures-util = { workspace = true, features = ["alloc"] }
+regia.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "time"] }

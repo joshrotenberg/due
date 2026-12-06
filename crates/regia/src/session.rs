@@ -529,12 +529,18 @@ impl<A: ?Sized + Agent> Session<A> {
         if !state.alive {
             return Ok(Status::Exited(state.exit));
         }
-        let screen = self.capture().await?;
+        let screen = self.observe().await?;
         Ok(self.agent.classify(&screen))
     }
 
+    /// The visible screen as text, without colors or attributes.
     pub async fn capture(&self) -> Result<Screen, SessionError> {
         Ok(self.shared.pane.capture(Capture::visible()).await?)
+    }
+
+    /// The screen as the agent reads it, which may keep attributes.
+    async fn observe(&self) -> Result<Screen, SessionError> {
+        Ok(self.shared.pane.capture(self.agent.capture()).await?)
     }
 
     /// Who besides regia is attached.
@@ -748,7 +754,7 @@ impl<A: ?Sized + Agent> Session<A> {
         let deadline = Some(Instant::now() + limit);
         let mut changes = self.shared.pane.changes().await?;
         loop {
-            let screen = self.capture().await?;
+            let screen = self.observe().await?;
             if done(&screen) {
                 return Ok((true, screen));
             }
@@ -865,7 +871,7 @@ impl<A: ?Sized + Agent> Driver<A> {
             return Err(PaneError::InvalidInput("the prompt is empty".into()).into());
         }
         self.guard().await?;
-        let screen = session.capture().await?;
+        let screen = session.observe().await?;
         let status = agent.classify(&screen);
         if let Some(turn) = session.local_turn().filter(|turn| !turn.is_over()) {
             if status != Status::Ready {
@@ -889,11 +895,19 @@ impl<A: ?Sized + Agent> Driver<A> {
                     if matches!(agent.draft(&screen, &typed), Draft::Exact | Draft::Partial) =>
                 {
                     if journaled != prompt {
-                        return Err(Refusal::DraftConflict { screen }.into());
+                        return Err(Refusal::DraftConflict {
+                            screen: screen.without_ansi(),
+                        }
+                        .into());
                     }
                     self.clear().await?;
                 }
-                _ => return Err(Refusal::DraftConflict { screen }.into()),
+                _ => {
+                    return Err(Refusal::DraftConflict {
+                        screen: screen.without_ansi(),
+                    }
+                    .into());
+                }
             },
             other => return Err(Refusal::NotReady(other).into()),
         }
@@ -918,7 +932,9 @@ impl<A: ?Sized + Agent> Driver<A> {
             .await?;
         if !shown {
             return Err(SessionError::NotSubmitted {
-                reason: Refusal::DraftConflict { screen },
+                reason: Refusal::DraftConflict {
+                    screen: screen.without_ansi(),
+                },
             });
         }
         if let Err(SessionError::Refused(reason)) = self.guard().await {

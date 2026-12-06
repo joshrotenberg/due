@@ -9,6 +9,7 @@ members = [
     "crates/due-session",
     "crates/due-skills",
     "crates/regia",
+    "crates/regia-agents",
     "examples/core-compare",
 ]
 default-members = ["crates/due-cli"]
@@ -29,6 +30,7 @@ due-plugin = { path = "crates/due-plugin" }
 due-recall = { path = "crates/due-recall" }
 due-skills = { path = "crates/due-skills" }
 due-session = { path = "crates/due-session" }
+regia = { path = "crates/regia" }
 
 clap = "4.5"
 claude-wrapper = { version = "=0.14.14", default-features = false, features = ["async", "json"] }

@@ -16,7 +16,7 @@ use super::{
     Agent, AgentError, Draft, End, Event, Launch, LaunchCtx, Launched, Mark, Outcome, Status,
     TurnSource,
 };
-use crate::pane::{Capture, Keys, Pane, Screen};
+use crate::pane::{Capture, Keys, Pane, Screen, strip_ansi};
 use crate::server::new_token;
 
 const START: &str = "regia-start";
@@ -375,7 +375,7 @@ impl Markers {
         self.buffer.extend_from_slice(bytes);
         while let Some(end) = self.buffer.iter().position(|&b| b == b'\n') {
             let raw: Vec<u8> = self.buffer.drain(..=end).collect();
-            let line = plain(&String::from_utf8_lossy(&raw[..end]));
+            let line = strip_ansi(&String::from_utf8_lossy(&raw[..end]));
             self.line(line, since, &mut events);
             if self.state == State::Over {
                 self.buffer.clear();
@@ -438,48 +438,6 @@ impl Markers {
             code,
         })
     }
-}
-
-/// A line of terminal output without escape sequences, carriage returns
-/// or other control characters except tabs.
-fn plain(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\u{1b}' => match chars.next() {
-                // CSI: parameters up to a final byte.
-                Some('[') => {
-                    for c in chars.by_ref() {
-                        if ('\u{40}'..='\u{7e}').contains(&c) {
-                            break;
-                        }
-                    }
-                }
-                // OSC: up to BEL or ESC \.
-                Some(']') => {
-                    while let Some(c) = chars.next() {
-                        if c == '\u{7}' {
-                            break;
-                        }
-                        if c == '\u{1b}' {
-                            chars.next_if_eq(&'\\');
-                            break;
-                        }
-                    }
-                }
-                // Character set selection takes one more character.
-                Some('(' | ')' | '*' | '+') => {
-                    chars.next();
-                }
-                _ => {}
-            },
-            '\t' => out.push(c),
-            c if c.is_control() => {}
-            c => out.push(c),
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -617,7 +575,7 @@ mod tests {
     #[test]
     fn escape_sequences_are_removed() {
         assert_eq!(
-            plain("\x1b]0;title\x07a\x1b[31mb\x1b(Bc\x1b]8;;\x1b\\d\te\x08"),
+            strip_ansi("\x1b]0;title\x07a\x1b[31mb\x1b(Bc\x1b]8;;\x1b\\d\te\x08"),
             "abcd\te"
         );
     }
