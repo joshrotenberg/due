@@ -136,7 +136,7 @@ async fn the_server_offers_only_tools_that_read() {
         .map(|t| t["name"].as_str().unwrap().to_string())
         .collect();
     names.sort();
-    assert_eq!(names, vec!["find", "search", "sessions"]);
+    assert_eq!(names, vec!["find", "index", "search", "sessions"]);
 }
 
 #[test]
@@ -219,7 +219,7 @@ async fn oversized_regex_is_an_invalid_query_before_index_refresh_through_mcp() 
         error.contains("Compiled regex exceeds size limit"),
         "{error}"
     );
-    assert!(!f.paths.home.join("index.db").exists());
+    assert!(!f.paths.home.join(due_recall::index::file_name()).exists());
 }
 
 #[cfg(feature = "mcp")]
@@ -234,5 +234,5 @@ async fn invalid_since_is_an_invalid_query_before_index_refresh_through_mcp() {
     assert!(result.is_error);
     let error = result.all_text();
     assert!(error.starts_with("invalid query"), "{error}");
-    assert!(!f.paths.home.join("index.db").exists());
+    assert!(!f.paths.home.join(due_recall::index::file_name()).exists());
 }

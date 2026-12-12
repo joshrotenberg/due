@@ -256,7 +256,7 @@ fn an_unindexed_file_above_the_title_scan_budget_keeps_head_tail_metadata() {
     let d = sessions::show(&ctx, ID_A, None).unwrap();
     assert_eq!(d.row.meta.title.as_deref(), Some("generated"));
     assert_eq!(d.row.meta.title_source, Some(TitleSource::Generated));
-    assert!(!ctx.paths.home.join("index.db").exists());
+    assert!(!ctx.paths.home.join(due_recall::index::file_name()).exists());
     assert!(path.exists());
 }
 

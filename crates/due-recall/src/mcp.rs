@@ -48,6 +48,7 @@ pub const MAX_CONCURRENT_QUERIES: usize = 1;
 pub const RECALL_INSTRUCTIONS: &str = "\
 The session_* tools report what local sessions are doing now. Use recall_search to scan \
 indexed history widely and cheaply, and recall_find to locate where something was said. \
+When results report pending sessions, call recall_index until pending is 0. \
 Read the prompt, steers, and answer with session_last, passing the session ID as id and the match's turn as turn. \
 Use types=[\"note\",\"tool\"] for notes and tool calls. For other record types, use recall_sessions \
 with action=transcript and the match index as offset to read the exact record. Set \
@@ -115,6 +116,17 @@ enum SessionsAction {
     Show,
     Transcript,
     Text,
+}
+
+/// Default and largest time budget for one index call.
+const INDEX_DEFAULT_MS: u64 = 60_000;
+const INDEX_MAX_MS: u64 = 300_000;
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct IndexInput {
+    /// Time budget in milliseconds (default 60000, at most 300000). Files already started
+    /// finish, so a call can run slightly longer.
+    budget_ms: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -553,6 +565,7 @@ fn build_router(
     let sessions_name = &recall.sessions_name;
     let search_name = format!("{prefix}search");
     let find_name = format!("{prefix}find");
+    let index_name = format!("{prefix}index");
 
     let sessions_tool = ToolBuilder::new(sessions_name)
         .title("Sessions")
@@ -646,6 +659,42 @@ fn build_router(
         )
         .build();
 
+    let index_tool = ToolBuilder::new(&index_name)
+        .title("Index sessions")
+        .description(format!(
+            "Use {index_name} to bring the search index up to date when {search_name} or \
+             {find_name} report pending sessions. Indexes for up to budget_ms (default 60000, \
+             at most 300000) and returns the refresh report. Call it again while pending is \
+             above 0; each call advances the index. Reads sessions and writes only the \
+             index. Costs no model tokens."
+        ))
+        .read_only_safe()
+        .extractor_handler(
+            recall.clone(),
+            |State(recall): State<Arc<Recall>>,
+             context: Context,
+             RecallInput(input): RecallInput<IndexInput>| async move {
+                recall
+                    .tool(context, move |recall| {
+                        let ms = input
+                            .budget_ms
+                            .unwrap_or(INDEX_DEFAULT_MS)
+                            .min(INDEX_MAX_MS);
+                        match sessions::index_within(
+                            &recall.ctx,
+                            std::time::Duration::from_millis(ms),
+                        ) {
+                            Ok(report) => json_result(&report, recall.opts),
+                            Err(error) => {
+                                Ok(QueryError::from_session(error).tool_result(recall.opts))
+                            }
+                        }
+                    })
+                    .await
+            },
+        )
+        .build();
+
     let state = recall.clone();
     let session_resource = ResourceTemplateBuilder::new("session://{provider}/{id}")
         .name("Session")
@@ -706,6 +755,7 @@ fn build_router(
         .tool(sessions_tool)
         .tool(search_tool)
         .tool(find_tool)
+        .tool(index_tool)
         .resource_template(session_resource)
         .resource_template(transcript_resource)
 }

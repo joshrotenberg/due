@@ -129,7 +129,7 @@ fn recall_builds_its_index_only_in_the_resolved_cache_directory() {
 
         let hits = run(&["search", "index"]);
         assert_eq!(hits["sessions_matched"], 1);
-        let index = expected.join("index.db");
+        let index = expected.join(due_recall::index::file_name());
         assert!(index.is_file(), "{}", index.display());
 
         let report = run(&["doctor"]);
@@ -365,7 +365,7 @@ fn all_seven_commands_read_fixture_history_as_json() {
 
     let indexed = success(&f, &["index", "--rebuild"]);
     assert_eq!(indexed["refresh"]["reindexed"], 2);
-    assert!(f.paths.home.join("index.db").is_file());
+    assert!(f.paths.home.join(due_recall::index::file_name()).is_file());
 
     let report = success(&f, &["doctor"]);
     assert_eq!(report["ok"], true);

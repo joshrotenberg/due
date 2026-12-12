@@ -369,6 +369,46 @@ mod enabled {
     }
 
     #[tokio::test]
+    async fn recall_index_finishes_an_index_the_search_budget_left_pending() {
+        let f = Fixture::new();
+        f.claude("-w", ID_A, &[claude_user("/w", "needle one")], 20);
+        f.codex(
+            ID_B,
+            &[
+                codex_meta("/other", json!("cli")),
+                codex_user_item("needle two"),
+            ],
+            10,
+        );
+        // No CLI index: the server starts with an empty cache and a zero search budget.
+        let mut peer = Peer::start_with(f.dir.path(), None, |command| {
+            recall_roots(command, &f);
+            command.env("DUE_RECALL_INDEX_BUDGET_MS", "0");
+        });
+        peer.initialize().await;
+        let search = peer.tool("recall_search", json!({"query":"needle"})).await;
+        assert!(
+            search["coverage"]["refresh"]["pending"].as_u64().unwrap() > 0,
+            "{search}"
+        );
+        assert!(
+            search["note"]
+                .as_str()
+                .unwrap()
+                .contains("recall index tool"),
+            "{search}"
+        );
+
+        let report = peer.tool("recall_index", json!({"budget_ms": 60000})).await;
+        assert_eq!(report["pending"], 0, "{report}");
+        assert_eq!(report["failed"], 0, "{report}");
+
+        let search = peer.tool("recall_search", json!({"query":"needle"})).await;
+        assert_eq!(search["sessions_matched"], 2, "{search}");
+        assert_eq!(search["coverage"]["refresh"]["pending"], 0, "{search}");
+    }
+
+    #[tokio::test]
     async fn refused_or_unopenable_recall_home_keeps_other_tools_available() {
         for (legacy, message) in [
             (true, "protected legacy index"),
@@ -523,7 +563,7 @@ mod enabled {
             json!({"kind":"session_lookup","message":message}),
         );
 
-        fs::create_dir_all(f.paths.home.join("index.db")).unwrap();
+        fs::create_dir_all(f.paths.home.join(due_recall::index::file_name())).unwrap();
         let index_error = peer
             .call(
                 "tools/call",
@@ -546,7 +586,7 @@ mod enabled {
                 "-c",
                 "import sqlite3, sys\nwith sqlite3.connect(sys.argv[1]) as db:\n    db.execute('BEGIN IMMEDIATE')\n    print('ready', flush=True)\n    sys.stdin.read()",
             ])
-            .arg(f.paths.home.join("index.db"))
+            .arg(f.paths.home.join(due_recall::index::file_name()))
             .env("HOME", f.dir.path())
             .env_remove("CODEX_HOME")
             .env_remove("CLAUDE_CONFIG_DIR")

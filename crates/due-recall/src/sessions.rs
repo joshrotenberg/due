@@ -1054,7 +1054,7 @@ pub(crate) fn search_inner(
     });
     let stale_note = (refresh.pending > 0 || refresh.failed > 0).then(|| {
         format!(
-            "{} session files were not indexed within the {} ms budget and {} could not be read; run `due recall index` to finish",
+            "{} session files were not indexed within the {} ms budget and {} could not be read; run `due recall index`, or call the recall index tool until pending is 0, to finish",
             refresh.pending, ctx.limits.index_budget_ms, refresh.failed
         )
     });
@@ -1197,6 +1197,22 @@ pub fn reindex(ctx: &Ctx, rebuild: bool) -> Result<RefreshReport, Error> {
     }
     let mut idx = Index::open(&ctx.paths, &ctx.limits)?;
     Ok(idx.refresh(&ctx.paths, &ctx.limits, &RefreshOpts::default())?)
+}
+
+/// Advances the index for at most `budget`, for callers that cannot run `due recall index`.
+/// Files already started finish, so the call can run a little past the budget; the report's
+/// `pending` says how many files remain.
+pub fn index_within(ctx: &Ctx, budget: Duration) -> Result<RefreshReport, Error> {
+    let mut idx = Index::open(&ctx.paths, &ctx.limits)?;
+    Ok(idx
+        .refresh(
+            &ctx.paths,
+            &ctx.limits,
+            &RefreshOpts {
+                budget: Some(budget),
+            },
+        )
+        .map_err(|e| idx.classify_error(e))?)
 }
 
 pub fn index_status(ctx: &Ctx) -> Result<Option<index::IndexStatus>, Error> {

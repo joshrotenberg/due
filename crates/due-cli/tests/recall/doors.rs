@@ -465,7 +465,7 @@ fn oversized_regex_is_an_invalid_query_before_index_refresh_through_cli() {
         error.contains("Compiled regex exceeds size limit"),
         "{error}"
     );
-    assert!(!f.paths.home.join("index.db").exists());
+    assert!(!f.paths.home.join(due_recall::index::file_name()).exists());
 }
 
 #[test]
@@ -475,7 +475,7 @@ fn invalid_since_is_an_invalid_query_before_index_refresh_through_cli() {
     assert_eq!(out.status.code(), Some(1));
     let error = String::from_utf8(out.stderr).unwrap();
     assert!(error.starts_with("due recall: invalid query"), "{error}");
-    assert!(!f.paths.home.join("index.db").exists());
+    assert!(!f.paths.home.join(due_recall::index::file_name()).exists());
 }
 
 #[cfg(feature = "mcp-stdio")]

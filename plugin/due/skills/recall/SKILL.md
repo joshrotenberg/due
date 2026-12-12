@@ -29,8 +29,11 @@ For a path `PATH`, use `due skills show PATH` in the CLI or `skill://due/PATH`
 over MCP.
 See `setup/SKILL.md` to install the SessionStart hook or connect the MCP server.
 
-Recall caches its index at `~/.cache/due/recall/index.db`, or
-`$XDG_CACHE_HOME/due/recall/index.db` when `XDG_CACHE_HOME` is absolute.
+Recall caches its index at `~/.cache/due/recall/index-*.db`, or
+`$XDG_CACHE_HOME/due/recall/index-*.db` when `XDG_CACHE_HOME` is absolute.
+The file name carries the index format version, so two Due versions on one
+machine each keep their own file instead of rebuilding the other's. A new
+format removes the older files the first time it creates its own.
 Set `DUE_RECALL_HOME` to override the cache directory. You can safely
 delete the Recall cache directory. The next `due recall find`, `due recall search`, or
 `due recall index` rebuilds it. The `DUE_RECALL_*` settings take precedence
@@ -42,6 +45,12 @@ the index before printing its JSON result. The `DUE_RECALL_INDEX_BUDGET_MS` sett
 to 15000 ms. After it expires, workers start no more files and finish
 files they already started, which can run past the budget.
 `due recall index` builds the whole index without a time budget.
+When a result reports pending sessions (`coverage.refresh.pending` above 0,
+or a note that session files were not indexed), the index is behind and
+the result may miss recent or unindexed sessions. With MCP only, call
+`recall_index` and repeat while `pending` is above 0; each call advances the
+index by up to `budget_ms`. Then rerun the search. From a shell, run
+`due recall index`.
 On a terminal, progress starts on stderr after `DUE_RECALL_PROGRESS_AFTER_MS`
 (default 1000 ms), when a worker returns. With stderr redirected, progress
 is off unless enabled by `DUE_RECALL_PROGRESS`.

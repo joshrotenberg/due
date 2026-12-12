@@ -46,8 +46,18 @@ fn assert_build_advice(f: &Fixture) {
 #[test]
 fn checkpointed_index_without_writable_files_or_sidecars_still_returns_hits() {
     let f = fixture();
-    assert!(!f.paths.home.join("index.db-wal").exists());
-    assert!(!f.paths.home.join("index.db-shm").exists());
+    assert!(
+        !f.paths
+            .home
+            .join(format!("{}-wal", due_recall::index::file_name()))
+            .exists()
+    );
+    assert!(
+        !f.paths
+            .home
+            .join(format!("{}-shm", due_recall::index::file_name()))
+            .exists()
+    );
     let before = fs::read(db_path(&f.paths)).unwrap();
     let _readonly = ReadOnly::new(&f.paths.home);
     assert_eq!(
@@ -63,7 +73,12 @@ fn checkpointed_index_without_writable_files_or_sidecars_still_returns_hits() {
     assert_eq!(result.hits[0].row.session_id, ID_A);
     assert_stale(&f, &result);
     assert_eq!(before, fs::read(db_path(&f.paths)).unwrap());
-    assert!(!f.paths.home.join("index.db-shm").exists());
+    assert!(
+        !f.paths
+            .home
+            .join(format!("{}-shm", due_recall::index::file_name()))
+            .exists()
+    );
     assert_eq!(
         fs::metadata(&f.paths.home).unwrap().permissions().mode() & 0o777,
         0o500
@@ -163,9 +178,13 @@ fn wal_writer(f: &Fixture) -> Connection {
         .execute_batch("PRAGMA wal_autocheckpoint = 0; UPDATE records SET text = 'walneedle';")
         .unwrap();
     assert!(
-        fs::metadata(f.paths.home.join("index.db-wal"))
-            .unwrap()
-            .len()
+        fs::metadata(
+            f.paths
+                .home
+                .join(format!("{}-wal", due_recall::index::file_name()))
+        )
+        .unwrap()
+        .len()
             > 0
     );
     writer
@@ -177,9 +196,13 @@ fn rollback_journal_cannot_leak_uncommitted_rows_into_a_snapshot() {
     let writer = Connection::open(db_path(&f.paths)).unwrap();
     writer.execute_batch("PRAGMA journal_mode = DELETE; BEGIN IMMEDIATE; UPDATE records SET text = 'uncommittedneedle';").unwrap();
     assert!(
-        fs::metadata(f.paths.home.join("index.db-journal"))
-            .unwrap()
-            .len()
+        fs::metadata(
+            f.paths
+                .home
+                .join(format!("{}-journal", due_recall::index::file_name()))
+        )
+        .unwrap()
+        .len()
             > 0
     );
     let readonly = ReadOnly::new(&f.paths.home);
@@ -301,9 +324,13 @@ fn main_file_checkpoint_between_open_and_search_completion_returns_snapshot_chan
                 .unwrap();
             assert_eq!(busy, 0);
             assert_eq!(
-                fs::metadata(f.paths.home.join("index.db-wal"))
-                    .unwrap()
-                    .len(),
+                fs::metadata(
+                    f.paths
+                        .home
+                        .join(format!("{}-wal", due_recall::index::file_name()))
+                )
+                .unwrap()
+                .len(),
                 0
             );
             assert_ne!(before, fs::read(db_path(&f.paths)).unwrap());

@@ -68,7 +68,12 @@ fn immutable_uri_preserves_reserved_characters_and_unicode_in_paths() {
         cli(&f, "checkpointneedle"),
         serde_json::to_value(result).unwrap()
     );
-    assert!(!f.paths.home.join("index.db-shm").exists());
+    assert!(
+        !f.paths
+            .home
+            .join(format!("{}-shm", due_recall::index::file_name()))
+            .exists()
+    );
 }
 
 #[test]
@@ -84,9 +89,13 @@ fn readonly_wal_search_includes_committed_rows_not_yet_checkpointed() {
         .unwrap();
     assert_eq!(fs::read(path).unwrap(), checkpoint);
     assert!(
-        fs::metadata(f.paths.home.join("index.db-wal"))
-            .unwrap()
-            .len()
+        fs::metadata(
+            f.paths
+                .home
+                .join(format!("{}-wal", due_recall::index::file_name()))
+        )
+        .unwrap()
+        .len()
             > 0
     );
     let _readonly = ReadOnly::new(&f.paths.home);

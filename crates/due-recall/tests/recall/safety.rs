@@ -82,9 +82,9 @@ async fn everything_trovador_writes_is_private_to_the_user() {
     // An install from before the fix: a 0755 home and a 0644 index.
     std::fs::create_dir_all(&home).unwrap();
     std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::fs::write(home.join("index.db"), b"").unwrap();
+    std::fs::write(home.join(due_recall::index::file_name()), b"").unwrap();
     std::fs::set_permissions(
-        home.join("index.db"),
+        home.join(due_recall::index::file_name()),
         std::fs::Permissions::from_mode(0o644),
     )
     .unwrap();
