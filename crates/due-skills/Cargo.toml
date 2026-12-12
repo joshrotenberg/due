@@ -9,9 +9,7 @@ description = "The Agent Skills embedded in Due"
 
 [features]
 mcp-stdio = []
-pilot = []
 recall = []
-rpc = []
 
 [dev-dependencies]
 regex.workspace = true

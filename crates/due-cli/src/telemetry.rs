@@ -185,13 +185,6 @@ pub fn start(run: &RunArgs) -> Result<(Progress, Option<TraceGuard>), RunError> 
     ))
 }
 
-#[cfg(feature = "pilot")]
-pub(crate) fn write_env_warnings(env: &InvocationEnv, launching: bool) {
-    for_each_env_warning(env, launching, |message| {
-        let _ = writeln!(io::stderr().lock(), "{message}");
-    });
-}
-
 fn for_each_env_warning(env: &InvocationEnv, launching: bool, mut report: impl FnMut(String)) {
     if launching {
         for name in &env.not_set {

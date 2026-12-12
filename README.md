@@ -45,11 +45,9 @@ plugin setup, updates, and rollback.
 | --- | --- |
 | `due run` | Run one foreground assignment. Use `--resume ID` to continue saved native history in a later invocation. See the [CLI reference](docs/src/run/index.md). |
 | `due session` | List, inspect, follow, and wait on local Claude Code and Codex sessions. See [Sessions](docs/src/sessions/index.md#sessions). |
-| `due pilot` | Drive a Claude Code or Codex TUI that a person can watch or take over. Needs the `pilot` feature and tmux. See [Pilot](docs/src/driving/pilot.md#pilot). |
 | `due recall` | Search and read past Claude Code and Codex sessions. See [Recall](docs/src/sessions/recall.md#recall). |
 | `due repl` | Use Due's MCP tools in a terminal with a separate installation of mcp-repl. See [REPL](docs/src/mcp/repl.md#repl). |
 | `due mcp` | Give an MCP client multiple live workers, named profiles, follow-ups, session items, and approval handling over stdio. See the [MCP guide](plugin/due/skills/setup/references/mcp.md). |
-| `due rpc` | Control a single resident worker from a custom JSON-RPC stdio client. Needs the `rpc` feature. See the [wire reference](docs/src/mcp/rpc.md). |
 | `due plugin` | Install, inspect, or remove the Agent Skills included in this build in Claude Code, Codex, or both, with `install`, `status`, and `uninstall`. See the [plugin setup guide](docs/src/install.md#install-the-bundled-plugin). |
 
 The default build includes `due run`, `due recall`, and `due mcp`, including
@@ -59,8 +57,8 @@ also includes `due repl`. Configure an MCP client to launch
 
 `due script`, the `due-harness` crate, `examples/harness`,
 `examples/session-harness`, `examples/rpc-languages`, and their docs moved to
-the `park/harness` branch. `due rpc` remains available through the opt-in
-`rpc` Cargo feature.
+the `park/harness` branch. `due rpc` and `due pilot` are removed. The `regia`
+crates are kept on the `parked/regia` branch.
 
 Preview plugin setup with `due plugin install --dry-run`. Select one host with
 `due plugin install --host claude` or `due plugin install --host codex`. Check

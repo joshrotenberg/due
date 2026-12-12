@@ -321,12 +321,10 @@ dependencies = [
  "clap",
  "due-core",
  "due-mcp",
- "due-pilot",
  "due-plugin",
  "due-recall",
  "due-session",
  "due-skills",
- "futures-util",
  "humantime",
  "libc",
  "serde",
@@ -334,7 +332,6 @@ dependencies = [
  "shlex",
  "tempfile",
  "tokio",
- "tokio-util",
  "toml",
  "tower-mcp",
  "tracing",
@@ -386,18 +383,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tower-mcp",
-]
-
-[[package]]
-name = "due-pilot"
-version = "0.2.1"
-dependencies = [
- "due-core",
- "due-session",
- "sha2",
- "tempfile",
- "uuid",
- "which",
 ]
 
 [[package]]
@@ -1488,7 +1473,6 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
- "libc",
  "pin-project-lite",
  "tokio",
 ]

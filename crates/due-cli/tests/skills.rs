@@ -31,8 +31,6 @@ const ENTRIES: &[&str] = &[
     "sessions",
     "setup",
     "work-loop",
-    #[cfg(feature = "pilot")]
-    "pilot",
     #[cfg(feature = "recall")]
     "recall",
 ];
@@ -50,8 +48,6 @@ const REFERENCES: &[(&str, &str)] = &[
     ("setup", "mcp"),
     #[cfg(all(unix, feature = "mcp-stdio"))]
     ("setup", "repl"),
-    #[cfg(feature = "rpc")]
-    ("setup", "rpc"),
 ];
 
 struct Standalone {
@@ -339,8 +335,6 @@ fn show_returns_complete_canonical_documents_in_text_and_json() {
         assert_eq!(value["skill"]["description"], item["description"]);
     }
     for (available, name, path) in [
-        (cfg!(feature = "rpc"), "rpc", "setup/references/rpc.md"),
-        (cfg!(feature = "pilot"), "pilot", "pilot/SKILL.md"),
         (cfg!(feature = "recall"), "recall", "recall/SKILL.md"),
         (
             cfg!(feature = "mcp-stdio"),
@@ -438,7 +432,6 @@ fn help_exposes_run_and_skills_routes_without_a_provider() {
         if args == ["--help"] {
             for (name, available) in [
                 ("mcp", cfg!(feature = "mcp-stdio")),
-                ("pilot", cfg!(feature = "pilot")),
                 ("recall", cfg!(feature = "recall")),
                 ("repl", cfg!(all(unix, feature = "mcp-stdio"))),
             ] {
@@ -499,15 +492,16 @@ fn standalone_profile_guide_matches_the_workspace_example() {
     standalone.assert_no_files_written();
 }
 
-#[cfg(not(feature = "pilot"))]
 #[test]
-fn pilot_command_and_guide_are_absent_without_the_feature() {
+fn removed_commands_and_guides_are_absent() {
     let standalone = Standalone::new();
-    for args in [&["pilot", "--help"][..], &["skills", "show", "pilot"]] {
-        let output = standalone.run(args);
-        assert_eq!(output.status.code(), Some(2), "{}", describe(&output));
-        assert!(output.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&output.stderr).contains("pilot"));
+    for name in ["pilot", "rpc"] {
+        for args in [&[name, "--help"][..], &["skills", "show", name]] {
+            let output = standalone.run(args);
+            assert_eq!(output.status.code(), Some(2), "{}", describe(&output));
+            assert!(output.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&output.stderr).contains(name));
+        }
     }
 }
 

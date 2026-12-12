@@ -139,7 +139,7 @@ def render_guides():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("binary", type=Path, help="path to due built with --features pilot,rpc")
+    parser.add_argument("binary", type=Path, help="path to due built with default features")
     args = parser.parse_args()
 
     with tempfile.TemporaryDirectory(prefix="due-book-") as home:

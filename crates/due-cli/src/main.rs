@@ -5,8 +5,6 @@ mod editor;
 mod help;
 #[cfg(feature = "mcp-stdio")]
 mod mcp;
-#[cfg(feature = "pilot")]
-mod pilot;
 mod plugin;
 mod profiles;
 #[cfg(feature = "recall")]
@@ -16,11 +14,7 @@ mod repl;
 mod request;
 use due::result;
 mod result_file;
-#[cfg(feature = "rpc")]
-mod rpc;
 mod session;
-#[cfg(feature = "rpc")]
-mod session_profile;
 mod skills;
 mod telemetry;
 mod trace_summary;
@@ -44,12 +38,8 @@ fn managed_settings_path() -> Option<std::path::PathBuf> {
 #[tokio::main]
 async fn main() -> ExitCode {
     match cli::parse().command {
-        #[cfg(feature = "rpc")]
-        Command::Rpc => rpc::execute().await,
         Command::Run(run) => run_command(*run).await,
         Command::Session(args) => session::execute(&args),
-        #[cfg(feature = "pilot")]
-        Command::Pilot(args) => pilot::execute(&args),
         #[cfg(feature = "recall")]
         Command::Recall(args) => recall::execute(args),
         #[cfg(feature = "mcp-stdio")]

@@ -10,11 +10,6 @@ use clap::{Args, Subcommand};
 
 use crate::cli::Output;
 
-#[cfg(feature = "pilot")]
-pub(crate) use follow::{line as event_line, local_offset};
-#[cfg(feature = "pilot")]
-pub(crate) use wait::parse_timeout;
-
 #[derive(Debug, Args)]
 #[command(after_long_help = crate::help::session(crate::help::SESSION, crate::help::SESSION_OUTPUT))]
 pub struct SessionArgs {

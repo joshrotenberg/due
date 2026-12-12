@@ -26,7 +26,7 @@ jobs:
         with:
           tool: mdbook@0.5.4
       - name: Build Due
-        run: cargo build --locked -p due-cli --features pilot,rpc
+        run: cargo build --locked -p due-cli
       - name: Generate reference and guides
         run: python3 docs/generate.py target/debug/due
       - name: Build the book

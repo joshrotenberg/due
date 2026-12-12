@@ -54,23 +54,10 @@ jobs:
         with:
           python-version: '3.13'
       - run: cargo fmt --all -- --check
-      - if: runner.os == 'Linux'
-        run: |
-          sudo apt-get install -y tmux
-          if ! dpkg --compare-versions "$(tmux -V | cut -d' ' -f2)" ge 3.7; then
-            /home/linuxbrew/.linuxbrew/bin/brew install tmux
-            echo "/home/linuxbrew/.linuxbrew/bin" >> "$GITHUB_PATH"
-          fi
-      - if: runner.os == 'macOS'
-        run: brew install tmux
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
-      - run: cargo clippy --offline --locked -p due-cli --all-targets --features pilot -- -D warnings
-      - run: cargo test --offline --locked -p due-cli --features pilot --test pilot --test skills --test help --test build_info
       - run: cargo clippy --offline --locked -p due-recall --all-targets --all-features -- -D warnings
       - run: cargo test --offline --locked -p due-recall --all-features
-      - run: cargo clippy --locked -p due-cli --all-targets --features rpc -- -D warnings
-      - run: cargo test --locked -p due-cli --features rpc
       - name: Install from source and smoke-test offline commands
         shell: bash
         env:
@@ -98,25 +85,6 @@ jobs:
           info = json.loads(Path('due-installed-build-info.json').read_text())
           assert info['features'] == ['mcp-stdio', 'recall'], info
           PY
-      - name: Install with the RPC feature and smoke-test its commands
-        shell: bash
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/target
-        run: |
-          install_root="$RUNNER_TEMP/due-rpc-install"
-          cargo install --path crates/due-cli --locked --offline --debug --features rpc --root "$install_root"
-          cd "$RUNNER_TEMP"
-          binary="$install_root/bin/due"
-          PATH='' "$binary" build-info --output json > due-rpc-build-info.json
-          PATH='' "$binary" skills show rpc --output json > due-installed-rpc-guide.json
-          PATH='' "$binary" rpc < /dev/null > due-empty-rpc.jsonl
-          python3 - <<'PY'
-          import json
-          from pathlib import Path
-          assert not Path('due-empty-rpc.jsonl').read_bytes()
-          info = json.loads(Path('due-rpc-build-info.json').read_text())
-          assert info['features'] == ['core', 'mcp-stdio', 'recall', 'rpc'], info
-          PY
   compatibility:
     strategy:
       matrix:
@@ -132,10 +100,7 @@ jobs:
           python-version: '3.13'
       - run: cargo clippy --locked -p due-cli --all-targets --no-default-features -- -D warnings
       - run: cargo test --locked -p due-cli --no-default-features
-      - run: cargo clippy --locked -p due-cli --all-targets --no-default-features --features core -- -D warnings
       - run: cargo test --locked -p due-core -p due-core-compare
-      - run: cargo clippy --locked -p due-cli --all-targets --no-default-features --features rpc -- -D warnings
-      - run: cargo test --locked -p due-cli --no-default-features --features rpc --test rpc --test skills --test help
       - run: cargo clippy --locked -p due-cli --all-targets -- -D warnings
       - run: cargo test --locked -p due-cli --test mcp --test skills --test help --test build_info
       - run: cargo clippy --locked -p due-cli --all-targets --no-default-features --features mcp-stdio -- -D warnings
@@ -162,10 +127,6 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.90
       - run: cargo check --locked --workspace
-      - run: cargo check --offline --locked -p due-cli --features pilot
       - run: cargo check --locked -p due-core-compare
       - run: cargo check --locked -p due-cli --no-default-features
-      - run: cargo check --locked -p due-cli --no-default-features --features core
-      - run: cargo check --locked -p due-cli --no-default-features --features rpc
       - run: cargo check --locked -p due-cli
-      - run: cargo check --locked -p due-cli --features rpc
