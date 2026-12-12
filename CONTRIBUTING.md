@@ -131,7 +131,7 @@ providers, and rebuild after any embedded text or plugin package change.
 From the workspace root, use Python 3.13 and mdbook 0.5.4.
 
 ```sh
-cargo build --locked -p due-cli --features pilot,rpc
+cargo build --locked -p due-cli
 python3 docs/generate.py target/debug/due
 mdbook build docs
 python3 docs/check_links.py docs/book
