@@ -63,6 +63,8 @@ pub struct Config {
     pub limits: Limits,
     /// Require callers to select a named worker from this catalog when set.
     pub profiles: Option<ProfileCatalog>,
+    /// Sentence appended to the server instructions, such as a pending plugin update.
+    pub update_notice: Option<String>,
 }
 
 impl Config {
@@ -75,6 +77,7 @@ impl Config {
             codex_binary: None,
             limits: Limits::default(),
             profiles: None,
+            update_notice: None,
         }
     }
 
@@ -275,6 +278,14 @@ fn skill_set() -> tower_mcp::skills::SkillSet {
     set
 }
 
+fn with_update_notice(instructions: impl Into<String>, notice: Option<&str>) -> String {
+    let instructions = instructions.into();
+    match notice {
+        Some(notice) => format!("{instructions}\n\n{notice}"),
+        None => instructions,
+    }
+}
+
 fn router(app: Arc<App>) -> McpRouter {
     let mut spawn_schema =
         serde_json::to_value(schemars::schema_for!(Spawn)).expect("spawn schema serializes");
@@ -307,6 +318,7 @@ fn router(app: Arc<App>) -> McpRouter {
     } else {
         format!("{instructions}\n\n{}", due_recall::mcp::RECALL_INSTRUCTIONS)
     };
+    let instructions = with_update_notice(instructions, app.config.update_notice.as_deref());
     let router = McpRouter::new()
         .skills(skill_set())
         .server_info("due-mcp", env!("CARGO_PKG_VERSION"))
@@ -626,5 +638,16 @@ fn settle(transport: tower_mcp::Result<()>, cleanup: Result<(), BoxError>) -> Re
         (Err(error), _) => Err(error.into()),
         (_, Err(error)) => Err(error),
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod update_notice_tests {
+    use super::with_update_notice;
+
+    #[test]
+    fn appends_the_notice_after_a_blank_line() {
+        assert_eq!(with_update_notice("a", None), "a");
+        assert_eq!(with_update_notice("a", Some("b")), "a\n\nb");
     }
 }
