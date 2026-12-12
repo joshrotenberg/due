@@ -165,9 +165,11 @@ fn list_codex_mcp(
             });
         }
     }
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("{} failed to start: {error}", binary.display()))?;
+    let entry = due_session::spawn::enter();
+    let child = command.spawn();
+    drop(entry);
+    let mut child =
+        child.map_err(|error| format!("{} failed to start: {error}", binary.display()))?;
     let read = |pipe: Option<Box<dyn Read + Send>>, limit: u64| {
         let (send, receive) = mpsc::channel();
         if let Some(pipe) = pipe {

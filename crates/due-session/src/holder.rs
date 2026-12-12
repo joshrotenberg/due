@@ -60,7 +60,7 @@ impl Host for Machine {
         if utc {
             command.env("TZ", "UTC");
         }
-        let output = command.output()?;
+        let output = crate::spawn::output(&mut command)?;
         Ok((
             output.status.success(),
             String::from_utf8_lossy(&output.stdout).into_owned(),
