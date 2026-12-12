@@ -31,6 +31,7 @@ mod last;
 mod provider;
 mod query_error;
 pub mod redact;
+pub mod spawn;
 mod status;
 mod turn;
 mod wait;

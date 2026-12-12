@@ -519,11 +519,8 @@ pub(crate) fn resident_claude_args(
 }
 
 fn git_output(cwd: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    let output = Command::new("git")
-        .current_dir(cwd)
-        .args(args)
-        .output()
-        .ok()?;
+    let output =
+        due_session::spawn::output(Command::new("git").current_dir(cwd).args(args)).ok()?;
     output.status.success().then_some(output.stdout)
 }
 

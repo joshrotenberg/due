@@ -20,12 +20,6 @@ use crate::{
     types::{MAX_INPUT, validate_native_input, validate_prompt},
 };
 
-// The wrapper open operation includes pipe creation and native initialization.
-// Serialize cooperating Darwin opens across engines through that boundary.
-// Active turns do not hold this guard. Never use a blocking lock across await.
-#[cfg(target_os = "macos")]
-static OPEN_NATIVE: AsyncMutex<()> = AsyncMutex::const_new(());
-
 enum SessionStart {
     Fresh,
     Resume(String),
@@ -1033,18 +1027,13 @@ async fn drive(
     let handle = match handle {
         Some(id) => id,
         None => {
-            #[cfg(target_os = "macos")]
-            let _open = {
-                if *cancel.borrow() {
-                    return before_start(worker, false);
-                }
-                tokio::select! {
-                    biased;
-                    _ = cancel.changed() => return before_start(worker, false),
-                    _ = at(deadline) => return before_start(worker, true),
-                    guard = OPEN_NATIVE.lock() => guard,
-                }
-            };
+            // Provider starts are serialized inside the open, by
+            // `crate::start`, so the open as a whole needs no lock. A
+            // provider that never answers `initialize` no longer delays
+            // other opens.
+            if *cancel.borrow() {
+                return before_start(worker, false);
+            }
             if *cancel.borrow() || deadline.is_some_and(|end| TokioInstant::now() >= end) {
                 return before_start(worker, !*cancel.borrow());
             }
