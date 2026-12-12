@@ -596,6 +596,19 @@ fn directory(install_dir: Option<&Path>) -> Result<PathBuf> {
         .and_then(|home| absolute(&PathBuf::from(home).join(".local/share/due")))
 }
 
+/// CLI version recorded by the last `install` into the default install directory.
+///
+/// Returns `None` when nothing is installed or the marker cannot be read.
+pub fn installed_cli_version() -> Option<String> {
+    cli_version_in(&directory(None).ok()?)
+}
+
+fn cli_version_in(root: &Path) -> Option<String> {
+    read_metadata(root)
+        .ok()
+        .map(|metadata| metadata.cli_version)
+}
+
 fn regular(path: &Path) -> Result<()> {
     let info = fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
     if !info.is_file() || info.file_type().is_symlink() {
@@ -1347,6 +1360,23 @@ fn record_codex_setup(
 
 #[cfg(all(test, unix))]
 mod tests {
+    #[test]
+    fn cli_version_is_read_from_the_marker() {
+        let temp = tempfile::tempdir().unwrap();
+        assert_eq!(super::cli_version_in(temp.path()), None);
+        let mut metadata = super::Metadata {
+            format_version: 1,
+            managed_by: "due".into(),
+            cli_version: "9.9.9".into(),
+            claude_hook_version: None,
+            hosts: None,
+            bundle: super::BundleOptions::default(),
+            codex_hook: None,
+        };
+        super::write_metadata(temp.path(), &mut metadata).unwrap();
+        assert_eq!(super::cli_version_in(temp.path()).as_deref(), Some("9.9.9"));
+    }
+
     use super::*;
 
     fn shell(script: &str, extra: &[&str]) -> HostCommand {

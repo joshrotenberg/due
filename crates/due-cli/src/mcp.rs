@@ -52,8 +52,21 @@ async fn run(args: McpArgs) -> Result<(), Box<dyn std::error::Error + Send + Syn
     config.managed_settings = crate::managed_settings_path();
     config.claude_binary = env::var_os("DUE_MCP_CLAUDE_BINARY").map(Into::into);
     config.codex_binary = env::var_os("DUE_MCP_CODEX_BINARY").map(Into::into);
+    config.update_notice = update_notice(
+        env!("CARGO_PKG_VERSION"),
+        due_plugin::installed_cli_version().as_deref(),
+    );
     config.profiles = args.profiles.as_deref().map(read_profiles).transpose()?;
     due_mcp::serve_stdio(config, crate::shutdown_signal()?).await
+}
+
+/// Notice for a server whose version differs from the one that wrote the installed plugin.
+fn update_notice(running: &str, installed: Option<&str>) -> Option<String> {
+    let installed = installed.filter(|installed| *installed != running)?;
+    Some(format!(
+        "Plugin update pending: this server is Due {running} but the installed plugin was written by Due {installed}. \
+        Run `due plugin install` with the Due you want, then restart the host so it starts a new server."
+    ))
 }
 
 fn read_profiles(path: &Path) -> Result<ProfileCatalog, Box<dyn std::error::Error + Send + Sync>> {
@@ -75,4 +88,17 @@ fn read_profiles(path: &Path) -> Result<ProfileCatalog, Box<dyn std::error::Erro
         .read_to_end(&mut source)
         .map_err(|error| format!("cannot read profile catalog: {error}"))?;
     Ok(ProfileCatalog::from_json(&source)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::update_notice;
+
+    #[test]
+    fn notice_only_when_versions_differ() {
+        assert_eq!(update_notice("0.2.1", None), None);
+        assert_eq!(update_notice("0.2.1", Some("0.2.1")), None);
+        let notice = update_notice("0.3.0", Some("0.2.1")).expect("notice");
+        assert!(notice.contains("0.3.0") && notice.contains("0.2.1"));
+    }
 }
