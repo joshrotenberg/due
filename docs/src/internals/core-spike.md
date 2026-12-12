@@ -42,7 +42,7 @@ The crate's features select its execution model:
 
 The two features are independent, and you can enable both. The CLI declares
 only `oneshot` on its direct `due-core` dependency, which its foreground
-command uses. Its opt-in `rpc` feature enables `core` (`due-core/resident`).
+command uses. Its former opt-in `rpc` feature enabled `core` (`due-core/resident`).
 The default `mcp-stdio` feature reaches the resident engine through `due-mcp`,
 so a default CLI build compiles both. The crate's minimum Rust version is 1.90.
 To serve workers to an MCP client, depend on `due-mcp`
@@ -72,8 +72,8 @@ The `due-cli` package builds the `due` executable. Its foreground command
 uses `due_core::oneshot::execute` for native option validation, process
 execution, and result normalization. The CLI resolves its inputs, renders
 the result, and translates observer callbacks into its trace format. Its
-`core` feature enables `due-core/resident`, and `rpc` builds on that feature.
-The current single-session RPC command uses the hidden compatibility export.
+former `core` feature enabled `due-core/resident`, and `rpc` built on that
+feature. Removed in December 2026: `due rpc` and the `core` and `rpc` features.
 Profiles, command parsing, and wire schemas live in the application.
 
 The [comparison example](https://github.com/joshrotenberg/due/tree/main/examples/core-compare) is a second executable
@@ -162,7 +162,7 @@ rejects the operation yields a failed run with its diagnostic.
 A fork copies conversation context. Workspace files and side effects are shared
 when both workers use the same workspace. For independent review, start a fresh
 worker and pass the issue, diff, and verification evidence. The core API owns
-forking in this slice. The foreground CLI and RPC retain their existing session
+forking in this slice. The foreground CLI retains its existing session
 operations.
 
 `wait` returns snapshots in requested order. `Any` includes already-completed
@@ -346,7 +346,7 @@ historical #19 case.
 
 `crates/due-core/tests/core.rs` uses the existing resident protocol fixture in independently
 configured temporary directories. It launches fake native executables directly,
-without Due RPC, credentials, permission bypasses or a real model. Tests cover
+without credentials, permission bypasses or a real model. Tests cover
 both providers' fresh/live/saved continuity, identity, ephemeral behavior,
 concurrency, result retention, wait semantics, stale/duplicate interruption,
 deadline and startup races, pending/rejected control acknowledgements, manual approval/denial, stale and
@@ -354,7 +354,7 @@ reused native request IDs, dropped/duplicate response futures, independent full-
 readers, replay/retention/closure, explicit reject mode, capacity/validation, sibling isolation, native failure between
 turns and confirmed PID reaping. Cleanup failures remain separate and sticky.
 
-The existing CLI and RPC suites remain regression coverage. CI adds the
+The existing CLI suites remain regression coverage. CI adds the
 core-only build/test combination on Linux and macOS and a Rust 1.90 core-only
 check. Local fake-provider success is not evidence of every real native version,
 approval policy or platform. No dependencies or wrapper revisions are upgraded.

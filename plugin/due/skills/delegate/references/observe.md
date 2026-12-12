@@ -5,7 +5,7 @@ description: Read when capturing progress, interpreting trace summaries or diagn
 # Observe execution
 
 This guide describes `due run` progress traces. For resident assignments,
-`due rpc` and `due mcp` expose session items. These full items can contain task
+`due mcp` exposes session items. These full items can contain task
 content and are not the content-limited trace format below.
 
 Enable tracing when live session, process, activity, or waiting information helps.
@@ -108,7 +108,6 @@ Inspect artifacts and authorized external effects independently after interrupti
 or completion; trace events describe observations, not a verified effect inventory.
 Do not retry automatically. Use `delegate/references/contracts.md` to interpret the
 final result, or `delegate/references/run.md` to scope an authorized follow-up.
-`due run --help` lists the trace flags. For resident sessions, items arrive as
-`session.item` records in RPC. See `setup/references/rpc.md` (RPC builds) or
-`setup/references/mcp.md` (MCP builds) for the corresponding interface.
+`due run --help` lists the trace flags. For resident sessions, items are read
+through MCP `read_items`. See `setup/references/mcp.md` (MCP builds).
 `setup/references/overview.md` maps the guides.

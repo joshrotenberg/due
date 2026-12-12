@@ -12,7 +12,7 @@ The historical trial policy remains in Git history; it is not current guidance.
   `due run` on the CLI. Pass the native session ID as `resume` or
   `--resume ID` to continue saved context.
 - Use `due mcp` to manage resident workers through an MCP client.
-- Use `due rpc` when implementing your own client.
+- Use the `due-core` Rust library when implementing your own client.
 
 Read the installed help and relevant `due skills` guides. Give the worker a
 self-contained assignment, authorized workspace, expected deliverables, constraints
@@ -52,7 +52,7 @@ before a follow-up; no Due interface rolls back edits.
 
 Await managed work and cancellation settlement. Use fresh evidence paths and
 retain enough private evidence to investigate unexpected outcomes. For one-shot
-traces read `observe`. For resident items read the guide for `mcp` or `rpc`.
+traces read `observe`. For resident items read the guide for `mcp`.
 
 ## Report useful problems
 

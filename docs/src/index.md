@@ -10,12 +10,11 @@ skills teach Claude Code and Codex to delegate work through Due, verify the
 result, and look up earlier sessions. Follow [Install](install.md) to build Due
 and register the bundled plugin.
 
-Due has two [session drivers](driving/index.md). Use [`due run`](run/index.md)
-for one headless turn and [`due pilot`](driving/pilot.md) for a provider TUI a
-person can watch or take over. Use [`due session`](sessions/index.md) to inspect
-live activity and [`due recall`](sessions/recall.md) to search saved history.
-[MCP](mcp/index.md) and [JSON-RPC](mcp/rpc.md) let clients supervise resident
-workers.
+Use [`due run`](run/index.md) for one headless turn and
+[MCP](mcp/index.md) for resident workers that clients supervise. Use
+[`due session`](sessions/index.md) to inspect live activity and
+[`due recall`](sessions/recall.md) to search saved history. See
+[Choose a driver](driving/index.md) for when to use each.
 
 ## First turn
 

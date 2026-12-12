@@ -10,6 +10,8 @@ DOCS = Path(__file__).resolve().parent
 # The last main commit before the split. The file no longer exists at HEAD
 # after the book is merged.
 BASELINE = "49929e54d52143934730f89476557c5403af2de9"
+# Headings of commands removed since the baseline.
+REMOVED = {"## Pilot"}
 
 
 def headings(markdown):
@@ -42,7 +44,7 @@ def main():
         if not chapter.startswith("generated/")
         for heading in headings((source / chapter).read_text(encoding="utf-8"))
     }
-    expected = set(headings(old))
+    expected = set(headings(old)) - REMOVED
     if missing := expected - found:
         print("Missing CLI headings:")
         print("\n".join(sorted(missing)))

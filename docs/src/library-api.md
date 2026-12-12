@@ -43,7 +43,7 @@ codex-cli 0.165.0 on macOS. The baseline for source consumers is
 | `Engine::release_run`, `release_session`, `shutdown` | `resident` | reclaiming capacity and settling workers | `Result<(), Error>` |
 
 Consumers in this repository: the `due` CLI uses `oneshot::execute` for
-`due run` and the hidden `legacy` module for RPC sessions. `due-mcp` and the
+`due run`. `due-mcp` and the
 `due-core-compare` example use `Engine`.
 
 The `due-session` entry points work with local files and host probes.
@@ -86,7 +86,7 @@ The one-shot rows were observed with dry runs. A resume ID starting with `-`
 was placed as its own argv token. Claude declares `-r, --resume [value]` with
 an optional value and Codex declares `[SESSION_ID]` as a positional, so both
 CLIs parse such an ID as an option. Before #206, this could bypass the native
-argument allowlist for resident Claude workers and RPC sessions.
+argument allowlist for resident Claude workers and the former RPC sessions.
 
 Two smaller differences are not filed as defects:
 
@@ -179,7 +179,7 @@ Its public `redact` module masks recognized secrets in text and JSON.
   stores JSONL rollouts, including compressed and archived files, and uses
   thread-writer locks. `Host` abstracts process and tmux probes such as
   `ps`, `lsof` and `tmux`.
-- Pilot integration reads one directory per TUI under `Roots::pilot_state`,
+- Pilot integration, for TUIs started outside Due, reads one directory per TUI under `Roots::pilot_state`,
   with files including `provider`, `session-id`, `session-file`, `cwd`
   and `pane`. It queries the tmux socket named `pilot-<directory>` to
   determine whether the TUI is live, held by a person or ready for input.
@@ -207,8 +207,9 @@ It would leave out or move to `due-cli`:
 
 - `RunError::exit_code`, `types::parse_timeout`, the `RunResult` wire
   serialization, `schema_version`, `invocation` and `trace`.
-- The hidden `diagnostics`, `provenance` and `legacy` modules. `legacy`
-  can remain hidden until the RPC adapter moves to `Engine`.
+- The hidden `diagnostics` and `provenance` modules. The hidden `legacy`
+  module, which served the former RPC adapter, was removed in December 2026
+  with `due rpc`.
 
 ### Compatibility rules
 
@@ -240,8 +241,9 @@ It would leave out or move to `due-cli`:
   If saved sessions remain tied to the version that wrote them, document
   that compatibility policy.
 - Decide the stable surface and which hidden bridge modules can move to
-  `due-cli`. The audit proposed waiting for the RPC adapter to move to
-  `Engine` before removing the hidden `legacy` module.
+  `due-cli`. The audit proposed waiting for the former RPC adapter to move to
+  `Engine` before removing the hidden `legacy` module. Both were removed in
+  December 2026.
 - Decide publication after the revised API has a consumer outside this
   repository. The workspace uses `publish = false`, pins both wrappers
   exactly, and pins `tower-mcp = 0.25.0` in `due-mcp`. Decide whether

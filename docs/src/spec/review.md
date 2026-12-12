@@ -9,6 +9,10 @@ neither is true.
 Issue numbers refer to
 [joshrotenberg/due](https://github.com/joshrotenberg/due/issues).
 
+Removed in December 2026: `due rpc` and `due pilot`. Items that concerned only
+those commands were dropped from this page. Session reporting of pilots
+started outside Due remains.
+
 ## Design findings
 
 | Finding | Status |
@@ -28,7 +32,7 @@ Issue numbers refer to
 | Require a positively checked resume | `--resume-check require` blocks the run on `not_found` and `unavailable`, including when unreadable session directories yield `not_found`. See [resume check](lifecycle.md#resume-check). | Addressed in [#311](https://github.com/joshrotenberg/due/issues/311) |
 | Recover a run result after a lost stdout | `due run --result-file` atomically publishes the result before writing stdout. See [coinciding outcomes](results.md#coinciding-outcomes). | Addressed in [#312](https://github.com/joshrotenberg/due/issues/312) |
 | Hand selected history to a fresh run on another provider | A resume is provider-specific, and Recall output is not an input to a run. | Tracked in [#313](https://github.com/joshrotenberg/due/issues/313) |
-| A portable session reference across session, Recall, Pilot and run | Each takes a different form: a path or prefix, a prefix with a provider, a prefix, and a full ID only. See [naming a session](sessions.md#naming-a-session). | Tracked in [#314](https://github.com/joshrotenberg/due/issues/314) |
+| A portable session reference across session, Recall and run | Each takes a different form: a path or prefix, a prefix with a provider, a prefix, and a full ID only. See [naming a session](sessions.md#naming-a-session). | Tracked in [#314](https://github.com/joshrotenberg/due/issues/314) |
 | A capability check before submitting work over MCP, and the delegate skill's choice of surface | A caller learns that a tool, an access mode or a provider is unavailable only from a failed call. | Tracked in [#306](https://github.com/joshrotenberg/due/issues/306) |
 | Session status that recognizes Claude workers started with `due run --access` | The origin rule looks for a different title than the one such workers get. See [origin](sessions.md#origin). | Tracked in [#309](https://github.com/joshrotenberg/due/issues/309) |
 | One definition of searchable text and of paging units in Recall | Offsets and budgets use characters, bytes, records or UTF-16 units depending on the command, and matching is defined by the present index engine. See [units](recall.md#units) and [matching examples](recall.md#matching-examples). | Open |
@@ -40,13 +44,12 @@ Issue numbers refer to
 | Stopping a running provider waits the full grace period even when the provider exits at once. | [Stop timing](lifecycle.md#compatibility-notes-stop-timing) | Open |
 | One-shot cleanup reporting can miss processes that start and detach between samples. Resident workers and MCP `release` have no equivalent report. | [Cleanup guarantees](lifecycle.md#cleanup-guarantees) | Surface parity is tracked in [#306](https://github.com/joshrotenberg/due/issues/306). |
 | A one-shot Codex run is stopped with SIGINT so it can clean up its tools. A resident Codex worker is stopped with SIGTERM. | [Launch and timing](workers.md#compatibility-notes-launch-and-timing) | Open |
-| The resume check guards `due run` and the MCP `run` tool. The CLI and library expose the check policy. An RPC session opened with `resume` has no check, and the check is not atomic with the provider start. | [Resume check](lifecycle.md#resume-check) | Surface parity is tracked in [#306](https://github.com/joshrotenberg/due/issues/306). |
+| The resume check guards `due run` and the MCP `run` tool. The CLI and library expose the check policy. The check is not atomic with the provider start. | [Resume check](lifecycle.md#resume-check) | Surface parity is tracked in [#306](https://github.com/joshrotenberg/due/issues/306). |
 | A signal that arrives before the cancellation handlers are installed ends Due with no result, and a trace file can already exist. | [Signals](lifecycle.md#signals) | Open |
 | Credential, rate-limit and cap failures are recognized by phrases in provider output. | [Normalizing Claude Code output](results.md#normalizing-claude-code-output) | Open |
 | The worker model has fork and resume from saved history. No MCP tool exposes them. | [Differences between surfaces](surfaces.md#differences-between-surfaces) | Open |
-| An RPC reply names a request by ID only. The MCP reply uses a token that also identifies the generation. | [Interactions](workers.md#interactions) | Open |
 | Redaction differs by surface: worker journals are never redacted, MCP session and Recall tools always are, and `session follow` and `session wait` on the command line are not. | [Redaction](recall.md#redaction) | Open |
-| Default access differs by surface: inherit for `due run`, `read` for MCP and Pilot, none for RPC. | [Differences between surfaces](surfaces.md#differences-between-surfaces) | Open |
+| Default access differs by surface: inherit for `due run`, and `read` for MCP. | [Differences between surfaces](surfaces.md#differences-between-surfaces) | Open |
 | A missing lock-inspection tool fails a session listing, while other failed holder probes mean "no holder". | [Probe failures](sessions.md#probe-failures) | Open |
 | An intake rejection reports `access: "inherit"` even when the request asked for an access mode. | [Result envelope](results.md#result-envelope) | Open |
 | The MCP server uses the default worker limits and offers no way to change them. | [Limits](workers.md#limits) | Open |
@@ -59,10 +62,8 @@ specification now states each of them. None has an issue yet.
 
 | Behavior | Where specified | Status |
 | --- | --- | --- |
-| Pilot increments the worker depth but does not apply the maximum, and `--net` does not exclude `SSH_AUTH_SOCK` there. | [Pilot access](pilot.md#access) | Open |
 | The request schema is stricter than the request reader for `access` and `env_mode`. | [Request file](run.md#request-file) | Open |
 | The Recall MCP tools ignore unknown input fields. Every other tool rejects them. | [MCP tools](surfaces.md#mcp-tools) | Open |
-| A stale journal cursor is an error over MCP and a flag over RPC. | [Journal](workers.md#journal) | Open |
 | Resident Codex verification accepts a policy report that omits network access, the `/tmp` exclusion or the writable roots. | [Workers access](workers.md#access) | Open |
 | A resident deadline is not checked while the provider is being opened. | [Deadlines](workers.md#deadlines) | Open |
 | A killed plugin command leaves its lock behind, and later commands fail until it is removed. | [Sequence and partial results](plugin.md#sequence-and-partial-results) | Open |

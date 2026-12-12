@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the book's reference pages from an all-feature Due executable."""
+"""Build the book's reference pages from a default-feature Due executable."""
 
 import argparse
 import json

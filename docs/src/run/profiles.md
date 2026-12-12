@@ -20,8 +20,7 @@ due run --request task.json --no-ephemeral --resume native-session-id \
 cat task.json | due run --request - -p "Use this replacement prompt" --output json
 ```
 
-`due skills show requests` covers the same files for `due run` and raw RPC,
-including the narrower native options resident sessions accept.
+`due skills show requests` covers the same files for `due run`.
 `due skills show configure` walks through defining a profile set with a user.
 
 Only `schema_version: 1` is required in the file. Supply a provider and a
@@ -76,7 +75,7 @@ and effort.
 | --- | --- |
 | `provider` | `claude` or `codex`; may be omitted but cannot be null. |
 | `prompt` | Non-whitespace literal string; may be omitted but cannot be null. |
-| `instructions` | Optional non-blank string for `due run`, at most 1 MiB of UTF-8 less 3 bytes, so the separator and a prompt still fit. RPC session profiles reject this field. |
+| `instructions` | Optional non-blank string for `due run`, at most 1 MiB of UTF-8 less 3 bytes, so the separator and a prompt still fit. |
 | `model` | Nonempty native model string; omitted or null keeps the provider default. |
 | `effort` | `low`, `medium`, `high`, or null. |
 | `access` | `read` or `edit`, for `due run` only. Remove the field from the profile to clear it. |

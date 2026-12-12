@@ -6,7 +6,7 @@ caller's provider configuration. Due does not implement a sandbox. Its
 contract is the environment and the controls it gives the provider.
 
 This page specifies the policy for `due run`. [Workers](workers.md#access)
-and [Pilot](pilot.md#access) state where they differ.
+state where they differ.
 
 ## Modes
 
@@ -63,8 +63,6 @@ the policy is a request, and its effect depends on the provider.
 | `due run`, MCP `run` | Codex | Every property, except that Git metadata is protected only by lying outside the writable roots | Nothing at run time. | Whether each setting took effect. Network behavior of `read` with `net`. |
 | Resident worker | Claude | As for a run. Networking is not available. | Due itself denies every permission request the provider sends. | As for a run. |
 | Resident worker | Codex | Sandbox mode and approval policy `never`, as launch settings and again when the thread is opened. User configuration and rules cannot be switched off. | The policy the provider reports when it opens the thread. See [workers](workers.md#access). | Network access, the `/tmp` exclusion and the writable roots when the provider omits them from its report. Allow rules and MCP servers from user configuration. |
-| Pilot | Claude | As for a run, with a permission mode that can ask in the terminal under `--manual` | Nothing. | As for a run. With `--manual`, whatever a person approves. |
-| Pilot | Codex | Sandbox mode and approval policy as launch settings | Nothing. | Everything the user's configuration and allow rules add. |
 | Any, inherit | Either | Nothing | Nothing | Everything. |
 
 Temporary directories are writable in ways the mode names do not suggest:

@@ -6,11 +6,10 @@ description: Read when writing a request file or named profile, checking precede
 
 A request file is a version-1 JSON file you own. A named profile is the same
 file saved as `NAME.json` in the profile directory. Use either in a one-shot
-run or a raw RPC resident session:
+run:
 
 - `due run --profile NAME` loads `NAME.json` from the selected profile directory.
 - `due run --request FILE` takes an explicit path.
-- `session.open` takes `"request": "FILE"` in a raw `due rpc` client.
 
 ## Named profiles
 
@@ -56,17 +55,17 @@ flag or parameter would have replaced the field.
 | Field | Value |
 | --- | --- |
 | `provider` | `claude` or `codex` (never null) |
-| `prompt` | Literal string (never null). RPC rejects this profile field and takes prompts on turns |
-| `instructions` | Non-blank standing instructions for `due run`, at most 1 MiB of UTF-8. RPC rejects this field |
+| `prompt` | Literal string (never null) |
+| `instructions` | Non-blank standing instructions for `due run`, at most 1 MiB of UTF-8 |
 | `model` | Nonempty native model string, or null for the provider default |
 | `effort` | `low`, `medium`, `high`, or null |
-| `access` | `read` or `edit` for `due run`. Resident sessions reject this field |
+| `access` | `read` or `edit` for `due run`. MCP workers take access from the tool call or a named MCP profile, see `setup/references/mcp.md` (MCP builds) |
 | `net` | Boolean for `due run`, default false. True requires a merged access mode |
 | `env_mode` | `filter` (default) or `allowlist`, for `due run` only. An explicit value requires a merged access mode |
 | `env` | Array of caller variable names to pass through with a merged access mode |
 | `cwd` | Directory string or null |
 | `timeout` | Positive duration such as `30s` or `5m`, or null for no deadline |
-| `schema` | Answer-schema file path, or null. Used by `due run` only; RPC rejects a non-null value |
+| `schema` | Answer-schema file path, or null. Used by `due run` only |
 | `resume` | Nonempty native session ID, or null |
 | `resume_check` | `enforce` (default), `require`, or `skip`. Applies to resumes with `due run`. Resident sessions reject this field |
 | `ephemeral` | Boolean, default false. True conflicts with a non-null `resume` |
@@ -88,7 +87,6 @@ file, then the default. Omission inherits; nothing is merged key by key inside
 | Surface | Override source | Clearing a profile value |
 | --- | --- | --- |
 | `due run` | CLI flags (`--provider`, `--model`, `--effort`, `--access`, `--cwd`, `--timeout`, `--schema`, `--resume`, `--prompt`/`--stdin`) | Remove the field or use null where accepted; `--no-ephemeral` overrides `ephemeral: true`; `--clear-native-args` empties the list |
-| `due rpc` | Named parameters of `session.open` | Pass `null` for `model`, `effort`, `cwd`, `timeout`, `resume`; `"ephemeral": false`; `"native_args": []` |
 
 ## Standing instructions
 
@@ -100,7 +98,6 @@ is shown initially, and the instructions are added after editing. Use
 `prompt_ready` trace record report `instructions_bytes` when instructions
 apply, and `stdin_bytes` or `prompt_bytes` count the complete input. Due does
 not copy the text into results or traces, but provider output can quote it.
-RPC session profiles reject the field.
 
 ## Other overrides
 
@@ -109,8 +106,7 @@ Set `resume_check` with or without a `resume` ID in the profile.
 ID after merging. They conflict.
 
 `due run`'s timeout is an absolute limit from provider start. A profile
-`timeout` applies whenever `--timeout` is omitted. For RPC sessions, it sets
-a per-turn deadline.
+`timeout` applies whenever `--timeout` is omitted.
 
 In a resident session, expiry also fails the native session: the `timed_out`
 turn result is followed by `session_failed`, and another turn on that handle is
@@ -119,7 +115,7 @@ requires saved, non-ephemeral native history; otherwise start fresh. A session's
 successful cleanup does not restore usability.
 
 Native arguments replace as a whole list everywhere. Supplying `-- ARGS` to
-`due run`, or `native_args` to `session.open`, discards the profile's list,
+`due run`, discards the profile's list,
 including any permission grants and restrictions. Copy the complete intended
 list when you change one entry.
 
@@ -143,9 +139,6 @@ you change provider.
 - `due run`: `cwd` and `schema` in the file resolve from the caller's current
   directory, not from the profile's directory. `--request -` reads the whole
   document from stdin and cannot be combined with `--stdin`.
-- `due rpc`: the `request` path and `cwd` resolve from the directory Due was
-  started in. `request: "-"` is rejected because stdin carries RPC. The file must
-  be a regular UTF-8 file of at most 1 MiB, read once at open.
 
 Prefer absolute paths in profiles you share between callers.
 
@@ -160,7 +153,7 @@ rejects a native model, effort or schema option when the shared equivalent is se
 Passthrough takes options only, not a command or positional prompt. It is not a
 security boundary.
 
-Resident sessions through `due rpc` accept only an audited set, and
+Resident workers accept only an audited set, and
 reject anything else before the provider starts:
 
 - Codex: `-c` / `--config` with one `key=value` TOML assignment per use. Allowed
@@ -212,7 +205,7 @@ with standing instructions and a deadline:
 the merge, with `invocation.profile` and `instructions_bytes` in the plan.
 
 Codex workspace profile with no extra writable roots, no network and no default
-temporary grants. It uses keys accepted by both `due run` and `due rpc`:
+temporary grants, for `due run`:
 
 ```json
 {
@@ -281,24 +274,16 @@ allowed. For an authorized deletion of tracked files, the Claude Bash allowlist
 entry `Bash(git rm:*)` permits `git rm`, which also stages the deletion. The
 sandbox must permit writes to the worktree and index.
 
-Use the profile from each surface:
+Use the profile with `due run`:
 
 ```sh
-# One-shot: flags override the file, native args after -- replace the whole list.
+# Flags override the file, native args after -- replace the whole list.
 due run --request /caller-owned/claude.json --cwd "$PWD" --stdin --dry-run --output json < task.txt
 due run --request /caller-owned/claude.json --cwd "$PWD" --stdin --output json < task.txt
 due run --request /caller-owned/claude.json --stdin --effort high --timeout 30m < task.txt
 ```
 
-```json
-{"jsonrpc":"2.0","id":1,"method":"session.open","params":{"request":"/caller-owned/claude.json","cwd":"/path/to/authorized/project","effort":"high","stream":true}}
-```
-
-The RPC success result and its `session_opened` item carry
-`resolved_options`: the merged options, canonical cwd and the complete native
-argument list. Keep it in your receipt. It records what was requested, not the
-provider's effective permissions. Use `due run --dry-run` to inspect a merge
-before a one-shot run; there is no dry run for `session.open`.
+Use `due run --dry-run` to inspect a merge before a one-shot run.
 
 ## Checklist
 
@@ -310,4 +295,4 @@ before a one-shot run; there is no dry run for `session.open`.
    including its cwd and hooks. Resident sessions reject some options that
    `due run` accepts. See `configure/references/providers.md` and the native
    permissions section of `delegate/references/run.md`.
-5. See `delegate/references/run.md` and `setup/references/rpc.md` (RPC builds).
+5. See `delegate/references/run.md`.

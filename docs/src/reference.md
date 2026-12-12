@@ -1,7 +1,7 @@
 # Reference
 
-The command pages show `--help` from a Due build with the default features and
-`pilot,rpc` enabled. The [command list](generated/help/due.md) describes the
+The command pages show `--help` from a Due build with the default features
+enabled. The [command list](generated/help/due.md) describes the
 available groups. Use `due COMMAND --help` to inspect your installed build.
 
 ## JSON schemas
@@ -16,9 +16,8 @@ available groups. Use `due COMMAND --help` to inspect your installed build.
 ## Exit codes
 
 See [Run](run/results.md#results-and-errors), [Session](sessions/index.md#sessions),
-[Recall](sessions/recall.md#recall), [Pilot](driving/pilot.md#pilot), and
+[Recall](sessions/recall.md#recall), and
 [trace summary](run/traces.md#summarizing-a-saved-trace) for their exit statuses.
-See the [RPC wire contract](mcp/rpc.md#wire-contract) for protocol errors.
 
 ## Environment variables
 

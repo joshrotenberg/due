@@ -4,12 +4,8 @@ description: Read when requesting a structured answer or interpreting result fie
 
 # Use the result contract
 
-This guide covers `due run`. Raw `due rpc` has no envelope or exit-code
-contract per turn: each resident turn's `turn_finished` result uses the
-vocabulary below (`status`, `text`, `session_id`, `error`, `usage`), with
-`run_id` set to the Due turn ID, and RPC-level errors are JSON-RPC codes
-documented in `setup/references/rpc.md` (RPC builds). For request and profile files
-shared by `due run` and `due rpc`, see `configure/references/requests.md`.
+This guide covers `due run`. For request and profile files, see
+`configure/references/requests.md`.
 
 `due schema request`, `due schema result`, and `due schema trace` export the
 installed contracts as JSON Schema without a provider or network.
@@ -135,9 +131,9 @@ validate constraints, convert incompatible schemas, repair answers, or retry.
   Models are unique in observation order, capped at 16 IDs of 256 UTF-8 bytes
   each; oversized IDs are omitted whole and `truncated` marks either limit.
   Several IDs can be reported, so do not select one as the effective model.
-  Empty means unknown, not that no model ran. This same field appears on RPC
+  Empty means unknown, not that no model ran. This same field appears on resident
   turn results. Observations reset each turn, survive failures when available,
-  and do not modify raw RPC items. Missing native metadata, including metadata
+  and do not modify resident items. Missing native metadata, including metadata
   discarded by a wrapper error, stays unknown.
 - `provenance.configured` is `{ "model", "effort", "source" }`, the model and
   effort the provider recorded as its configuration for the turn. Use it to see

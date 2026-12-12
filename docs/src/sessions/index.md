@@ -4,8 +4,9 @@
 
 `due session` reads local Claude Code and Codex session files from
 `CLAUDE_CONFIG_DIR` and `CODEX_HOME`, which default to `~/.claude` and
-`~/.codex`. A pilot session is a provider TUI run inside tmux by `due pilot`
-or by the `pilot` script from the agent-rungs experiment. Due reads pilot state from
+`~/.codex`. A pilot session is a provider TUI run inside tmux by the external
+`pilot` script from the agent-rungs experiment or by an older Due build. Due
+reads pilot state from
 `PILOT_STATE_DIR`, which defaults to `~/.local/state/pilot`. The commands
 are available in every Due build.
 
