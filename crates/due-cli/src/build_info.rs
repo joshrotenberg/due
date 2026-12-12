@@ -27,11 +27,8 @@ pub struct BuildInfoArgs {
 
 /// Due feature flags that change the commands and contracts of a build.
 const FEATURES: &[(&str, bool)] = &[
-    ("core", cfg!(feature = "core")),
     ("mcp-stdio", cfg!(feature = "mcp-stdio")),
-    ("pilot", cfg!(feature = "pilot")),
     ("recall", cfg!(feature = "recall")),
-    ("rpc", cfg!(feature = "rpc")),
 ];
 
 #[derive(Debug, Serialize)]

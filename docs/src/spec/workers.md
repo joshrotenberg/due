@@ -2,8 +2,7 @@
 
 A resident worker is a provider process that stays alive between turns so a
 caller can follow up, read live items, and answer permission requests. This
-page specifies the worker model shared by the [MCP tools and the RPC
-methods](surfaces.md). A one-shot run is specified in [run](run.md).
+page specifies the worker model shared by the [MCP tools](surfaces.md). A one-shot run is specified in [run](run.md).
 
 ## Model
 
@@ -246,7 +245,6 @@ How a reader learns about dropped items depends on the surface:
 | Reader | Cursor older than the oldest retained item | Cursor beyond the latest |
 | --- | --- | --- |
 | Worker model and MCP `read_items` | A `lagged` error that names `oldest_available`. The caller acknowledges the gap by reading from one less than that. | An `ahead` error. |
-| RPC `session.read` | No error. The retained items are returned with `items_lost: true` and the `dropped_items` count. | An error. |
 
 ### Compatibility notes: journal budgets
 

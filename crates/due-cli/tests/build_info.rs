@@ -55,20 +55,11 @@ fn json(output: &Output) -> Value {
 
 fn expected_features() -> Vec<&'static str> {
     let mut features = Vec::new();
-    if cfg!(feature = "core") {
-        features.push("core");
-    }
     if cfg!(feature = "mcp-stdio") {
         features.push("mcp-stdio");
     }
-    if cfg!(feature = "pilot") {
-        features.push("pilot");
-    }
     if cfg!(feature = "recall") {
         features.push("recall");
-    }
-    if cfg!(feature = "rpc") {
-        features.push("rpc");
     }
     features
 }
@@ -93,7 +84,7 @@ fn json_is_a_versioned_compile_time_identity() {
         .iter()
         .map(|value| value.as_str().unwrap())
         .collect();
-    // Run with --no-default-features or --features rpc to check reduced builds.
+    // Run with --no-default-features to check reduced builds.
     assert_eq!(features, expected_features());
 
     let source = document["source"].as_object().unwrap();

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the book's reference pages from an all-feature Due executable."""
+"""Build the book's reference pages from a default-feature Due executable."""
 
 import argparse
 import json
@@ -139,7 +139,7 @@ def render_guides():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("binary", type=Path, help="path to due built with --features pilot,rpc")
+    parser.add_argument("binary", type=Path, help="path to due built with default features")
     args = parser.parse_args()
 
     with tempfile.TemporaryDirectory(prefix="due-book-") as home:

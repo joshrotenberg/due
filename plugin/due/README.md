@@ -4,7 +4,7 @@ The plugin installs the Agent Skills that ship with this Due executable.
 Use `delegate` for a bounded assignment, `sessions` for live session status,
 `setup` for plugin and client configuration, and `configure` for request
 profiles, access, environment and plugin options. Builds with Recall add
-`recall` for past sessions. Pilot builds add `pilot` for interactive TUIs.
+`recall` for past sessions.
 `work-loop` is a suggested workflow for larger orders. Follow your
 repository's own process.
 

@@ -1,35 +1,33 @@
 # Surfaces
 
-Due exposes its operations through a command line, an MCP server and a
-JSON-RPC server. This page maps each surface onto the operations specified
+Due exposes its operations through a command line and an MCP server. This page maps each surface onto the operations specified
 elsewhere and states where the surfaces differ today.
 
 ## Operations by surface
 
-| Operation | CLI | MCP tool | RPC method |
-| --- | --- | --- | --- |
-| [One-shot run](run.md) | `due run` | `run` | none |
-| Spawn a [resident worker](workers.md) | none | `spawn` | `session.open` then `turn.start` |
-| Follow up | none | `follow_up` | `turn.start` |
-| Inspect a run | none | `inspect` | `turn.read` |
-| Wait for runs | none | `wait` | `turn.read` with `wait_ms` |
-| Interrupt | signal to `due run` | `interrupt` | `turn.interrupt` |
-| Respond to an interaction | none | `respond` | `interaction.reply` |
-| Read the journal | none | `read_items` | `session.read`, `session.item` notifications |
-| Release a run | none | `release_run` | none |
-| Release a session | none | `release_session` | `session.close` |
-| [Session status](sessions.md) | `due session list`, `show` | `session_list`, `session_show` | none |
-| Session history | `due session last` | `session_last` | none |
-| Wait on a session | `due session wait` | `session_wait` | none |
-| Follow a session | `due session follow` | none | none |
-| [Recall](recall.md) search and find | `due recall search`, `find` | `recall_search`, `recall_find` | none |
-| Recall list, show, transcript, text | `due recall list`, `show`, `transcript`, `text` | `recall_sessions` with an `action` | none |
-| Recall index and doctor | `due recall index`, `doctor` | none | none |
-| [Pilot](pilot.md) | `due pilot` | none | none |
-| [Plugin](plugin.md) management | `due plugin` | none | none |
-| Skills | `due skills` | skill listing and resources | none |
-| Contracts | `due schema` | none | none |
-| Trace summary | `due trace summarize` | none | none |
+| Operation | CLI | MCP tool |
+| --- | --- | --- |
+| [One-shot run](run.md) | `due run` | `run` |
+| Spawn a [resident worker](workers.md) | none | `spawn` |
+| Follow up | none | `follow_up` |
+| Inspect a run | none | `inspect` |
+| Wait for runs | none | `wait` |
+| Interrupt | signal to `due run` | `interrupt` |
+| Respond to an interaction | none | `respond` |
+| Read the journal | none | `read_items` |
+| Release a run | none | `release_run` |
+| Release a session | none | `release_session` |
+| [Session status](sessions.md) | `due session list`, `show` | `session_list`, `session_show` |
+| Session history | `due session last` | `session_last` |
+| Wait on a session | `due session wait` | `session_wait` |
+| Follow a session | `due session follow` | none |
+| [Recall](recall.md) search and find | `due recall search`, `find` | `recall_search`, `recall_find` |
+| Recall list, show, transcript, text | `due recall list`, `show`, `transcript`, `text` | `recall_sessions` with an `action` |
+| Recall index and doctor | `due recall index`, `doctor` | none |
+| [Plugin](plugin.md) management | `due plugin` | none |
+| Skills | `due skills` | skill listing and resources |
+| Contracts | `due schema` | none |
+| Trace summary | `due trace summarize` | none |
 
 ## Command line
 
@@ -39,9 +37,7 @@ elsewhere and states where the surfaces differ today.
 | `due session` | Read local sessions. | [sessions](sessions.md) |
 | `due recall` | Search and read history. | [recall](recall.md) |
 | `due mcp` | Serve MCP on stdio. | this page |
-| `due rpc` | Serve JSON-RPC on stdio. | this page |
 | `due repl` | Start an external MCP terminal client against `due mcp`. | below |
-| `due pilot` | Drive a provider terminal. | [pilot](pilot.md) |
 | `due plugin` | Install, remove or inspect the plugin. | [plugin](plugin.md) |
 | `due skills` | Print embedded guides. | [plugin](plugin.md#skills) |
 | `due schema CONTRACT` | Print a JSON Schema: `request`, `result`, `trace` or `trace-summary`. | [run](run.md), [results](results.md), [traces](traces.md) |
@@ -70,8 +66,7 @@ then `DUE_MCP_REPL`, then `PATH`, with `due mcp` as its server. `--cwd` and
 `--profiles` are passed to the server. A missing or non-executable program
 exits 127. Otherwise the program supplies the exit status.
 
-Current behavior (non-normative): `pilot` and `rpc` are optional components
-and are not in the default build. `recall`, `mcp` and `repl` are in the
+Current behavior (non-normative): `recall`, `mcp` and `repl` are in the
 default build. `repl` and `--editor` exist on Unix only. A command that is
 not built is an unrecognized subcommand.
 
@@ -213,181 +208,42 @@ time, currently 5 seconds, for active `run` calls to settle. Exit code 0
 means a clean shutdown, 1 a start-up, transport or cleanup failure, and 2 a
 usage error.
 
-## RPC server
-
-`due rpc` hosts one resident session per process for a custom client. It is
-the same worker model with one session, one active turn, and its own wire
-names.
-
-### Wire contract
-
-- Input and output are UTF-8 JSON objects, one per line. There is no
-  handshake.
-- The envelope is JSON-RPC 2.0 with named parameters. Batches and positional
-  parameters are rejected.
-- A request ID is a string, an integer or null. A message without `id` is a
-  notification and never gets a response, even when it fails.
-- Responses can arrive out of order.
-
-| Code | Meaning | Response `id` |
-| --- | --- | --- |
-| -32700 | The line is not JSON. | null |
-| -32600 | Not a valid single request object. | null, even when the object had an ID |
-| -32601 | Unknown method. | The request ID |
-| -32602 | Invalid parameters, including an invalid profile. | The request ID |
-| -32000 | A session operation failed. | The request ID |
-| -32001 | More requests in flight than the limit. | The request ID |
-
-A turn that fails is not an RPC error. It is a result whose `status` is not
-`succeeded`. When `session.open` is refused by the [worker
-depth](run.md#worker-depth) limit, the error is -32000 with
-`data: {"kind":"worker_depth_limit"}`.
-
-### RPC methods
-
-| Method | Parameters | Result |
-| --- | --- | --- |
-| `session.open` | See below | `protocol_version: 1`, `session_id`, `provider`, `native_session_id`, `capabilities`, `stream`, `resolved_options` |
-| `turn.start` | `session_id`, `prompt` | `{turn_id, session_id}`, returned at once |
-| `turn.read` | `session_id`, `turn_id`, optional `after`, `wait_ms` | The turn snapshot below |
-| `session.read` | `session_id`, optional `after`, `limit` | `{session_id, items, cursor, latest_cursor, has_more, items_lost, dropped_items}` |
-| `turn.interrupt` | `session_id`, `turn_id` | `{"interrupt_requested":true,"turn_id":ID}` |
-| `interaction.reply` | `session_id`, `turn_id`, `request_id`, `response` | `{"replied":true,"request_id":ID}` |
-| `session.close` | `session_id` | `{"closed":true,"native_session_id":ID,"session_error":E}` |
-
-Unknown parameters are rejected. `limit` is 1 to 256 and defaults to 64.
-`wait_ms` is 0 to 10,000 and defaults to 0. `session_id` here is Due's
-handle, not the provider's ID.
-
-`session.open` parameters:
-
-| Parameter | Meaning |
-| --- | --- |
-| `request` | Path of a [request file](run.md#request-file) used as defaults. At most 1 MiB, a regular file, not `-`. |
-| `provider` | Required after merging. |
-| `model`, `effort`, `cwd`, `resume`, `timeout` | Override the file. An explicit null clears the file's value. |
-| `binary` | Provider executable. |
-| `ephemeral` | Overrides the file. Conflicts with `resume`. |
-| `stream` | Send `session.item` notifications. Default false. |
-| `native_args` | Replaces the file's list. Subject to the [resident native options](workers.md#native-options). |
-
-A request file used here is rejected when it would configure something a
-resident session does not have. The test is on the effective value, not on
-the presence of the key:
-
-| Key | Rejected when |
-| --- | --- |
-| `prompt` | It is present. |
-| `access` | It is present. |
-| `net` | It is `true`. `false` is accepted. |
-| `env` | It is a nonempty list. `[]` is accepted. |
-| `schema` | It is a string. `null` is accepted. |
-| `resume_check` | It is present. |
-
-Paths resolve from the server's process directory. `timeout` is a
-deadline per turn. When it passes, the turn is `timed_out`, the session
-fails, and the handle accepts no more turns.
-
-`capabilities` is `{multi_turn, interrupt, interaction_reply, steer,
-session_read, session_stream}`, where `steer` is false. `resolved_options`
-echoes the merged options with the canonical working directory.
-
-Turn snapshot from `turn.read`:
-
-| Key | Content |
-| --- | --- |
-| `turn_id`, `native_session_id` | Identity. |
-| `state` | `running`, `awaiting_input` or `finished`. |
-| `cursor`, `events` | The event cursor and the retained events after `after`, each `{cursor, event}`. |
-| `events_lost`, `dropped_events` | Whether events after `after` were dropped, and the total dropped. |
-| `interactions` | Pending requests as `{request_id, request}`. |
-| `result` | The turn result once finished, else null. |
-| `session_error` | The first session failure, else null. |
-
-Only the latest turn is retained. With `wait_ms`, the call returns early when
-anything changes.
-
-Journal items have the shape
-`{session_id, turn_id, cursor, kind, data}` with the kinds of the
-[journal](workers.md#journal). `session.read` never fails for a cursor that
-is older than the oldest retained item. It returns what is retained and sets
-`items_lost: true`. This differs from the MCP `read_items` tool, which
-returns a `lagged` error. With `stream`, each item is also sent as a
-notification with method `session.item` whose parameters are the item plus
-`push_dropped`, the number of notifications dropped so far.
-
-### RPC limits
-
-| Limit | On excess |
-| --- | --- |
-| Sessions per process: 1 | `session.open` fails with -32000. |
-| Active turns: 1 | `turn.start` fails with -32000. |
-| Input line size | The connection ends. |
-| Requests in flight | -32001. |
-| One response, and the queued response backlog | The connection ends. |
-| Events retained per turn | Oldest dropped, reported by `events_lost` and `dropped_events`. |
-| Notification queue | Oldest dropped, reported by `push_dropped`. |
-| Stalled output | The connection ends. |
-
-Output is never allowed to block the session. Every bound that drops data
-reports it.
-
-### Compatibility notes: RPC budgets
-
-Non-normative. Current values: 1 MiB per input line, 16 requests in flight,
-8 MiB per response and for the queued backlog, 256 events and 1 MiB retained
-per turn, 256 items and 8 MiB in the notification queue, and 5 seconds of
-stalled output. At shutdown, in-flight requests get 2 seconds and output 5
-seconds.
-
-### RPC shutdown
-
-End of input, a handled signal, or an output failure ends the server. It
-closes the session and waits for the provider to settle, gives in-flight
-requests and pending output a bounded time, then exits 0 on success and 1 on
-any failure. A client SHOULD call `session.close`, read to end of output,
-and wait for the process to exit.
-
 ## Differences between surfaces
 
 This section is an informative summary. It adds no requirement. Each cell
 restates a rule that is specified, with its normative force, on the page
 that owns the surface: [run](run.md), [MCP tools](#mcp-tools),
-[workers](workers.md), [RPC methods](#rpc-methods) and [pilot](pilot.md). An
+[workers](workers.md). An
 implementation follows the owning page for each
 [target](index.md#conformance-targets) it claims. The differences are
 listed side by side so that they can be reviewed.
 
-| Aspect | `due run` | MCP `run` | MCP `spawn` | RPC | Pilot |
-| --- | --- | --- | --- | --- | --- |
-| Default access | inherit | `read` | `read` | inherit only | `read` |
-| Access choices | `read`, `edit`, inherit | `read`, `edit`, `inherit` | `read`, `edit`, `inherit`, or fixed by profile | none | `read`, `edit` |
-| Network opt-in | yes | no | no | no | yes |
-| Pass-through names | yes | no | no | no | yes |
-| Default deadline | none | 30 minutes, capped at 4 hours | none | none | none |
-| Deadline scope | from provider start | from provider start | from admission | per turn, ends the session | wait only |
-| Working directory | any | inside the server directory | the server directory | any | the current directory |
-| Executable override | `--binary` | environment variable | environment variable | `binary` | none |
-| Native arguments | one-shot policy | none | profile only, resident set | resident set | none |
-| Answer schema | yes | no | no | no | no |
-| Ephemeral | yes | no | profile only | yes | no |
-| Resume a saved session | yes, with the resume check | yes, check always enforced | no | yes, no check | yes |
-| Fork a saved session | no | no | no | no | no |
-| Interactions | none | none | `respond` with a generation token | `interaction.reply` by request ID | keyboard |
-| Progress | traces | none | journal | journal, event window, notifications | screen |
-| Dry run | yes | no | no | no | no |
-| Redaction of output | none | none | none | none | none |
-| Worker depth limit enforced | yes | yes | yes | yes | no |
+| Aspect | `due run` | MCP `run` | MCP `spawn` |
+| --- | --- | --- | --- |
+| Default access | inherit | `read` | `read` |
+| Access choices | `read`, `edit`, inherit | `read`, `edit`, `inherit` | `read`, `edit`, `inherit`, or fixed by profile |
+| Network opt-in | yes | no | no |
+| Pass-through names | yes | no | no |
+| Default deadline | none | 30 minutes, capped at 4 hours | none |
+| Deadline scope | from provider start | from provider start | from admission |
+| Working directory | any | inside the server directory | the server directory |
+| Executable override | `--binary` | environment variable | environment variable |
+| Native arguments | one-shot policy | none | profile only, resident set |
+| Answer schema | yes | no | no |
+| Ephemeral | yes | no | profile only |
+| Resume a saved session | yes, with the resume check | yes, check always enforced | no |
+| Fork a saved session | no | no | no |
+| Interactions | none | none | `respond` with a generation token |
+| Progress | traces | none | journal |
+| Dry run | yes | no | no |
+| Redaction of output | none | none | none |
+| Worker depth limit enforced | yes | yes | yes |
 
 Notes:
 
 - Fork and resume from saved history are part of the
-  [worker model](workers.md#admission). No surface exposes fork, and only
-  RPC exposes resume for a resident worker.
-- The RPC reply does not check the interaction generation. The MCP token
-  does.
-- RPC journal items use `session_id` and `turn_id`. MCP items use `session`
-  and `run` and add `interaction`.
+  [worker model](workers.md#admission). No surface exposes fork, and no
+  surface exposes resume for a resident worker.
 - Session and Recall tools over MCP are always redacted. The CLI has
   `--no-redact` for `session last` and for Recall, and does not redact
   `session follow` or `session wait`.

@@ -95,12 +95,8 @@ WORKFLOWS:
   session   List, inspect, follow and wait on local sessions.
 "#,
     );
-    #[cfg(feature = "pilot")]
-    text.push_str("  pilot     Drive a provider TUI a person can watch or take over.\n");
     #[cfg(feature = "recall")]
     text.push_str("  recall    Search and read past sessions.\n");
-    #[cfg(feature = "rpc")]
-    text.push_str("  rpc       Build a client in any language over resident JSON-RPC stdio.\n");
     #[cfg(feature = "mcp-stdio")]
     text.push_str("  mcp       Serve multiple workers to one MCP client over stdio.\n");
     #[cfg(all(unix, feature = "mcp-stdio"))]
@@ -127,12 +123,8 @@ LEARN MORE:
   due skills show observe # Monitor and summarize progress
 "#,
     );
-    #[cfg(feature = "rpc")]
-    text.push_str("  due skills show rpc # Implement a raw RPC client\n");
     #[cfg(feature = "mcp-stdio")]
     text.push_str("  due skills show mcp # Configure a client and manage workers\n");
-    #[cfg(feature = "pilot")]
-    text.push_str("  due skills show pilot # Drive or take over a provider TUI\n");
     #[cfg(feature = "recall")]
     text.push_str("  due skills show recall # Search and read past sessions\n");
     #[cfg(all(unix, feature = "mcp-stdio"))]
@@ -194,8 +186,8 @@ pub const SESSION: &str = r#"EXAMPLES:
     due session wait --timeout 30s 019ac2f4
 
 FIND A SESSION:
-  A pilot session is a provider TUI run inside tmux by due pilot or by the
-  pilot script from the agent-rungs experiment.
+  A pilot session is a provider TUI run inside tmux by the pilot script from
+  the agent-rungs experiment or by an older Due build.
   List pilot sessions first, then up to 20 other sessions written in the last
   24 hours, newest first. The -n limit counts only other sessions.
   Use --here to filter by working directory and --all to include every
@@ -215,41 +207,6 @@ READ HISTORY AND LIVE TURNS:
   file. Wait prints the answer of the open turn when it ends, or the last
   turn's answer immediately if none is open. Use --timeout 0s to check once
   without waiting. A duration outside the platform's scheduling range exits 2."#;
-
-#[cfg(feature = "pilot")]
-pub const PILOT: &str = r#"GETTING STARTED:
-  Install tmux 3.7 or newer. Pilot runs one provider TUI per directory.
-
-EXAMPLES:
-  Start and drive a provider terminal
-    due pilot start claude --edit -m sonnet -e medium
-    due pilot start codex -r 019ac2f4
-    due pilot say 'Review this diff.'
-    printf '%s\n' 'Explain the result.' | due pilot say
-    due pilot wait --timeout 30s --output json
-
-  Watch, take over or stop
-    due pilot screen
-    due pilot key Escape
-    due pilot watch
-    due pilot take
-    due pilot stop
-    due pilot list
-
-DRIVING A SESSION:
-  Use due run for a headless turn and pilot for a session a person can watch
-  or take over. Use one driver at a time. Stop the pilot before running due
-  run --resume ID. To move back, use due pilot start PROVIDER -r ID. Say and
-  key yield to any writable client. Watch is read-only. Detach from take with
-  C-b d to give the keyboard back. Say and wait read answers and turn endings
-  from the session file. Both accept --timeout DURATION. Pilot defaults to
-  read access. --manual lets Claude ask for permission. --net requests
-  outbound access. Claude's scoped socket list and local binding setting
-  apply only to headless runs. Codex read networking is unverified. A Codex
-  TUI loads user configuration and allow rules, which can bypass the sandbox.
-  Both providers start with a filtered environment. Repeat --env NAME to pass
-  caller variables through. The provider can expose these to commands along
-  with its sign-in and endpoint variables. JSON start output reports names."#;
 
 pub const RUN: &str = r#"GETTING STARTED:
   One invocation executes one foreground provider turn.
@@ -479,82 +436,6 @@ LEARN MORE:
   due skills show contracts # Result fields, schemas and typed failures
   due skills show observe # Progress, trace delivery and cancellation"#;
 
-#[cfg(feature = "rpc")]
-pub const RPC: &str = r#"GETTING STARTED:
-  Launch due rpc as a child process. Write one compact UTF-8 JSON object per
-  newline to stdin. Keep reading responses and notifications from stdout.
-  Stderr carries diagnostics. No initialization handshake is required.
-
-EXAMPLES:
-  Start the stdio transport
-    due rpc
-
-  Exchange JSON-RPC messages
-  Join the lines of each object before sending it.
-  Send session.open and check result.protocol_version == 1:
-    {"jsonrpc":"2.0","id":1,"method":"session.open","params":
-    {"provider":"claude","stream":true}}
-  Substitute its result.session_id for SESSION, then start a turn:
-    {"jsonrpc":"2.0","id":2,"method":"turn.start","params":
-    {"session_id":"SESSION","prompt":"Explain the parser without edits."}}
-  Substitute result.turn_id for TURN and read until state is finished:
-    {"jsonrpc":"2.0","id":3,"method":"turn.read","params":
-    {"session_id":"SESSION","turn_id":"TURN","after":0,"wait_ms":10000}}
-  Advance after to the returned cursor. Use a unique request ID for each call.
-
-OPERATIONS:
-  session.open       Open one Claude/Codex session with an optional profile
-  turn.start         Start one turn and return its Due turn ID
-  turn.read          Poll or long-poll events, pending input and results
-  session.read       Page session items across turns using after and limit
-  turn.interrupt    Request interruption, then await the terminal result
-  interaction.reply Send an explicit native permission/interaction response
-  session.close     Await native cleanup and release the Due handle
-
-STREAMING AND LIFETIME:
-  With stream:true, session.item notifications interleave with responses. A
-  turn_finished item's data is the normalized turn result. Keep reading while
-  waiting on controls, replying to permissions and closing. Replies may arrive
-  out of order. Correlate them by ID and use session.read to fill cursor gaps.
-  Each process hosts one session and one active turn. Native session/thread
-  IDs differ from Due handles. After a finished turn, reuse the handle only
-  while the session remains usable. A profile timeout ends the native
-  session: timed_out is followed by session_failed, and further turns are
-  rejected. Before exiting, read any needed items and send:
-    {"jsonrpc":"2.0","id":4,"method":"session.close","params":
-    {"session_id":"SESSION"}}
-  Continue through stdout EOF and await child exit. Closing stdin also
-  requests shutdown. An unexpected transport exit is not evidence of task
-  acceptance.
-
-ERRORS AND PARAMETERS:
-  Send one request per message using named parameters. A valid envelope
-  without id is a notification and gets no response.
-  Parse/envelope errors -32700/-32600 use id:null even if an invalid object
-  supplied an ID. Other errors retain ID. Use requests when acknowledgement
-  matters. session.read limit is 1..256 (default 64). turn.read wait_ms is
-  0..10000 (default 0). Retained items/events and output queues are bounded.
-  Provider authentication and settings apply. Caller session grants stay local.
-
-ENVIRONMENT VARIABLES:
-  PATH  Executable search path for the selected provider.
-
-FILES:
-  An optional request profile supplies worker configuration. Native providers
-  use their own authentication and settings files.
-
-OUTPUT AND EXIT CODES:
-  Stdout carries JSON-RPC responses and notifications. Stderr carries
-  diagnostics. 0 means shutdown succeeded. A transport or setup failure exits
-  1. Common JSON-RPC errors are -32602 for invalid parameters, -32000 for a
-  session operation failure and -32001 for too many in-flight requests. Failed
-  native turns are result data. Inspect result.result.status.
-
-LEARN MORE:
-  due skills show rpc # Wire contract, parameters and permission shapes
-  due skills show requests # Reuse JSON worker configuration
-  due schema result # Normalized turn result fields"#;
-
 pub const SKILLS: &str = r#"GETTING STARTED:
   Read guides embedded in the installed binary.
 
@@ -623,7 +504,7 @@ pub const PLUGIN: &str = r#"EXAMPLES:
 
 SCOPE:
   The plugin bundles the delegate, sessions, setup, configure and work-loop
-  skills, plus recall and pilot in builds with those features. The commands
+  skills, plus recall in builds with that feature. The commands
   manage a local package and its registration through each selected host CLI.
   They do not install or remove Due or provider binaries, manage credentials,
   or start a model turn. --host both|claude|codex selects hosts and defaults
@@ -654,8 +535,8 @@ pub const PLUGIN_INSTALL: &str = r#"EXAMPLES:
 
 WHAT SETUP DOES:
   The binary embeds the manifests and the skills enabled in this build:
-  delegate, sessions, setup, configure and work-loop, plus recall and pilot
-  where built.
+  delegate, sessions, setup, configure and work-loop, plus recall where
+  built.
   Apply refreshes the managed package and registers it through each selected
   host CLI. Existing matching marketplace registrations are retained.
   Keep the package directory in place and due on the host's PATH. The caller
@@ -866,7 +747,7 @@ pub const BUILD_INFO: &str = r#"EXAMPLES:
 WHAT IT REPORTS:
   The package version, the source revision and working tree state recorded
   when this binary was built, and the enabled Due feature flags (for example
-  mcp-stdio, recall and rpc). Values are fixed at compile time. Nothing is
+  mcp-stdio and recall). Values are fixed at compile time. Nothing is
   read from a checkout, the environment or the network when the command runs,
   so the current directory never changes the answer. due --version is
   unchanged.
@@ -1022,149 +903,6 @@ pub const SESSION_WAIT_OUTPUT: &str = r#"  In text mode the answer goes to stdou
   JSON writes one object. 0 means success, 1 means failure or a lost or
   interrupted turn, and 2 means an argument error or out-of-range timeout.
   3 means no matching or unique ID. 124 means the open turn timed out."#;
-
-#[cfg(feature = "pilot")]
-pub fn pilot(detail: &str, output: &str) -> String {
-    format!(
-        "{detail}\n\nENVIRONMENT VARIABLES:\n{PILOT_ENV}\n\nFILES:\n\
-         {PILOT_FILES}\n\nOUTPUT AND EXIT CODES:\n{output}\n\n\
-         LEARN MORE:\n  due skills show pilot"
-    )
-}
-
-#[cfg(feature = "pilot")]
-const PILOT_ENV: &str = r#"  HOME               Base for the default session and pilot roots.
-  CLAUDE_CONFIG_DIR  Claude configuration root, normally ~/.claude.
-  CODEX_HOME         Codex state root, normally ~/.codex.
-  PILOT_STATE_DIR    Pilot state root, normally ~/.local/state/pilot.
-  PATH               Lookup for tmux, provider and local status executables.
-  TMUX_TMPDIR        Override the parent directory for tmux sockets.
-  TMPDIR             Directory for temporary tmux capture files."#;
-
-#[cfg(feature = "pilot")]
-const PILOT_FILES: &str = r#"  Pilot reads and writes state under PILOT_STATE_DIR or ~/.local/state/pilot.
-  It reads native session files under ~/.claude or ~/.codex by default.
-  It also writes temporary files for tmux input and output.
-  A Codex TUI also reads user configuration and allow rules."#;
-
-#[cfg(feature = "pilot")]
-pub const PILOT_OUTPUT: &str = r#"  Start, say, wait, list and stop accept --output json. 0 means done,
-  1 means failure or a lost or interrupted turn, and 2 means usage error.
-  3 means refused. The refusal gives a reason and describes what to do.
-  127 means tmux or the provider is missing. 124 means the wait timed out."#;
-
-#[cfg(feature = "pilot")]
-pub const PILOT_START: &str = r#"EXAMPLES:
-  Start a new terminal or resume one
-    due pilot start claude --edit -m sonnet -e medium
-    due pilot start codex -r 019ac2f4
-
-ACCESS:
-  Claude uses the due run access policy, read by default. A Codex TUI loads
-  user configuration and allow rules, which can bypass the sandbox.
-  Both providers start with a filtered environment. Provider sign-in and
-  endpoint variables may be exposed to commands along with --env variables."#;
-
-#[cfg(feature = "pilot")]
-pub const PILOT_START_OUTPUT: &str = r#"  Text describes the pilot. JSON also reports environment variable names.
-  0 means started, 1 means failure, 2 means a usage error, 3 means refused
-  with a reason, and 127 means tmux or the provider is missing."#;
-
-#[cfg(feature = "pilot")]
-pub const PILOT_SAY: &str = r#"EXAMPLES:
-  Send a prompt
-    due pilot say 'Review this diff.'
-    printf '%s\n' 'Explain the result.' | due pilot say
-
-DRIVING A SESSION:
-  Say yields to any writable client. Use one driver at a time. It reads the
-  answer and turn ending from the session file."#;
-
-#[cfg(feature = "pilot")]
-pub const PILOT_SAY_OUTPUT: &str = r#"  Text or JSON reports the answer. 0 means done, 1 means failure or a lost or
-  interrupted turn, 2 means a usage error, 3 means refused with a reason,
-  and 124 means the wait timed out while the turn was still running.
-  127 means tmux is missing."#;
-
-#[cfg(feature = "pilot")]
-pub const PILOT_WAIT: &str = r#"EXAMPLES:
-  Wait for the last prompt's answer
-    due pilot wait --timeout 30s --output json
-    due pilot wait --timeout 0s
-
-WAITING:
-  Wait reads the answer and turn ending from the session file."#;
-
-#[cfg(feature = "pilot")]
-pub const PILOT_WAIT_OUTPUT: &str = r#"  Text or JSON reports the answer. 0 means done, 1 means failure or a lost or
-  interrupted turn, 2 means a usage error, 3 means refused with a reason,
-  and 124 means the wait timed out. 127 means tmux is missing."#;
-
-#[cfg(feature = "pilot")]
-pub const PILOT_SCREEN: &str = r#"EXAMPLES:
-  Read the current pane
-    due pilot screen"#;
-
-#[cfg(feature = "pilot")]
-pub const PILOT_SCREEN_OUTPUT: &str = r#"  The screen goes to stdout. 0 means done, 1 means failure, 2 means a usage
-  error, 3 means refused with a reason, and 127 means tmux is missing."#;
-
-#[cfg(feature = "pilot")]
-pub const PILOT_KEY: &str = r#"EXAMPLES:
-  Send a tmux key to the pane
-    due pilot key Escape
-
-DRIVING A SESSION:
-  Key yields to any writable client. Use one driver at a time."#;
-
-#[cfg(feature = "pilot")]
-pub const PILOT_KEY_OUTPUT: &str = r#"  The resulting screen goes to stdout. 0 means done, 1 means failure,
-  2 means a usage error, 3 means refused with a reason, and 127 means tmux
-  is missing."#;
-
-#[cfg(feature = "pilot")]
-pub const PILOT_WATCH: &str = r#"EXAMPLES:
-  Observe the terminal
-    due pilot watch
-
-DRIVING A SESSION:
-  The attached client is read-only."#;
-
-#[cfg(feature = "pilot")]
-pub const PILOT_ATTACH_OUTPUT: &str = r#"  Attach in the current terminal. 0 means done, 1 means failure, 2 means a
-  usage error, 3 means refused with a reason, and 127 means tmux is missing."#;
-
-#[cfg(feature = "pilot")]
-pub const PILOT_TAKE: &str = r#"EXAMPLES:
-  Take over the terminal
-    due pilot take
-
-DRIVING A SESSION:
-  The attached client has the keyboard. Detach with C-b d to hand back
-  control. Use one driver at a time."#;
-
-#[cfg(feature = "pilot")]
-pub const PILOT_STOP: &str = r#"EXAMPLES:
-  Stop the pilot in this directory
-    due pilot stop
-
-DRIVING A SESSION:
-  Stop the pilot before using due run --resume ID. Use due pilot start
-  PROVIDER -r ID to resume in a pilot again."#;
-
-#[cfg(feature = "pilot")]
-pub const PILOT_STOP_OUTPUT: &str = r#"  Text or JSON reports the stop. 0 means done, 1 means failure, 2 means a
-  usage error, 3 means refused with a reason, and 127 means tmux is missing."#;
-
-#[cfg(feature = "pilot")]
-pub const PILOT_LIST: &str = r#"EXAMPLES:
-  Look up all pilots
-    due pilot list --output json"#;
-
-#[cfg(feature = "pilot")]
-pub const PILOT_LIST_OUTPUT: &str = r#"  Text lists pilots. JSON reports the same inventory for automation.
-  0 means done, 1 means failure, 2 means a usage error, and 127 means tmux
-  is missing."#;
 
 #[cfg(feature = "recall")]
 pub fn recall(detail: &str) -> String {

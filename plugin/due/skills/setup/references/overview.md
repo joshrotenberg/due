@@ -36,8 +36,7 @@ and examples, or `due skills list --all` for the installed skill files.
 | `delegate/SKILL.md` | Give a worker one bounded assignment and check its result. | `delegate/references/run.md`, `delegate/references/resident.md`, `delegate/references/contracts.md`, `delegate/references/observe.md`, `delegate/references/use-cases.md` |
 | `sessions/SKILL.md` | Inspect a local session's state or wait for its current turn. | None |
 | `recall/SKILL.md` (Recall builds) | Find earlier work in session history. | None |
-| `pilot/SKILL.md` (Pilot builds) | Drive a shared interactive TUI in tmux. | None |
-| `setup/SKILL.md` | Install the plugin or connect a client. | `setup/references/overview.md`, `setup/references/mcp.md` (MCP builds), `setup/references/repl.md` (Unix MCP builds), `setup/references/rpc.md` (RPC builds) |
+| `setup/SKILL.md` | Install the plugin or connect a client. | `setup/references/overview.md`, `setup/references/mcp.md` (MCP builds), `setup/references/repl.md` (Unix MCP builds) |
 | `configure/SKILL.md` | Define request profiles, access, environment and plugin options. | `configure/references/requests.md`, `configure/references/environment.md`, `configure/references/providers.md` |
 | `work-loop/SKILL.md` | Consider an example workflow for an order with several pieces. | None |
 
@@ -49,12 +48,10 @@ and examples, or `due skills list --all` for the installed skill files.
 | Follow-up using saved native context, separate processes | `due run --resume ID` |
 | Run turns and browse sessions interactively in a terminal | `due repl` on Unix if this build includes `mcp-stdio` and mcp-repl is installed. See `setup/references/repl.md` (Unix MCP builds) |
 | An MCP client starts workers, follows up, reads items, or replies to approvals | `due mcp`. See `setup/references/mcp.md` (MCP builds) |
-| Your own program drives a resident session in any language | `due rpc`. See `setup/references/rpc.md` (RPC builds) |
 
 Choose the mode that fits the assignment. A resident session supports ongoing
 observation and caller-owned follow-up decisions. `due run` is one foreground
 invocation; the caller and the OS own concurrency, scheduling and retries.
-`due rpc` holds one session and one active turn per Due process.
 
 See `delegate/references/use-cases.md` for the session lifecycles supported by
 each interface. For a suggested workflow for a larger order, see
@@ -126,7 +123,7 @@ and execution settings.
 ```
 
 Compose the same prompt in a resident client. Pass it to the `prompt` field of
-RPC `turn.start` or the `prompt` field of MCP `spawn`. On a follow-up, state any
+MCP `spawn`. On a follow-up, state any
 changed instructions in the new prompt.
 See `configure/references/requests.md` for execution settings.
 

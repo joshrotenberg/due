@@ -199,7 +199,6 @@ fn source_distribution_has_its_docs_contracts_and_no_plugin_services() {
         "docs/src/plugin.md",
         "docs/src/run/index.md",
         "docs/src/dogfooding.md",
-        "docs/src/mcp/rpc.md",
     ] {
         document(&root, path);
     }

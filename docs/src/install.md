@@ -4,7 +4,7 @@ Install Due from its public source repository and use its
 embedded installer for the skills-only plugin on each machine. No plugin source
 checkout is needed after building the executable. The plugin does not install a
 binary, provider, or credentials. Normal builds include the stdio MCP command.
-The resident RPC interface is opt-in and needs no Node runtime.
+No Node runtime is needed.
 
 For an existing broken setup, start with [troubleshooting](troubleshooting.md).
 It includes an [existing-build repair](troubleshooting.md#repair-a-frozen-checkout-build-through-its-existing-symlink)
@@ -54,24 +54,11 @@ rebuilds it. Recall uses `TROVADOR_HOME` only to protect trovador's index
 directory from being used as its cache. Set `DUE_RECALL_*` for tunables.
 Matching `TROVADOR_*` tunables still work as fallbacks.
 
-The `due rpc` command is opt-in. Add it to the default build, or select a
-smaller build if you only need the foreground CLI or RPC:
+To build only the foreground CLI, without MCP or Recall, disable the default
+features:
 
 ```sh
-cargo install --path crates/due-cli --locked --features rpc
-cargo build --locked -p due-cli --features rpc
 cargo build --locked -p due-cli --no-default-features
-cargo build --locked -p due-cli --no-default-features --features rpc
-```
-
-The opt-in `pilot` feature adds `due pilot` and its embedded guide. Install
-tmux and put it on PATH to run the Pilot commands. Building Due with the
-feature requires no tmux installation.
-
-```sh
-cargo install --path crates/due-cli --locked --features pilot
-due pilot --help
-due skills show pilot
 ```
 
 The foreground `run` command is available in each build.
@@ -224,7 +211,7 @@ truncated. Host output can include local paths; inspect it before sharing.
 Start a new host session or reload plugins after installation or an update. Each
 installed entry contains its procedure. Use `due:delegate` for one assignment,
 `due:sessions` for current sessions, `due:setup` for client configuration and `due:configure` for profiles and run settings. `due:work-loop` is an optional example for larger
-orders. Recall and Pilot builds also include their corresponding skills.
+orders. Recall builds also include the recall skill.
 List the entries and reference files with `due skills list --all`. The
 [plugin guide](plugin.md) describes the layout and MCP resource URIs.
 Native host registration succeeding is distinct from verifying skill discovery in
@@ -295,7 +282,7 @@ and can still be used by plugin authors; it is included at compile time.
 
 Use the host's Due MCP tools for an authorized assignment when they are
 available. The CLI provides the fallback and options such as native answer
-schemas. A program can also drive a resident worker over raw RPC.
+schemas. A program can also embed the `due-core` Rust library.
 
 The earlier source-trial policy is retired. If you previously added a `Due source
 trial` block to global `AGENTS.md`, `AGENTS.override.md`, or `CLAUDE.md`, review and
@@ -313,8 +300,6 @@ due skills show overview
 due skills show run
 due skills show requests
 due skills show mcp            # Only if `due -h` lists mcp
-due skills show rpc            # Only if `due -h` lists rpc
-due rpc --help
 due schema request
 due run --request examples/profile.json --provider codex \
   -p 'Explain this repository without changing files.' --dry-run --output json

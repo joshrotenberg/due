@@ -3,13 +3,10 @@ members = [
     "crates/due-cli",
     "crates/due-core",
     "crates/due-mcp",
-    "crates/due-pilot",
     "crates/due-plugin",
     "crates/due-recall",
     "crates/due-session",
     "crates/due-skills",
-    "crates/regia",
-    "crates/regia-agents",
     "examples/core-compare",
 ]
 default-members = ["crates/due-cli"]
@@ -25,17 +22,14 @@ repository = "https://github.com/joshrotenberg/due"
 [workspace.dependencies]
 due-core = { path = "crates/due-core", default-features = false }
 due-mcp = { path = "crates/due-mcp" }
-due-pilot = { path = "crates/due-pilot" }
 due-plugin = { path = "crates/due-plugin" }
 due-recall = { path = "crates/due-recall" }
 due-skills = { path = "crates/due-skills" }
 due-session = { path = "crates/due-session" }
-regia = { path = "crates/regia" }
 
 clap = "4.5"
 claude-wrapper = { version = "=0.14.14", default-features = false, features = ["async", "json"] }
 codex-wrapper = "=0.5.1"
-futures-util = { version = "0.3", default-features = false }
 humantime = "2"
 libc = "0.2"
 memchr = "2.8.3"
@@ -48,7 +42,6 @@ shlex = "2"
 tempfile = "3"
 thiserror = "2.0.21"
 tokio = "1"
-tokio-util = "0.7"
 toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
 tower-mcp = { version = "=0.30.0", default-features = false }
 tracing = "0.1"

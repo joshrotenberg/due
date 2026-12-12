@@ -90,7 +90,7 @@ JSON object with these properties:
 - `provider`, `prompt`, `instructions`, `access`, `env_mode` and
   `resume_check` may be omitted but MUST NOT be `null`.
 - `instructions` is a string for CLI request files, including named
-  profiles. RPC session profiles MUST reject it. Library callers provide
+  profiles. Library callers provide
   their own composed prompt through the existing execution API.
 - `model`, `effort`, `cwd`, `timeout`, `schema` and `resume` may be `null`,
   which means the same as omitting them.
@@ -274,14 +274,10 @@ the caller's depth plus one. The caller's depth is the value of
 a nonnegative integer.
 
 The maximum is `DUE_MAX_WORKER_DEPTH`, or 2 when it is absent or invalid. A
-one-shot run, a resident worker and an RPC session MUST NOT be started when
+one-shot run and a resident worker MUST NOT be started when
 the caller's depth is greater than or equal to the maximum. The failure kind
 is `worker_depth_limit`. A maximum of zero blocks every such worker. Dry runs
 skip this check.
-
-Current behavior (non-normative): [Pilot](pilot.md) sets the incremented
-depth for the provider it starts but does not apply the maximum. A pilot can
-be started at any depth.
 
 ## Native argument policy
 

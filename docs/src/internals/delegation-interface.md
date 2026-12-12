@@ -11,7 +11,7 @@ including examples, retention bounds, and cleanup guarantees.
 
 People can run Due directly or use its CLI and JSON results from scripts. An
 application can embed the Rust library. A host that needs a process boundary
-can use MCP or RPC to manage workers and read their progress.
+can use MCP to manage workers and read their progress.
 
 A supervising agent can delegate one assignment or keep several workers
 running while it manages the project. It can use any interface that fits its
@@ -27,7 +27,7 @@ settles active work, closes idle workers, and reports cleanup failures.
 
 The entry point determines the owner's lifetime. The [foreground CLI](../run/index.md)
 presents one assignment and one result, with native resume available across
-invocations. [Raw RPC](../mcp/rpc.md) gives a caller control of a resident session.
+invocations. [MCP](../mcp/index.md) gives a caller control of resident sessions.
 Direct library callers can own a multi-worker engine inside their application.
 
 ## Run references and session references
@@ -65,13 +65,12 @@ library. Each exposes the operations and lifecycle its interface can support.
 | --- | --- |
 | `due-cli` | Ships the `due` executable. The base build uses `due-core/oneshot` for `due run` and includes offline help and guides. Optional features select the adapters and commands. |
 | `due-mcp` | A reusable library that maps MCP tools and schemas onto the core. The CLI exposes its stdio server through the default `mcp-stdio` feature. |
-| `due-rpc` | A proposed reusable JSON-RPC library with caller-supplied I/O. A future extraction starts with the shipped `due rpc` protocol and its compatibility tests. |
 | `due-plugin` | Library for package assets and managed installation, removal and inspection. The CLI exposes `due plugin install`, `due plugin uninstall` and `due plugin status` and their reports. |
 
 The root Cargo manifest defines the workspace and shares dependency
 declarations. The executable, embedded guides, schemas, and CLI integration
 tests live in `crates/due-cli`. The default CLI build includes the MCP
-command. RPC is an opt-in feature. A build with no default features retains
+command. A build with no default features retains
 the one-shot command and offline discovery.
 
 Library entry points take explicit configuration and return results to the
@@ -101,7 +100,7 @@ the base CLI build and the default MCP build independently.
 
 Consider HTTP as a separate transport feature after stdio. HTTP needs explicit
 decisions about client identity, session ownership across requests, and
-disconnect or expiry behavior. RPC extraction follows a separate decision.
+disconnect or expiry behavior.
 Detached services and live session registration remain
 [separate experiments](https://github.com/joshrotenberg/due/issues/130).
 

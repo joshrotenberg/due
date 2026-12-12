@@ -208,6 +208,7 @@ impl SessionItems {
         Ok(journal.page(after, limit))
     }
 
+    #[cfg(test)]
     pub fn read(&self, after: u64, limit: usize) -> Result<Value, String> {
         if !(1..=256).contains(&limit) {
             return Err("limit must be between 1 and 256".into());
@@ -261,6 +262,7 @@ impl PushQueue {
 
     /// Wait for and remove the next queued notification.
     /// Returns None once the queue is closed and drained.
+    #[cfg(test)]
     pub async fn next(&self) -> Option<Value> {
         loop {
             let changed = self.changed.notified();
@@ -282,6 +284,7 @@ impl PushQueue {
     }
 
     /// Stop accepting notifications and wake waiting readers.
+    #[cfg(test)]
     pub fn close(&self) {
         self.pending.lock().unwrap().closed = true;
         self.changed.notify_waiters();

@@ -18,8 +18,7 @@ checkout, a provider or a network connection.
 | `delegate` | tool | `SKILL.md`, and `references/` with `run`, `contracts`, `observe`, `use-cases`, `resident` |
 | `sessions` | tool | `SKILL.md` |
 | `recall` | tool | `SKILL.md`. Only in builds with Recall. |
-| `pilot` | tool | `SKILL.md`. Only in builds with Pilot. |
-| `setup` | tool | `SKILL.md`, and `references/` with `overview`, plus `mcp`, `repl` and `rpc` in builds that have those commands |
+| `setup` | tool | `SKILL.md`, and `references/` with `overview`, plus `mcp` and `repl` in builds that have those commands |
 | `configure` | tool | `SKILL.md`, and `references/` with `requests`, `environment`, `providers` |
 | `work-loop` | example | `SKILL.md` |
 

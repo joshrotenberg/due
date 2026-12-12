@@ -67,22 +67,6 @@ pub struct OpenOptions {
 }
 
 impl OpenOptions {
-    /// Options for a session with native defaults. A `cwd` of `None` uses the current directory.
-    pub fn new(provider: Provider) -> Self {
-        Self {
-            provider,
-            model: None,
-            effort: None,
-            cwd: None,
-            binary: None,
-            resume: None,
-            ephemeral: false,
-            stream: false,
-            timeout: None,
-            native_args: Vec::new(),
-        }
-    }
-
     /// Parse the optional turn deadline, returning an error if the duration is invalid.
     pub fn timeout_duration(&self) -> Result<Option<Duration>, String> {
         self.timeout
@@ -572,16 +556,6 @@ impl Manager {
         }
     }
 
-    /// Open a native session and return its identifiers and resolved options.
-    /// Fails on invalid options, an occupied or closing manager, or native startup failure.
-    pub async fn open(&self, mut options: OpenOptions) -> Result<Value, RunError> {
-        let depth = crate::environment::WorkerDepth::from_lookup(|name| std::env::var_os(name));
-        depth.check()?;
-        options.validate(None).map_err(RunError::invalid)?;
-        self.open_with_fork(options, None, &mut Launch::inherited(depth.child()))
-            .await
-    }
-
     pub(crate) async fn open_with_fork(
         &self,
         options: OpenOptions,
@@ -654,12 +628,6 @@ impl Manager {
         Ok(response)
     }
 
-    /// Submit a prompt and return the session and turn identifiers.
-    /// Fails if the prompt is empty, the session cannot accept a turn, or submission fails.
-    pub async fn start(&self, session_id: &str, prompt: String) -> Result<Value, String> {
-        self.start_with_id(session_id, prompt, None).await
-    }
-
     pub(crate) async fn start_with_id(
         &self,
         session_id: &str,
@@ -690,6 +658,7 @@ impl Manager {
 
     /// Return a turn snapshot after a cursor, optionally waiting for activity.
     /// Fails for an unknown session or turn, an invalid cursor, or a wait over 10 seconds.
+    #[cfg(test)]
     pub async fn read(
         &self,
         session_id: &str,
@@ -819,6 +788,7 @@ impl Manager {
 
     /// Read one page of the session journal after an exclusive cursor.
     /// Fails for an unknown session, an unavailable cursor, or an invalid limit.
+    #[cfg(test)]
     pub async fn session_read(
         &self,
         session_id: &str,
@@ -847,19 +817,6 @@ impl Manager {
             .await
             .map_err(|_| "Session closed during interruption".to_owned())??;
         Ok(json!({"interrupt_requested":true,"turn_id":turn_id}))
-    }
-
-    /// Submit a native response and return an acknowledgement for the request.
-    /// Fails if the request is no longer pending or delivery fails.
-    pub async fn reply(
-        &self,
-        session_id: &str,
-        turn_id: &str,
-        request_id: &str,
-        response: Value,
-    ) -> Result<Value, String> {
-        self.reply_checked(session_id, turn_id, request_id, None, response)
-            .await
     }
 
     pub(crate) async fn reply_checked(
@@ -901,14 +858,6 @@ impl Manager {
         Ok(json!({"replied":true,"request_id":request_id}))
     }
 
-    /// Close the current session and return a closure report.
-    /// Fails for an unknown explicit session ID or an unsuccessful native close.
-    pub async fn close(&self, session_id: Option<&str>) -> Result<Value, String> {
-        self.close_with_status(session_id)
-            .await
-            .map_err(|error| error.to_string())
-    }
-
     async fn close_with_status(&self, session_id: Option<&str>) -> Result<Value, CloseError> {
         let mut slot = self.session.lock().await;
         if let Some(id) = session_id {
@@ -924,6 +873,7 @@ impl Manager {
     }
 
     /// Refuse further work and return the session closure report or a native close error.
+    #[cfg(test)]
     pub async fn shutdown(&self) -> Result<Value, String> {
         self.shutdown_with_status()
             .await

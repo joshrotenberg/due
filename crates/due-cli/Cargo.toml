@@ -27,22 +27,16 @@ required-features = ["recall"]
 
 [features]
 default = ["mcp-stdio", "recall"]
-core = ["due-core/resident"]
 mcp-stdio = ["dep:due-mcp"]
-pilot = ["due-skills/pilot", "dep:due-pilot"]
 recall = ["due-skills/recall", "dep:due-recall", "due-mcp?/recall", "tracing-subscriber/ansi", "tracing-subscriber/env-filter"]
-rpc = ["due-skills/rpc", "core", "dep:tokio-util", "dep:futures-util", "tokio/io-std", "tokio/net", "tokio/sync"]
 
 [dependencies]
 due-skills.workspace = true
 due-core = { workspace = true, features = ["oneshot"] }
 due-mcp = { workspace = true, optional = true }
-due-pilot = { workspace = true, optional = true }
 due-plugin.workspace = true
 due-recall = { workspace = true, optional = true }
 due-session.workspace = true
-tokio-util = { workspace = true, features = ["codec"], optional = true }
-futures-util = { workspace = true, features = ["std", "sink"], optional = true }
 clap = { workspace = true, features = ["derive", "wrap_help"] }
 humantime.workspace = true
 serde = { workspace = true, features = ["derive"] }
@@ -59,10 +53,6 @@ tempfile.workspace = true
 toml.workspace = true
 tower-mcp = { workspace = true, features = ["testing"] }
 zstd.workspace = true
-
-[[test]]
-name = "pilot"
-required-features = ["pilot"]
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

@@ -25,8 +25,6 @@
 # Driving sessions
 
 - [Choose a driver](driving/index.md)
-- [Drive a TUI with Pilot](driving/pilot.md)
-  - [Pilot guide](generated/guides/pilot.md)
 - [Caller scope and verification](driving/caller-policy.md)
 - [Use cases and patterns](generated/guides/use-cases.md)
 
@@ -36,8 +34,6 @@
   - [MCP setup, tools, and profiles](generated/guides/mcp.md)
 - [Use mcp-repl](mcp/repl.md)
   - [REPL guide](generated/guides/repl.md)
-- [JSON-RPC stdio](mcp/rpc.md)
-  - [RPC client guide](generated/guides/rpc.md)
 
 # The plugin
 
@@ -69,7 +65,6 @@
   - [Recall](spec/recall.md)
   - [Surfaces](spec/surfaces.md)
   - [Plugin](spec/plugin.md)
-  - [Pilot](spec/pilot.md)
   - [Review notes](spec/review.md)
 
 # Reference
@@ -82,11 +77,9 @@
 - [Command-line help](generated/help/due.md)
   - [due build-info](generated/help/build-info.md)
   - [due mcp](generated/help/mcp.md)
-  - [due pilot](generated/help/pilot.md)
   - [due plugin](generated/help/plugin.md)
   - [due recall](generated/help/recall.md)
   - [due repl](generated/help/repl.md)
-  - [due rpc](generated/help/rpc.md)
   - [due run](generated/help/run.md)
   - [due schema](generated/help/schema.md)
   - [due session](generated/help/session.md)

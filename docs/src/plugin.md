@@ -30,8 +30,7 @@ whether the hook is installed. Due does not read hook trust.
 
 The plugin installs one directory per entry skill under `skills/`. Each
 `SKILL.md` contains a complete procedure. Use `delegate` for one assignment
-and `sessions` for live session status. Use `recall` for past sessions and
-`pilot` for interactive tmux control in builds with those features.
+and `sessions` for live session status. Use `recall` for past sessions.
 `setup` covers installation and client configuration, and `configure`
 covers request profiles, access, environment and plugin options. The
 `work-loop` example is an optional workflow for larger orders and defers to
@@ -58,13 +57,12 @@ due skills list --all --output json # Include supporting files and their paths
 due skills show configure/references/requests
 due skills show overview           # Choose a mode, set up, troubleshoot, report
 due skills show run                # Scope, execution, and verifying effects
-due skills show requests           # JSON profiles across run and RPC
+due skills show requests           # JSON profiles for run
 due skills show configure          # Profile sets, access and plugin options
 due skills show contracts          # Structured answers and result semantics
 due skills show observe            # Progress, trace loss, and cancellation
 due skills show session            # Local session history and live turns
 due skills show recall             # Search and read past sessions
-due skills show rpc                # Raw stdio client wire reference
 due skills show mcp                # Configure a stdio MCP client
 due skills show repl               # Use Due's MCP tools in a terminal
 due skills show contracts --output json
@@ -88,8 +86,7 @@ URIs, such as `skill://due/configure/references/requests.md`, with `resources/re
 
 Short `-h` output lists commands and options compactly; `--help` adds examples
 and detail. `due help COMMAND` also opens detailed help. The layout follows the
-[CLI help style](internals/help-style.md). The `rpc` guide appears only in builds
-that include `due rpc`.
+[CLI help style](internals/help-style.md).
 Use `due -h` and `due skills` to see what an installed binary offers. Installed
 guides are self-contained, so a source checkout or website is not required.
 

@@ -51,7 +51,7 @@ gh issue create --repo joshrotenberg/due --title 'Brief concrete symptom' --body
 Include:
 
 1. Expected and actual behavior, including exit status.
-2. A minimal command/profile or RPC sequence with synthetic inputs.
+2. A minimal command/profile or MCP call sequence with synthetic inputs.
 3. Source commit, versions, host and platform information.
 4. Relevant result/error fields or a short sanitized receipt/trace summary.
 5. Independently observed effects and any workaround.
@@ -76,8 +76,8 @@ review updates separately.
 
 Capture small examples of repeated caller work: constructing profiles, handling
 interaction shapes, inspecting streamed items, writing verifiers, choosing turn
-boundaries and interpreting evidence. Explain why a one-shot call, resume, MCP,
-or raw RPC was insufficient. This distinguishes a documentation gap from an API
+boundaries and interpreting evidence. Explain why a one-shot call, resume, or
+MCP was insufficient. This distinguishes a documentation gap from an API
 or implementation change worth making.
 
 One-shot callers still own process launch, stdin closure, result capture and
@@ -87,7 +87,7 @@ shows how to use `due run` from a program.
 ## Follow-up and redirection
 
 `due run --resume ID` starts a new invocation with persisted native context.
-A resident RPC worker keeps one native session across turns. To redirect
+A resident MCP worker keeps one native session across turns. To redirect
 an active turn, interrupt its exact Due turn ID, await terminal settlement,
 inspect partial effects, then submit the correction as a new prompt. There is
 no general in-flight prompt amendment or durable reconnection after process loss.

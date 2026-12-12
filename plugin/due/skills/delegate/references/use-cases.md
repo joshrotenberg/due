@@ -33,14 +33,14 @@ points to the guide that holds the mechanics; it does not repeat them.
 | Pattern | Typical shape | Start with |
 | --- | --- | --- |
 | Bounded delegation | One assignment, one answer or change | MCP `run` or CLI `due run`; `delegate/references/run.md` |
-| Context-heavy specialist | Several turns building on what the worker already read | `due run --resume ID`, or a resident session; `delegate/references/run.md`, `delegate/references/resident.md`, `setup/references/rpc.md` (RPC builds) |
+| Context-heavy specialist | Several turns building on what the worker already read | `due run --resume ID`, or a resident session; `delegate/references/run.md`, `delegate/references/resident.md` |
 | Independent assignments | Several unrelated tasks at once | Concurrent MCP `run` calls, resident workers with `spawn`, or separate `due run` processes |
 | Structured extraction or transformation | Output another step consumes | `due run --schema FILE --output json`; `delegate/references/contracts.md` |
-| Embedding in a caller | A program or pipeline uses Due as a step | `--output json` and exit codes, profiles, or `due rpc`; `delegate/references/contracts.md`, `configure/references/requests.md`, `setup/references/rpc.md` (RPC builds) |
+| Embedding in a caller | A program or pipeline uses Due as a step | `--output json` and exit codes, profiles, or the `due-core` Rust library; `delegate/references/contracts.md`, `configure/references/requests.md` |
 
 Use `due skills list --all` to see the files included in this build. Reduced builds support one-shot assignments and saved-context
 follow-ups with `due run` and `--resume`; live resident supervision requires a
-build that includes `mcp` or `rpc`.
+build that includes `mcp`.
 
 ### Choose a session lifecycle
 
@@ -48,7 +48,6 @@ build that includes `mcp` or `rpc`.
 | --- | --- | --- | --- | --- |
 | Due MCP | `run` or `spawn` | `follow_up` on a resident session | `run` with `resume` | Unavailable |
 | `due run` | Run without `--resume` | Unavailable | `--resume NATIVE_ID` | Unavailable |
-| `due rpc` | `session.open` without `resume` | Start another turn on the open session | `session.open` with `resume: NATIVE_ID` | Unavailable |
 | Rust `due_core::Engine` (resident feature) | `spawn` | `follow_up(SessionRef, ...)` | `follow_up(SavedSession, ...)` | `fork(SavedSession, ...)` |
 
 Fresh starts a new conversation. Live reuse keeps the open native process and
@@ -59,7 +58,7 @@ new Due handle and native ID.
 For saved operations, use the same provider and intended workspace, and keep the
 source idle with persisted history. An ephemeral worker can take live follow-ups
 where supported. It has no saved history to resume or fork. Use the native
-session or thread ID for CLI and RPC resume. A Due handle is scoped to
+session or thread ID for CLI resume. A Due handle is scoped to
 the owner that created it.
 
 The Rust fork adapter supports Claude and Codex. The installed provider must
@@ -81,7 +80,7 @@ Have one worker read a large body of material once, then ask it follow-ups.
 `due run --resume ID` continues the saved native session from a previous
 result in a separate process; it needs the same provider, persisted history
 (not ephemeral) and the intended workspace. Use a resident session through
-`due rpc` or `due mcp` when you also need live items, permission replies or
+`due mcp` when you also need live items, permission replies or
 interruption of an active turn. Examples: a worker that has read a codebase's
 storage layer answering a series of design questions; a worker that has read a
 contract set answering clause-by-clause queries.
@@ -112,8 +111,6 @@ separately. Due has no scheduler, worker pool or queue: the caller and the OS
 own concurrency, rate limits and retries. Due does not isolate concurrent
 workers from each other. Give writing workers separate workspaces (for example
 separate checkouts or output directories) and keep shared inputs read-only.
-`due rpc` holds one session per process, so concurrent RPC workers use
-separate processes.
 
 ```sh
 mkdir -p results
@@ -144,8 +141,7 @@ A shell script, CI job or program can call `due run --output json` and branch
 on the exit code and `status`, keeping each result even when a run fails.
 Versioned JSON profiles carry provider and native settings between calls
 (`configure/references/requests.md`). A program that needs to hold a session and react
-to streamed items can speak the stdio JSON-RPC protocol directly. See
-`setup/references/rpc.md` (RPC builds). Observe progress with traces (`delegate/references/observe.md`).
+to streamed items can embed the `due-core` Rust library. Observe progress with traces (`delegate/references/observe.md`).
 
 ## What stays with the caller
 

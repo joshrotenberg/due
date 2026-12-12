@@ -28,7 +28,7 @@ section is labeled otherwise.
 
 "The implementation" means any program that claims conformance to a target
 below. These pages name Due's commands, options, JSON fields, environment
-variables, files, MCP tools and RPC methods, and the provider CLI options and
+variables, files, and MCP tools, and the provider CLI options and
 protocols Due relies on, because those are the external contract. They do not
 name source files or internal structure.
 
@@ -50,9 +50,7 @@ applies only to an implementation that claims the target that owns it.
 | Session inspection | Optional | The commands in [sessions](sessions.md) | Core |
 | Resident workers | Optional | [workers](workers.md) | Core |
 | MCP server | Optional | [MCP server](surfaces.md#mcp-server) | Core. Worker tools need resident workers. Session tools need session inspection. Recall tools need Recall. |
-| RPC | Optional | [RPC server](surfaces.md#rpc-server) | Resident workers |
 | Recall | Optional | [recall](recall.md) | Session discovery |
-| Pilot | Optional | [pilot](pilot.md) | Core, session inspection |
 
 An implementation that does not claim an optional target MUST NOT accept its
 commands, tools or methods with different behavior. It reports them as
@@ -82,7 +80,7 @@ informative.
 | Trace | The opt-in sequence of progress records for a one-shot run. |
 | Journal | The ordered record of a resident session's items. |
 | Recall | Indexed search and paging over saved session history. |
-| Pilot | Driving a provider's terminal interface inside tmux. |
+| Pilot | A provider's terminal interface running inside tmux, started by the external `pilot` script or an older Due build. Due detects and reports pilots but does not start them. |
 
 ## Components
 
@@ -97,33 +95,32 @@ informative.
 | Resident workers | Sessions, runs, interactions and the journal. | [workers](workers.md) |
 | Local sessions | Discovery, turns, holders and status from provider files. | [sessions](sessions.md) |
 | Recall | Index, search, find, transcripts and redaction. | [recall](recall.md) |
-| Surfaces | How the CLI, MCP tools and RPC methods expose the above. | [surfaces](surfaces.md) |
+| Surfaces | How the CLI and MCP tools expose the above. | [surfaces](surfaces.md) |
 | Plugin | Packaging and registration of skills, MCP and the hook in the hosts. | [plugin](plugin.md) |
-| Pilot | A provider terminal under tmux. | [pilot](pilot.md) |
 
 How they relate:
 
 - A one-shot run and a resident worker share the access policy, the process
   start and stop rules, and the result envelope.
 - Local session discovery reads what providers write. The resume check,
-  Recall's turn placement and Pilot all depend on it.
-- Recall and local sessions are read-only. Only runs, resident workers and
-  Pilot start a provider.
+  Recall's turn placement and pilot detection all depend on it.
+- Recall and local sessions are read-only. Only runs and resident workers
+  start a provider.
 - The MCP server exposes one-shot runs, resident workers, local sessions and
-  Recall. The RPC server exposes one resident worker. The plugin installs the
-  skills that tell a host how to use them.
+  Recall. The plugin installs the skills
+  that tell a host how to use them.
 
 ## Shared conventions
 
 | Convention | Rule |
 | --- | --- |
 | Versioned documents | Request files, results, trace records, trace summaries and plugin reports carry `schema_version: 1`. Fields MAY be added within a version. Consumers SHOULD ignore unknown fields. |
-| Strict input | Request files, profile catalogs, RPC parameters, and the MCP run, worker and session tool inputs reject unknown keys. The Recall MCP tools are the exception. See [MCP tools](surfaces.md#mcp-tools). |
+| Strict input | Request files, profile catalogs, and the MCP run, worker and session tool inputs reject unknown keys. The Recall MCP tools are the exception. See [MCP tools](surfaces.md#mcp-tools). |
 | Text | All JSON is UTF-8. Lengths described in UTF-16 units are counted that way so that they match what a host displays. |
 | Sizes | KiB and MiB are powers of 1,024. |
 | Durations | Written as in [run](run.md#request-model). |
 | Provider identity | The values `claude` and `codex`, matched exactly. |
-| Shell use | Due passes provider arguments for runs and resident workers, and host plugin commands, as an argument list, never through a shell. A shell is involved in three places: the caller's editor command, the session-start hook command that the plugin registers, and the Pilot launch, which gives tmux a quoted `exec` line. |
+| Shell use | Due passes provider arguments for runs and resident workers, and host plugin commands, as an argument list, never through a shell. A shell is involved in two places: the caller's editor command and the session-start hook command that the plugin registers. |
 | No retries | Due never retries a provider turn. |
 | Worker depth | Every worker is started one level deeper than its caller. One-shot runs and resident workers refuse to start beyond a limit. See [worker depth](run.md#worker-depth). |
 | Bounded delivery | Every queue, journal and capture is bounded. When a bound drops data, the loss MUST be visible to the consumer. The bounds themselves are compatibility notes. |
@@ -150,7 +147,7 @@ provide:
 - Validation of a structured answer against its schema.
 - A session database. Provider files are the only record of sessions.
 - A normalized tree of provider subagents, or cost accounting for them.
-- A transport other than stdio for MCP and RPC.
+- A transport other than stdio for MCP.
 
 Already provided, and specified here: the requested model and effort and the
 model IDs Claude reports, in [provenance](results.md#provenance), and Due's
@@ -166,7 +163,6 @@ calls its items "backlog assessments, not approved runtime additions".
 | Answer validation | The same document, issue #5 |
 | Attribution of native child agents | The same document, issue #8, "without promising a complete activity ledger" |
 | Named live sessions, host lifecycle adapters and an HTTP transport | "Release readiness", which says they "can be evaluated independently of the initial release" |
-| Multiplexed subscriptions and cursor replay over RPC | "Release readiness", which keeps the single-session RPC protocol as the compatibility baseline |
 
 ## Compatibility notes
 

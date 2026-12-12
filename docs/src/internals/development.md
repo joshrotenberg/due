@@ -31,8 +31,8 @@ normalization, failures, and Unix timeout/SIGINT/SIGTERM/SIGHUP descendant clean
 also hold a gated fake provider mid-run to verify early event delivery, heartbeat
 behavior, content omission, sink handling, and cleanup with a blocked trace
 consumer. Protocol fixtures follow the wrappers' recorded CLI shapes. These
-`due run` paths remain one noninteractive turn. Separate RPC tests cover
-resident sessions, streamed items and process settlement.
+`due run` paths remain one noninteractive turn. Separate resident-worker tests cover
+streamed items and process settlement.
 
 The Provider flags workflow runs weekly on Linux and can also be dispatched
 manually. It checks the latest npm releases of Claude Code and Codex against
@@ -77,4 +77,4 @@ cargo test --offline -p due-cli --test access_probe -- --ignored --nocapture --t
 `due script`, the `due-harness` crate, `examples/harness`,
 `examples/session-harness`, `examples/rpc-languages`, and their docs moved to
 the [`park/harness` branch](https://github.com/joshrotenberg/due/tree/park/harness).
-`due rpc` remains available through the opt-in `rpc` Cargo feature.
+Removed in December 2026: `due rpc` and `due pilot`.

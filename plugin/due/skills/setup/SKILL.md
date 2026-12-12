@@ -1,6 +1,6 @@
 ---
 name: setup
-description: Install the bundled Due plugin or connect a host to Due through stdio MCP, a terminal REPL or raw JSON-RPC.
+description: Install the bundled Due plugin or connect a host to Due through stdio MCP or a terminal REPL.
 metadata:
   kind: tool
 ---
@@ -35,7 +35,6 @@ For a path `PATH`, use `due skills show PATH` in the CLI or `skill://due/PATH`
 over MCP.
 
 For direct client setup, read `setup/references/mcp.md` (MCP builds) or
-`setup/references/repl.md` (Unix MCP builds). To drive a raw JSON-RPC session,
-read `setup/references/rpc.md` (RPC builds). For troubleshooting, see
+`setup/references/repl.md` (Unix MCP builds). For troubleshooting, see
 `setup/references/overview.md`. To choose plugin options, profiles, access
 and environment settings for workers, follow `configure/SKILL.md`.

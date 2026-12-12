@@ -29,7 +29,8 @@ Use a full ID, a unique prefix, or a session file with `show`, `last`,
 another command. List and show return an `outcome` and a `sessions` array
 with each session's directory, state, holder, and last prompt.
 
-A pilot session is a provider TUI running in a managed tmux pane. List puts pilot
+A pilot session is a provider TUI running in a tmux pane, started by the
+external `pilot` script or an older Due build. List puts pilot
 sessions first. Its `-n` limit counts only other sessions. `PILOT_STATE_DIR` defaults to `~/.local/state/pilot`.
 
 Use `--state working` to find active work. Repeat `--state` to match any

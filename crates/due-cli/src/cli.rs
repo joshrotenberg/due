@@ -131,16 +131,9 @@ pub enum Command {
     Run(Box<RunCommand>),
     /// Read local Claude Code and Codex sessions.
     Session(crate::session::SessionArgs),
-    /// Drive a provider TUI in a private tmux server.
-    #[cfg(feature = "pilot")]
-    Pilot(crate::pilot::PilotArgs),
     /// Search and read past Claude Code and Codex sessions.
     #[cfg(feature = "recall")]
     Recall(crate::recall::RecallArgs),
-    /// Host a resident session over JSON-RPC stdio for a custom client.
-    #[cfg(feature = "rpc")]
-    #[command(after_long_help = crate::help::RPC)]
-    Rpc,
     /// Host Due workers for an MCP client over stdio.
     #[cfg(feature = "mcp-stdio")]
     #[command(after_long_help = crate::help::mcp())]

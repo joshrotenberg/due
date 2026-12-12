@@ -66,7 +66,7 @@ for install, status and uninstall.
 ## Other commands
 
 `due mcp` reads `DUE_MCP_CLAUDE_BINARY` and `DUE_MCP_CODEX_BINARY` for the
-provider executables. `due repl` reads `DUE_MCP_REPL`. `due session`,
-`due pilot` and `due recall` read native state roots and their own settings.
-Read `due mcp --help`, `due repl --help`, `due session --help`,
-`due pilot --help` and `due recall --help` for builds that include them.
+provider executables. `due repl` reads `DUE_MCP_REPL`. `due session`
+and `due recall` read native state roots and their own settings.
+Read `due mcp --help`, `due repl --help`, `due session --help`
+and `due recall --help` for builds that include them.

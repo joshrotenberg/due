@@ -163,7 +163,7 @@ do not establish a reported model for the turn. Codex's pinned turn surfaces
 supply no actual model report, so its list stays empty; see `configured`
 below. Actual effort is unknown for both providers and remains null. The list is capped at 16 IDs of 256 UTF-8
 bytes each; `truncated` marks omitted IDs at either bound. Empty means unknown,
-and multiple IDs do not select one effective model. RPC turn results use the
+and multiple IDs do not select one effective model. Resident turn results use the
 same field; observations survive failures and reset each turn.
 
 `provenance.configured` is `{"model", "effort", "source"}`: the model and

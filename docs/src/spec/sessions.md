@@ -4,7 +4,11 @@
 local machine and reports what each session is doing and who holds it. It
 never starts a provider and never writes to provider state. The same
 discovery backs the [resume check](lifecycle.md#resume-check), the
-`session_*` [MCP tools](surfaces.md#mcp-tools) and [Pilot](pilot.md).
+`session_*` [MCP tools](surfaces.md#mcp-tools).
+
+A pilot is a provider TUI running in tmux, started by the external `pilot`
+script from the agent-rungs experiment or by an older Due build. Due detects
+and reports pilots but does not start them.
 
 Current behavior (non-normative): the file layouts, record shapes, process
 records and lock files described here are not documented by the providers.

@@ -86,13 +86,6 @@ const FILES: &[SkillFile] = &[
         feature = "recall",
         "Recall builds"
     ),
-    file!(
-        "pilot",
-        "SKILL.md",
-        "tool",
-        feature = "pilot",
-        "Pilot builds"
-    ),
     file!("setup", "SKILL.md", "tool"),
     file!(
         "setup",
@@ -108,13 +101,6 @@ const FILES: &[SkillFile] = &[
         all(unix, feature = "mcp-stdio"),
         "Unix MCP builds"
     ),
-    file!(
-        "setup",
-        "references/rpc.md",
-        "reference",
-        feature = "rpc",
-        "RPC builds"
-    ),
     file!("setup", "references/overview.md", "reference"),
     file!("configure", "SKILL.md", "tool"),
     file!("configure", "references/requests.md", "reference"),
@@ -124,7 +110,11 @@ const FILES: &[SkillFile] = &[
 ];
 
 // Files an earlier release installed. An update removes them like disabled files.
-const REMOVED: &[&str] = &["plugin/due/skills/delegate/references/profiles.md"];
+const REMOVED: &[&str] = &[
+    "plugin/due/skills/delegate/references/profiles.md",
+    "plugin/due/skills/setup/references/rpc.md",
+    "plugin/due/skills/pilot/SKILL.md",
+];
 
 // Short names of moved files that `find` still resolves.
 const ALIASES: &[(&str, &str)] = &[("session", "sessions"), ("profiles", "requests")];

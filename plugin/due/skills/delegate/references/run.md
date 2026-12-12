@@ -11,8 +11,7 @@ agent's conversation, model or per-turn authorization. Honor the user's provider
 choice and carry existing scope into the prompt without widening it.
 
 For a resident worker with live items, permission replies or several supervised
-turns, see `delegate/references/resident.md` for MCP tools or
-`setup/references/rpc.md` (RPC builds) for the raw protocol.
+turns, see `delegate/references/resident.md` for MCP tools.
 The caller owns scheduling, concurrency, verification and authorized follow-ups.
 To decide whether a task suits Due at all, or to combine runs into review,
 fan-out or extraction patterns, read `delegate/references/use-cases.md`.

@@ -256,7 +256,6 @@ patterns.
 
 The JSON result's `deny_files` entries give each applied path and rule count.
 Text dry runs list the files. Text runs warn on stderr for each skipped file.
-Pilot applies the same rules and reports applied and skipped files on stderr.
 
 User, project and local files must belong to the caller. Managed files and the
 drop-in directory must belong to root or the caller and must have no group or

@@ -4,8 +4,8 @@ Detailed operating rules for `due run`, request profiles, structured answers,
 tracing, native passthrough, and results. Start with the
 [introduction](../index.md) for the overview and quickstart.
 `due run --help`, `due skills show NAME`, and `due schema NAME`
-describe exactly what that build accepts. For resident sessions see the
-[raw RPC](../mcp/rpc.md) reference.
+describe exactly what that build accepts. For resident sessions see
+[Serve Due over MCP](../mcp/index.md).
 
 Each `due run` invocation owns one foreground provider run; the caller and operating
 system own concurrency, scheduling, and any later retry.
@@ -281,7 +281,7 @@ credentials on disk, and use variables or local services it can access.
 Use `--env NAME` to restore a caller variable. Repeat the option for multiple
 names. Supply names without `=value`. Pass-through rejects calling-session
 markers, variables Due sets, and Claude's model and effort overrides.
-`due pilot start` also rejects `TMUX` and `TMUX_PANE`. With `due run --net`, Due
+With `due run --net`, Due
 removes `TMUX`, `TMUX_PANE`, and `SSH_AUTH_SOCK` and rejects them as pass-through
 names because they identify the caller's tmux session or SSH agent. Requests
 for absent variables appear in the JSON result. Text runs warn before launch
@@ -338,7 +338,7 @@ Native options unknown to Due pass through. The MCP `run` tool applies the
 same environment filter with `read` or `edit`. Without an access mode, the
 provider inherits the caller's environment with the depth incremented and
 calling-session markers and host integration variables removed. MCP `run` with
-`inherit` and resident workers started with `spawn`, `Engine`, or `due rpc`
+`inherit` and resident workers started with `spawn` or `Engine`
 follow the same rule.
 Resident workers use native settings for memory, background tasks, MCP servers
 and plugins.

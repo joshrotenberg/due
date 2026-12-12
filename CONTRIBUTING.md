@@ -18,7 +18,6 @@ select features and optional dependencies for their own targets.
 | `crates/due-core` | Provider execution, resident session lifecycle, and result contracts. |
 | `crates/due-mcp` | The MCP adapter over the resident core. |
 | `crates/due-plugin` | Managed plugin setup and native host registration. |
-| `crates/regia` | Starting and driving TUI agent sessions through tmux. Depends on no `due-*` crate. |
 | `plugin/due` | Source plugin assets for the repository marketplace and managed installer. |
 | `docs`, `examples`, `scripts` | Reference material, runnable consumers, and repository tooling. |
 
@@ -29,14 +28,9 @@ it. The workspace shares the root lockfile and target directory.
 ## Checks and feature combinations
 
 Normal builds ship the stdio MCP adapter through the default `mcp-stdio`
-feature. Raw RPC uses the opt-in `rpc` feature. Use `--no-default-features`
-for the foreground CLI alone. Test the feature combinations when changing
-gated code. The workspace test command omits RPC, so run its suite explicitly:
-
-```sh
-cargo clippy --locked -p due-cli --all-targets --features rpc -- -D warnings
-cargo test --locked -p due-cli --features rpc
-```
+feature, and recall through the default `recall` feature. Use
+`--no-default-features` for the foreground CLI alone. Test the feature
+combinations when changing gated code.
 
 Exercise the MCP library and CLI entry points with fake providers:
 
@@ -69,8 +63,6 @@ repairing an existing checkout build without updating the installation.
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
-cargo clippy --locked -p due-cli --all-targets --features rpc -- -D warnings
-cargo test --locked -p due-cli --features rpc
 cargo +1.90 check --locked
 cargo build --release --locked
 ```
@@ -78,8 +70,7 @@ cargo build --release --locked
 Tests use fake providers and do not need model credentials. Real provider runs
 consume the caller's account resources and can mutate files; use them only for an
 authorized, bounded task in a disposable workspace and retain the result/trace.
-Each `due run` invocation owns one foreground turn. Each RPC process owns one
-resident session. The caller owns orchestration and independent verification.
+Each `due run` invocation owns one foreground turn. The caller owns orchestration and independent verification.
 
 The optional [Node caller example](examples/node-caller/README.md) has separate
 offline lifecycle and answer-validation tests. Run them with Node 22 or later:
@@ -140,7 +131,7 @@ providers, and rebuild after any embedded text or plugin package change.
 From the workspace root, use Python 3.13 and mdbook 0.5.4.
 
 ```sh
-cargo build --locked -p due-cli --features pilot,rpc
+cargo build --locked -p due-cli
 python3 docs/generate.py target/debug/due
 mdbook build docs
 python3 docs/check_links.py docs/book

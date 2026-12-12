@@ -874,7 +874,7 @@ fn materialize(
         fs::remove_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
         removed.push(path);
     }
-    // A smaller build can replace a package installed with recall or pilot.
+    // A smaller build can replace a package installed with recall.
     for entry in due_skills::disabled_paths().filter_map(|p| p.strip_suffix("/SKILL.md")) {
         let dir = plan.install_dir.join(entry);
         match fs::remove_dir(&dir) {
