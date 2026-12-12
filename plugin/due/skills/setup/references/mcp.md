@@ -62,6 +62,7 @@ file manifests, then `resources/read` with a URI such as
 | `session_wait` | Observe a local session by `id`. The default wait is 1000 ms and the maximum is 10000 ms. Use `timeout_ms: 0` to poll. Expiry returns `end: open`. |
 | `recall_search` | Scan indexed history widely and cheaply. Takes `query` and optional filters and paging inputs. |
 | `recall_find` | Locate where something was said. Takes the same inputs as `recall_search` and defaults to 5 sessions and 3 matches per session. |
+| `recall_index` | Advance the search index for up to `budget_ms` (default 60000, at most 300000) and return the refresh report. Call it again while `pending` is above 0. |
 | `recall_sessions` | Use `action=list` to browse history or `action=show`, `transcript`, or `text` with a `session_id` to read one session. |
 
 ## Read session history

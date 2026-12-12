@@ -21,6 +21,7 @@ and tool arguments.
 | `session_list`, `session_show`, `session_last`, `session_wait` | Read or observe local sessions, including sessions Due did not start. |
 | `recall_search` | Scan indexed session history widely and cheaply. |
 | `recall_find` | Locate where something was said. Takes the same inputs as `recall_search` and adds turn numbers. |
+| `recall_index` | Advance the search index within a time budget. Call it again while the report shows pending sessions. |
 | `recall_sessions` | Browse sessions or read metadata, transcript pages or text using `action=list`, `show`, `transcript`, or `text`. |
 
 Each new worker gets `DUE_WORKER_DEPTH` equal to the server's depth plus one.

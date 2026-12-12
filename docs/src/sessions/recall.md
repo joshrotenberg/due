@@ -134,8 +134,9 @@ original content within the usual output limits when available.
 
 ### Index and settings
 
-Recall caches its index at `~/.cache/due/recall/index.db`, or
-`$XDG_CACHE_HOME/due/recall/index.db` when `XDG_CACHE_HOME` is absolute.
+Recall caches its index at `~/.cache/due/recall/index-*.db` (the name carries the
+index format version, so Due versions sharing a cache keep separate files), or
+`$XDG_CACHE_HOME/due/recall/index-*.db` when `XDG_CACHE_HOME` is absolute.
 Set `DUE_RECALL_HOME` to override the cache directory. You can safely delete
 the Recall cache directory. The next `due recall find`, `due recall search`, or
 `due recall index` rebuilds the index from the provider archives. Trovador's default index is

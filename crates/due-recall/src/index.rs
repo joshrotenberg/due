@@ -99,8 +99,64 @@ pub struct Index {
     immutable_metadata: Option<std::fs::Metadata>,
 }
 
+/// The file name prefix and the key a file is named by: schema, projection, tool redaction.
+const FILE_PREFIX: &str = "index-";
+
+fn file_key() -> (i64, i64, i64) {
+    (
+        SCHEMA_VERSION,
+        PROJECTION_VERSION,
+        i64::from(TOOL_REDACTION_VERSION),
+    )
+}
+
+/// One index file per build key, so two Due versions sharing a cache directory each keep
+/// their own file instead of deleting and rebuilding the other's (#294).
 pub fn db_path(paths: &Paths) -> PathBuf {
-    paths.home.join("index.db")
+    paths.home.join(file_name())
+}
+
+/// The current build's index file name inside the cache directory.
+pub fn file_name() -> String {
+    let (schema, projection, tool) = file_key();
+    format!("{FILE_PREFIX}s{schema}-p{projection}-t{tool}.db")
+}
+
+/// The key in a versioned index file name, with any `-wal` or `-shm` suffix accepted.
+fn parse_file_key(name: &str) -> Option<(i64, i64, i64)> {
+    let rest = name.strip_prefix(FILE_PREFIX)?;
+    let rest = rest
+        .strip_suffix(".db")
+        .or_else(|| rest.strip_suffix(".db-wal"))
+        .or_else(|| rest.strip_suffix(".db-shm"))?;
+    let rest = rest.strip_prefix('s')?;
+    let (schema, rest) = rest.split_once("-p")?;
+    let (projection, tool) = rest.split_once("-t")?;
+    Some((
+        schema.parse().ok()?,
+        projection.parse().ok()?,
+        tool.parse().ok()?,
+    ))
+}
+
+/// Removes index files built by older versions, and the unversioned `index.db` earlier
+/// releases wrote, with their sidecars. A file with a newer key belongs to a newer build
+/// that may still be running, so it stays. Best effort: a file that cannot be removed is
+/// only disk space.
+fn remove_superseded(home: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(home) else {
+        return;
+    };
+    let current = file_key();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let legacy = matches!(name, "index.db" | "index.db-wal" | "index.db-shm");
+        if legacy || parse_file_key(name).is_some_and(|key| key < current) {
+            tracing::debug!(target: "trovador::index", file = name, "removing superseded index file");
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 pub(crate) fn checked_db_path(paths: &Paths) -> Result<PathBuf> {
@@ -372,8 +428,12 @@ impl Index {
                 }
             }
         }
-        if !path.is_file() {
+        let creating = !path.is_file();
+        if creating {
             tracing::debug!(target: "trovador::index", path = %path.display(), "creating index");
+            // Only when this file is new: a running older build may recreate its own file,
+            // and removing it on every open would make the two builds undo each other.
+            remove_superseded(&paths.home);
         }
         // SQLite gives the -wal and -shm files the database file's mode, so the file is
         // created 0600 before SQLite sees it, and an older 0644 one is tightened.
@@ -2272,6 +2332,78 @@ fn excerpt_window(text: &str, ranges: impl Iterator<Item = ByteRange>) -> (Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn index_files_are_named_by_build_key_and_parse_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::under(tmp.path());
+        let name = db_path(&paths)
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(parse_file_key(&name), Some(file_key()));
+        assert_eq!(parse_file_key(&format!("{name}-wal")), Some(file_key()));
+        assert_eq!(parse_file_key("index.db"), None);
+        assert_eq!(parse_file_key("index-s1-p2.db"), None);
+    }
+
+    #[test]
+    fn another_version_keeps_its_own_index_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::under(tmp.path());
+        let limits = Limits::default();
+        let (schema, projection, tool) = file_key();
+        std::fs::create_dir_all(&paths.home).unwrap();
+        // A newer build's file, with content that is not ours to read or delete.
+        let newer = paths
+            .home
+            .join(format!("index-s{}-p{projection}-t{tool}.db", schema + 1));
+        std::fs::write(&newer, b"newer build").unwrap();
+        // Opening and refreshing twice must not touch it, nor rebuild our own file.
+        for _ in 0..2 {
+            let mut index = Index::open(&paths, &limits).unwrap();
+            index
+                .refresh(&paths, &limits, &RefreshOpts::default())
+                .unwrap();
+        }
+        assert_eq!(std::fs::read(&newer).unwrap(), b"newer build");
+        assert!(db_path(&paths).is_file());
+        assert_ne!(db_path(&paths), newer);
+    }
+
+    #[test]
+    fn a_new_index_file_removes_older_and_legacy_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Paths::under(tmp.path());
+        let (schema, projection, tool) = file_key();
+        std::fs::create_dir_all(&paths.home).unwrap();
+        let stale = [
+            "index.db".to_string(),
+            "index.db-wal".to_string(),
+            format!("index-s{}-p{projection}-t{tool}.db", schema - 1),
+            format!("index-s{schema}-p{}-t{tool}.db-shm", projection - 1),
+        ];
+        let keep = [
+            format!("index-s{}-p{projection}-t{tool}.db", schema + 1),
+            "unrelated.db".to_string(),
+        ];
+        for name in stale.iter().chain(keep.iter()) {
+            std::fs::write(paths.home.join(name), b"x").unwrap();
+        }
+        Index::open(&paths, &Limits::default()).unwrap();
+        for name in &stale {
+            assert!(!paths.home.join(name).exists(), "{name} should be removed");
+        }
+        for name in &keep {
+            assert!(paths.home.join(name).exists(), "{name} should be kept");
+        }
+        // Later opens of the existing file do not sweep the directory again.
+        std::fs::write(paths.home.join("index.db"), b"older build").unwrap();
+        Index::open(&paths, &Limits::default()).unwrap();
+        assert!(paths.home.join("index.db").exists());
+    }
 
     #[test]
     fn every_term_is_quoted_so_punctuation_is_not_an_operator() {

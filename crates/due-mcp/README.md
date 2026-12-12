@@ -34,8 +34,8 @@ client to launch `due mcp --cwd /path/to/authorized/workspace`. Without
 `--cwd`, the server uses its working directory. The CLI accepts the executable
 overrides `DUE_MCP_CLAUDE_BINARY` and `DUE_MCP_CODEX_BINARY` from its environment.
 
-The optional `recall` feature adds the `recall_find`, `recall_search`, and `recall_sessions`
-tools and the two `session://` resource templates to both server entry points
+The optional `recall` feature adds the `recall_find`, `recall_index`, `recall_search`, and
+`recall_sessions` tools and the two `session://` resource templates to both server entry points
 when running without a profile catalog.
 Recall's archive scope is machine-wide. Enable this feature when clients
 connected to the server should have access to local session history.
